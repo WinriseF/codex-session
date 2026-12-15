@@ -97,6 +97,12 @@ async function measure({ url, cases }) {
   }
 }
 
+const print = (runtime, result) =>
+  console.log(
+    runtime,
+    JSON.stringify(result, (_, v) => (typeof v === 'number' ? +v.toFixed(4) : v))
+  )
+
 async function main() {
   const cases = [
     [10, 4096],
@@ -104,11 +110,6 @@ async function main() {
     [10, 128],
     [100, 4096]
   ].map(([mib, width]) => ({ mib, width, data: block(width) }))
-  const print = (runtime, result) =>
-    console.log(
-      runtime,
-      JSON.stringify(result, (_, v) => (typeof v === 'number' ? +v.toFixed(2) : v))
-    )
   print(process.version, await measure({ url: new URL('../dist/index.js', import.meta.url).href, cases }))
   for (const { data, mib, width } of cases) {
     const runs = JSON.parse(
@@ -121,10 +122,14 @@ async function main() {
     const ordered = (index) => runs.map((row) => row[index]).sort((a, b) => a - b)
     print('Rust', { mib, width, summaryMs: ordered(0), withJsonMs: ordered(1), outputBytes: runs[0][2] })
   }
+  await runBrowserBench(measure, { cases }, true)
+}
+
+export async function runBrowserBench(run, args, includePage = false) {
   const { chromium } = await import('playwright')
   const script =
     'self.onmessage=({data})=>(' +
-    measure.toString() +
+    run.toString() +
     ')(data).then(postMessage.bind(self),e=>postMessage({error:String(e)}))'
   const { server, origin } = await serveSdk('dist', script)
   let browser
@@ -135,12 +140,12 @@ async function main() {
     })
     const page = await browser.newPage()
     await page.goto(origin)
-    const input = { url: origin + '/sdk/index.js', cases }
+    const input = { url: origin + '/sdk/index.js', ...args }
     const worker = await page.evaluate(
       (data) =>
         new Promise((resolve, reject) => {
           const w = new Worker('/worker.js', { type: 'module' })
-          const timer = setTimeout(() => reject(Error('benchmark timeout')), 60000)
+          const timer = setTimeout(() => reject(Error('benchmark timeout')), 180000)
           w.onerror = (e) => reject(Error(e.message))
           w.onmessage = ({ data }) => {
             clearTimeout(timer)
@@ -153,7 +158,7 @@ async function main() {
       input
     )
     print('Worker ' + browser.version(), worker)
-    print('Page ' + browser.version(), await page.evaluate(measure, input))
+    if (includePage) print('Page ' + browser.version(), await page.evaluate(run, input))
   } finally {
     await browser?.close()
     server.close()

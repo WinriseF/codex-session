@@ -1,11 +1,12 @@
 //! Local, incremental reading of Codex rollout files.
 #![forbid(unsafe_code)]
 
+mod ascii;
 mod project;
 mod reader;
+mod usage;
 
 pub use reader::{Location, Reader, Record};
-mod usage;
 pub use usage::{Counts, Step, TokenUsage};
 
 use serde::Serialize;

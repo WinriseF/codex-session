@@ -1,13 +1,17 @@
 //! One WebAssembly instance per task, no host imports or JS-managed allocations.
 //! Only the designated input slice is writable. Output lives until the next call.
-use codex_session_core::{Analyzer, Error, MAX_SAFE, Reader, Record, Step, Summary};
+mod index;
+
+use codex_session_core::{Analyzer, Error, Reader, Step, Summary};
 use std::cell::RefCell;
 
 const CAPACITY: usize = 64 * 1024;
+
 enum Mode {
     Summary(Box<Analyzer>),
     Index(Box<Reader>),
 }
+
 struct Bridge {
     input: Vec<u8>,
     output: Vec<u8>,
@@ -15,6 +19,7 @@ struct Bridge {
     v2: bool,
     steps: std::vec::IntoIter<Step>,
 }
+
 thread_local! {
     static BRIDGE: RefCell<Bridge> = RefCell::new(Bridge {
         input: vec![0; CAPACITY],
@@ -57,71 +62,6 @@ pub extern "C" fn capacity() -> usize {
     CAPACITY
 }
 
-// V2 index: three exact JS numbers, terminator width, then a type tag.
-// Known kinds have no string payload. Other tags below 0x8000 are UTF-8
-// lengths (the projected field limit is 16 KiB). See decodeIndex in src/wasm.ts.
-fn encode_index(row: Record, output: &mut Vec<u8>) {
-    let loc = row.location;
-    let mut tail = "";
-    let tag: u16 = match row.kind.as_deref() {
-        Some("session_meta") => 0x8000,
-        Some("turn_context") => 0x8001,
-        Some("event_msg") => 0x8002,
-        Some("response_item") => 0x8003,
-        Some("token_usage_record") => 0x8004,
-        Some("compacted") => 0x8005,
-        Some("world_state") => 0x8006,
-        Some("rollback") => 0x8007,
-        Some(text) => {
-            tail = text;
-            text.len() as u16
-        }
-        None => match row.diagnostic {
-            Some("JSON_DEPTH_LIMIT") => 0xff01,
-            Some("JSON_FIELD_LIMIT") => 0xff02,
-            _ => 0xff00,
-        },
-    };
-    output.reserve(28 + tail.len());
-    for n in [loc.line, loc.byte_start, loc.byte_end] {
-        output.extend_from_slice(&(n as f64).to_le_bytes());
-    }
-    output.extend_from_slice(&((loc.line_end - loc.byte_end) as u16).to_le_bytes());
-    output.extend_from_slice(&tag.to_le_bytes());
-    output.extend_from_slice(tail.as_bytes());
-}
-
-fn batch(
-    reader: Box<Reader>,
-    bytes: &[u8],
-    last: bool,
-    v2: bool,
-    output: &mut Vec<u8>,
-) -> Result<Option<Mode>, Error> {
-    let mut reader = reader;
-    if reader.bytes_read() + bytes.len() as u64 > MAX_SAFE {
-        return Err(Error::Overflow);
-    }
-    let mut emit = |row: Record| {
-        if v2 {
-            return encode_index(row, output);
-        }
-        output.push(if output.is_empty() { b'[' } else { b',' });
-        serde_json::to_writer(&mut *output, &row).expect("serializable index");
-    };
-    reader.push(bytes, &mut emit);
-    let next = if last {
-        reader.finish(emit);
-        None
-    } else {
-        Some(Mode::Index(reader))
-    };
-    if !v2 && !output.is_empty() {
-        output.push(b']');
-    }
-    Ok(next)
-}
-
 impl Bridge {
     fn write_summary(&mut self, mut summary: Summary) {
         if self.v2 {
@@ -147,7 +87,9 @@ impl Bridge {
         let bytes = self.input.get(..len).ok_or(Error::Limit)?;
         self.output.clear();
         self.task = match self.task.take().ok_or(Error::Limit)? {
-            Mode::Index(reader) => batch(reader, bytes, last, self.v2, &mut self.output)?,
+            Mode::Index(reader) => {
+                index::batch(reader, bytes, last, self.v2, &mut self.output)?.map(Mode::Index)
+            }
             Mode::Summary(mut analyzer) => {
                 analyzer.push(bytes)?;
                 if last {

@@ -156,11 +156,10 @@ async function compare({ url, legacy, blocks, wasm }) {
       })
     ])
   }
-  // Measure just the cost of consuming WASM index batches. Both variants
-  // include copying the input, the Rust parser and Rust JSON serialization.
-  function bridge(bytes, decode) {
+  // Keep the legacy JSON path as a control for index size and JS decoding.
+  function bridge(bytes, decode, binary = false) {
     const api = new WebAssembly.Instance(wasm).exports
-    const ptr = api.begin(1, 0, 0)
+    const ptr = (binary ? api.begin_v2 : api.begin)(1, 0, 0)
     const decoder = new TextDecoder()
     let length = 0,
       rows = 0
@@ -210,7 +209,9 @@ async function compare({ url, legacy, blocks, wasm }) {
       const data = new Uint8Array(await file.arrayBuffer())
       const { length, rows } = bridge(data, true)
       if (rows !== expected.length || length !== bridge(data, false).length) throw Error('bridge mismatch')
-      stats.outputBytes = length
+      stats.jsonBytes = length
+      stats.binaryBytes = bridge(data, false, true).length
+      if (stats.binaryBytes !== expected.length * 28) throw Error('binary size mismatch')
       jobs.raw = () => bridge(data, false)
       jobs.decode = () => bridge(data, true)
       groups.push(['raw', 'decode'])

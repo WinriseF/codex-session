@@ -107,7 +107,23 @@ async function* dense(extra) {
   if (extra) yield enc.encode(step)
 }
 await assert.rejects(engine.summarize(dense(true)), { code: 'RESOURCE_LIMIT' })
-const summary = await engine.summarize(dense(false))
+// Observe one task without making the engine expose its internal memory.
+const Instance = WebAssembly.Instance
+let memory
+WebAssembly.Instance = class extends Instance {
+  constructor(...args) {
+    super(...args)
+    memory = this.exports.memory
+  }
+}
+let summary
+try {
+  summary = await engine.summarize(dense(false))
+} finally {
+  WebAssembly.Instance = Instance
+}
+assert.ok(memory.buffer.byteLength <= 64 * mib, '100k short steps exceeded the WASM budget')
+console.log({ mode: 'SDK 100k steps', memory: memory.buffer.byteLength })
 assert.equal(summary.tokenUsage.steps.length, 100000)
 assert.equal(summary.tokenUsage.total.total, 100000)
 assert.equal(summary.tokenUsage.steps.at(-1).sourceRef.lineEnd, 100 * block.length)

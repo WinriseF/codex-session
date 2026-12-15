@@ -10,9 +10,10 @@ Run these commands at the repository root. The package check launches an install
 npm ci
 npm run verify
 npm run bench
+npm run bench:profile
 ```
 
-`npm run verify` runs `npm test`, `npm run test:large` and `npm run test:package` in order. The first step builds the release WASM and TypeScript declarations. The large test generates chunks in memory. The package check installs a tarball in a temporary project with npm offline, serves the installed files on loopback and compares results to the native Rust example. `npm run bench` separately times native Rust, Node, desktop Chrome and a module Worker. No command publishes anything. For an incremental rebuild use `npm run build`.
+`npm run verify` runs `npm test`, `npm run test:large` and `npm run test:package` in order. The first step builds the release WASM and TypeScript declarations. The large test generates chunks in memory. The package check installs a tarball in a temporary project with npm offline, serves the installed files on loopback and compares results to the native Rust example. `npm run bench` separately times native Rust, Node, desktop Chrome and a module Worker. The profile command times copying, parsing, finalization and decoding separately on synthetic inputs. No command publishes anything. For an incremental rebuild use `npm run build`.
 
 For style and lints use `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `npx --no-install prettier --check src scripts tests/*.mjs`. The minimal Rust profile may need the rustfmt and clippy components.
 

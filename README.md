@@ -16,6 +16,8 @@ npm test
 cargo run --locked --quiet --example summary < tests/fixtures/usage.jsonl
 ```
 
+Use the top-level `summarizeMany(files)` async iterator for multiple inputs. Results arrive in completion order with an input index. Set `concurrency: 1` for serial processing. See the [batch example](docs/api.md).
+
 The default WASM build uses SIMD128. For a runtime without SIMD128, use `CODEX_SESSION_SIMD=0 npm run build` to produce a scalar binary with the same interface.
 
 After building, run this from the repository root as a Node ES module. The package name resolves to the local build.

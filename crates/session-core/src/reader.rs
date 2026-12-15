@@ -52,6 +52,13 @@ pub struct Reader {
 }
 
 impl Reader {
+    /// Validate all fields but omit the projected payload when only indexing.
+    pub fn index_only() -> Self {
+        let mut reader = Self::default();
+        reader.projection.index_only = true;
+        reader
+    }
+
     pub fn bytes_read(&self) -> u64 {
         self.offset + self.prefix.len() as u64
     }

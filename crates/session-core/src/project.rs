@@ -120,6 +120,7 @@ enum Token {
 
 #[derive(Default)]
 pub struct Projection {
+    pub(crate) index_only: bool,
     stack: Vec<Frame>,
     done: bool,
     kind: Value,
@@ -153,6 +154,7 @@ impl Projection {
                     (Scope::Root, "type") => self.kind = value,
                     (Scope::Root, "timestamp") => self.timestamp = Some(value),
                     (Scope::Root, "payload") => self.payload = value,
+                    _ if self.index_only => {}
                     _ => {
                         parent.fields.insert(key.to_owned(), value);
                     }
@@ -275,6 +277,10 @@ impl Projection {
                     .select(str::from_utf8(&self.bytes[1..]).map_err(|_| Syntax)?)
             };
             frame.phase = Phase::Colon;
+        } else if keep && self.index_only && self.stack.len() > 1 && !self.bytes.contains(&b'\\') {
+            // Already validated and budgeted. Escapes still go through serde
+            // so a malformed surrogate has the same diagnostic as in summaries.
+            self.accept(Value::Null);
         } else if keep {
             self.bytes.push(b'"');
             let decoded = serde_json::from_slice(&self.bytes).map_err(|_| Syntax)?;

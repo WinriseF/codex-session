@@ -45,3 +45,61 @@ test('paged summaries preserve order, escaping and all step fields across page b
   assert.deepEqual(actual, original(data, false))
   engine.dispose()
 })
+
+test('binary index matches the JSON ABI for all tags and custom UTF-8 types', async () => {
+  const engine = await createEngine({ wasm: module })
+  const types = [
+    'session_meta',
+    'turn_context',
+    'event_msg',
+    'response_item',
+    'token_usage_record',
+    'compacted',
+    'world_state',
+    'rollback',
+    '',
+    '\ufeff雪🌊',
+    'a'.repeat(16384),
+    'a'.repeat(16385)
+  ]
+  const data = encode(
+    '\ufeff\n' +
+      types.map((type) => JSON.stringify({ type })).join('\r\n') +
+      '\n!\n' +
+      '['.repeat(129) +
+      '\n\n' +
+      JSON.stringify({ type: 'last' })
+  )
+  const expected = original(data, true)
+  for (const width of [data.length, 13, 65536]) {
+    async function* source() {
+      for (let pos = 0; pos < data.length; pos += width) yield data.subarray(pos, pos + width)
+    }
+    const rows = []
+    for await (const b of engine.scan(source())) rows.push(...b.records)
+    assert.deepEqual(rows, expected)
+  }
+})
+
+test('index-only projection still validates selected fields and recovers', async () => {
+  const engine = await createEngine()
+  const data = encode(
+    [
+      '{"type":"session_meta","payload":{"id":"\\ud800"}}',
+      JSON.stringify({ type: 'event_msg', payload: { model: 'a'.repeat(16385) } }),
+      JSON.stringify({ type: 'turn_context', payload: { model: 'ok' } })
+    ].join('\n')
+  )
+  const s = await engine.summarize(data)
+  const rows = []
+  for await (const b of engine.scan(data)) rows.push(...b.records)
+  assert.equal(s.invalidRecords, 2)
+  assert.deepEqual(
+    rows.map((r) => r.diagnostic),
+    ['JSONL_LINE_INVALID', 'JSON_FIELD_LIMIT', undefined]
+  )
+  assert.deepEqual(
+    rows.slice(0, 2).map((r) => r.diagnostic),
+    s.diagnostics.samples.map((d) => d.code)
+  )
+})

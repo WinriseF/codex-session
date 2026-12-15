@@ -22,6 +22,56 @@ interface Binding {
   output(): number
 }
 
+// Paired with encode_index in session-wasm. The view is borrowed only until
+// the next feed. All returned fields are detached JS values.
+const recordKinds = [
+  'session_meta',
+  'turn_context',
+  'event_msg',
+  'response_item',
+  'token_usage_record',
+  'compacted',
+  'world_state',
+  'rollback'
+]
+const diagnostics = ['JSONL_LINE_INVALID', 'JSON_DEPTH_LIMIT', 'JSON_FIELD_LIMIT'] as const
+
+function decodeIndex(data: DataView, decoder: TextDecoder, sequence: number) {
+  const rows: IndexRecord[] = []
+  for (let pos = 0; pos < data.byteLength;) {
+    if (pos + 28 > data.byteLength) throw new SessionError('WASM_RUNTIME')
+    const line = data.getFloat64(pos, true)
+    const byteStart = data.getFloat64(pos + 8, true)
+    const byteEnd = data.getFloat64(pos + 16, true)
+    const lineEnd = byteEnd + data.getUint16(pos + 24, true)
+    const tag = data.getUint16(pos + 26, true)
+    pos += 28
+    // One entry per nonempty line, including every damaged line.
+    sequence++
+    if (tag >= 0xff00) {
+      if (tag - 0xff00 >= diagnostics.length) throw new SessionError('WASM_RUNTIME')
+      rows.push({
+        line,
+        sequence,
+        byteStart,
+        byteEnd,
+        lineEnd,
+        type: null,
+        diagnostic: diagnostics[tag - 0xff00]
+      })
+    } else {
+      let type = recordKinds[tag - 0x8000]
+      if (tag < 0x8000) {
+        if (pos + tag > data.byteLength) throw new SessionError('WASM_RUNTIME')
+        type = decoder.decode(new Uint8Array(data.buffer, data.byteOffset + pos, tag))
+        pos += tag
+      } else if (type === undefined) throw new SessionError('WASM_RUNTIME')
+      rows.push({ line, sequence, byteStart, byteEnd, lineEnd, type })
+    }
+  }
+  return rows
+}
+
 async function compile(source: WasmSource): Promise<WebAssembly.Module> {
   if (source instanceof WebAssembly.Module) return source
   if (!(source instanceof URL)) return WebAssembly.compile(source)
@@ -95,7 +145,8 @@ export async function createEngine(options: { wasm?: WasmSource } = {}): Promise
         limit(options.maxSamples ?? 100_000, 100_000),
         limit(options.maxDiagnostics ?? 32, 1024)
       )
-      const decoder = new TextDecoder()
+      const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
+      let sequence = 0
       const identity = options.sourceId === undefined ? {} : { sourceId: options.sourceId }
       function outputText(length: number) {
         // Allocations may have grown memory and detached the previous view.
@@ -105,6 +156,11 @@ export async function createEngine(options: { wasm?: WasmSource } = {}): Promise
         if (data) new Uint8Array(wasm.memory.buffer, ptr, data.length).set(data)
         const length = wasm.feed(data?.length ?? 0, Number(!data))
         if (!length) return
+        if (length > 0 && index && wasm.begin_v2) {
+          const rows = decodeIndex(new DataView(wasm.memory.buffer, wasm.output(), length), decoder, sequence)
+          sequence += rows.length
+          return rows
+        }
         const text = outputText(Math.abs(length))
         if (length < 0) throw new SessionError(text as ErrorCode)
         return JSON.parse(text) as Summary | IndexRecord[]

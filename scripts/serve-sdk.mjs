@@ -3,13 +3,13 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { join } from 'node:path'
 
-// Only expose the test harness and four known build outputs on loopback.
+// Only expose the test harness and known build outputs on loopback.
 export async function serveSdk(root, worker) {
   const routes = new Map([
     ['/', ['text/html', '<!doctype html><title>Local SDK check</title>']],
     ['/worker.js', ['text/javascript', worker]]
   ])
-  for (const file of ['index.js', 'input.js', 'types.js', 'session.wasm']) {
+  for (const file of ['index.js', 'input.js', 'types.js', 'wasm.js', 'session.wasm']) {
     routes.set('/sdk/' + file, [
       file.endsWith('.wasm') ? 'application/wasm' : 'text/javascript',
       readFileSync(join(root, file))

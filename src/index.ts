@@ -1,10 +1,9 @@
+import { bind, limits, loadModule } from './wasm.js'
 import { chunks } from './input.js'
 import {
   SessionError,
   type Batch,
   type Engine,
-  type ErrorCode,
-  type IndexRecord,
   type Input,
   type Options,
   type ManyOptions,
@@ -16,114 +15,10 @@ import {
 } from './types.js'
 export * from './types.js'
 
-interface Binding {
-  memory: WebAssembly.Memory
-  capacity(): number
-  begin(index: number, samples: number, diagnostics: number): number
-  begin_v2?(index: number, samples: number, diagnostics: number): number
-  next_steps?(): number
-  snapshot?(): number
-  feed(len: number, last: number): number
-  output(): number
-}
-
-// Paired with encode_index in session-wasm. The view is borrowed only until
-// the next feed. All returned fields are detached JS values.
-const recordKinds = [
-  'session_meta',
-  'turn_context',
-  'event_msg',
-  'response_item',
-  'token_usage_record',
-  'compacted',
-  'world_state',
-  'rollback'
-]
-const diagnostics = ['JSONL_LINE_INVALID', 'JSON_DEPTH_LIMIT', 'JSON_FIELD_LIMIT'] as const
-
-function decodeIndex(data: DataView, decoder: TextDecoder, sequence: number) {
-  const rows: IndexRecord[] = []
-  for (let pos = 0; pos < data.byteLength;) {
-    if (pos + 28 > data.byteLength) throw new SessionError('WASM_RUNTIME')
-    const line = data.getFloat64(pos, true)
-    const byteStart = data.getFloat64(pos + 8, true)
-    const byteEnd = data.getFloat64(pos + 16, true)
-    const lineEnd = byteEnd + data.getUint16(pos + 24, true)
-    const tag = data.getUint16(pos + 26, true)
-    pos += 28
-    // One entry per nonempty line, including every damaged line.
-    sequence++
-    if (tag >= 0xff00) {
-      if (tag - 0xff00 >= diagnostics.length) throw new SessionError('WASM_RUNTIME')
-      rows.push({
-        line,
-        sequence,
-        byteStart,
-        byteEnd,
-        lineEnd,
-        type: null,
-        diagnostic: diagnostics[tag - 0xff00]
-      })
-    } else {
-      let type = recordKinds[tag - 0x8000]
-      if (tag < 0x8000) {
-        if (pos + tag > data.byteLength) throw new SessionError('WASM_RUNTIME')
-        type = decoder.decode(new Uint8Array(data.buffer, data.byteOffset + pos, tag))
-        pos += tag
-      } else if (type === undefined) throw new SessionError('WASM_RUNTIME')
-      rows.push({ line, sequence, byteStart, byteEnd, lineEnd, type })
-    }
-  }
-  return rows
-}
-
-async function compile(source: WasmSource): Promise<WebAssembly.Module> {
-  if (source instanceof WebAssembly.Module) return source
-  if (!(source instanceof URL)) return WebAssembly.compile(source)
-  if (source.protocol === 'file:' && typeof process !== 'undefined' && process.versions?.node) {
-    const nodeFS = 'node:fs/promises'
-    const fs: typeof import('node:fs/promises') = await import(nodeFS)
-    return WebAssembly.compile(await fs.readFile(source))
-  }
-  const response = await fetch(source)
-  if (!response.ok) throw new SessionError('WASM_INIT')
-  return WebAssembly.compile(await response.arrayBuffer())
-}
-
-function limit(value: number, max: number) {
-  if (!Number.isSafeInteger(value) || value < 0 || value > max) throw new SessionError('RESOURCE_LIMIT')
-  return value
-}
+const YIELD_INTERVAL_MS = 32
 
 function check(signal: AbortSignal) {
   if (signal.aborted) throw new SessionError('ABORTED')
-}
-
-let defaultModule: Promise<WebAssembly.Module> | undefined
-
-async function loadModule(options: { wasm?: WasmSource }) {
-  let module: WebAssembly.Module
-  try {
-    module = options.wasm
-      ? await compile(options.wasm)
-      : await (defaultModule ??= compile(new URL('./session.wasm', import.meta.url)).catch((error) => {
-          defaultModule = undefined
-          throw error
-        }))
-    const kinds = new Map(WebAssembly.Module.exports(module).map(({ name, kind }) => [name, kind]))
-    if (
-      WebAssembly.Module.imports(module).length ||
-      kinds.get('memory') !== 'memory' ||
-      (kinds.has('begin_v2') &&
-        (kinds.get('begin_v2') !== 'function' || kinds.get('next_steps') !== 'function')) ||
-      !['begin', 'capacity', 'feed', 'output'].every((name) => kinds.get(name) === 'function')
-    )
-      throw new SessionError('WASM_INIT')
-  } catch {
-    throw new SessionError('WASM_INIT')
-  }
-
-  return module
 }
 
 export async function createEngine(options: { wasm?: WasmSource } = {}): Promise<Engine> {
@@ -132,7 +27,7 @@ export async function createEngine(options: { wasm?: WasmSource } = {}): Promise
 
 interface TailState {
   bytesRead: number
-  binding?: { wasm: Binding; ptr: number }
+  binding?: ReturnType<typeof bind>
 }
 
 function createRunner(module: WebAssembly.Module, tail?: TailState) {
@@ -151,7 +46,7 @@ function createRunner(module: WebAssembly.Module, tail?: TailState) {
   async function* run(
     input: Input,
     options: Options,
-    index: boolean,
+    mode: 'summary' | 'index',
     signal = taskSignal(options)
   ): AsyncGenerator<Batch, Summary | undefined> {
     if (lifetime.signal.aborted) throw new SessionError('DISPOSED')
@@ -159,39 +54,16 @@ function createRunner(module: WebAssembly.Module, tail?: TailState) {
     check(signal)
     active = true
     try {
-      const wasm = tail?.binding?.wasm ?? (new WebAssembly.Instance(module).exports as unknown as Binding)
-      const capacity = wasm.capacity()
-      if (capacity <= 0) throw new SessionError('WASM_INIT')
-      const ptr =
-        tail?.binding?.ptr ??
-        (wasm.begin_v2 ?? wasm.begin)(
-          Number(index),
-          limit(options.maxSamples ?? 100_000, 100_000),
-          limit(options.maxDiagnostics ?? 32, 1024)
-        )
-      if (tail) tail.binding = { wasm, ptr }
-      const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
-      let sequence = 0
+      const task = tail?.binding ?? bind(module, options, tail ? 'tail' : mode)
+      if (tail) tail.binding = task
+      const { capacity, feed, nextSteps } = task
       const identity = options.sourceId === undefined ? {} : { sourceId: options.sourceId }
-      function outputText(length: number) {
-        // Allocations may have grown memory and detached the previous view.
-        return decoder.decode(new Uint8Array(wasm.memory.buffer, wasm.output(), length))
-      }
-      function feed(data?: Uint8Array) {
-        if (data) new Uint8Array(wasm.memory.buffer, ptr, data.length).set(data)
-        const length = !data && tail ? wasm.snapshot!() : wasm.feed(data?.length ?? 0, Number(!data))
-        if (!length) return
-        if (length > 0 && index && wasm.begin_v2) {
-          const rows = decodeIndex(new DataView(wasm.memory.buffer, wasm.output(), length), decoder, sequence)
-          sequence += rows.length
-          return rows
-        }
-        const text = outputText(Math.abs(length))
-        if (length < 0) throw new SessionError(text as ErrorCode)
-        return JSON.parse(text) as Summary | IndexRecord[]
-      }
       let bytesRead = tail?.bytesRead ?? 0
       let lastYield = performance.now()
+      async function yieldControl() {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        lastYield = performance.now()
+      }
       for await (const chunk of chunks(input, signal)) {
         // Even an empty chunk must reach the cooperative scheduling check.
         let pos = 0
@@ -205,24 +77,20 @@ function createRunner(module: WebAssembly.Module, tail?: TailState) {
             yield { ...identity, records: output }
             check(signal)
           }
-          if (performance.now() - lastYield >= 32) {
+          if (performance.now() - lastYield >= YIELD_INTERVAL_MS) {
             options.onProgress?.(bytesRead)
-            await new Promise((resolve) => setTimeout(resolve, 0))
-            lastYield = performance.now()
+            await yieldControl()
           }
         } while (pos < chunk.length)
       }
       check(signal)
       const result = feed()
-      if (result && !Array.isArray(result) && wasm.begin_v2) {
-        for (;;) {
-          const size = wasm.next_steps!()
-          if (!size) break
-          result.tokenUsage.steps.push(...JSON.parse(outputText(size)))
-          if (performance.now() - lastYield >= 32) {
-            await new Promise((resolve) => setTimeout(resolve, 0))
+      if (result && !Array.isArray(result)) {
+        for (let page = nextSteps(); page; page = nextSteps()) {
+          result.tokenUsage.steps.push(...page)
+          if (performance.now() - lastYield >= YIELD_INTERVAL_MS) {
+            await yieldControl()
             check(signal)
-            lastYield = performance.now()
           }
         }
       }
@@ -250,13 +118,13 @@ function makeEngine(module: WebAssembly.Module): Engine {
   const { run, taskSignal, dispose } = createRunner(module)
   return {
     async summarize(input, options = {}) {
-      const result = await run(input, options, false).next()
+      const result = await run(input, options, 'summary').next()
       if (!result.done || !result.value) throw new SessionError('WASM_RUNTIME')
       return result.value
     },
     async *scan(input, options = {}) {
       const signal = taskSignal(options)
-      const task = run(input, options, true, signal)
+      const task = run(input, options, 'index', signal)
       // A suspended yield cannot observe abort until the consumer resumes.
       // Close the inner task independently to release its reader and WASM state.
       const stop = () => {
@@ -281,9 +149,7 @@ function makeEngine(module: WebAssembly.Module): Engine {
 export async function createSessionTail(
   options: Pick<Options, 'sourceId' | 'maxSamples' | 'maxDiagnostics'> & { wasm?: WasmSource } = {}
 ): Promise<SessionTail> {
-  const module = await loadModule(options)
-  if (!WebAssembly.Module.exports(module).some((e) => e.name === 'snapshot' && e.kind === 'function'))
-    throw new SessionError('WASM_INIT')
+  const module = await loadModule(options, true)
   const tail: TailState = { bytesRead: 0 }
   const { run, dispose } = createRunner(module, tail)
   const { sourceId, maxSamples, maxDiagnostics } = options
@@ -296,7 +162,7 @@ export async function createSessionTail(
       const result = await run(
         input,
         { signal, onProgress, sourceId, maxSamples, maxDiagnostics },
-        false
+        'summary'
       ).next()
       if (!result.done) throw new SessionError('WASM_RUNTIME')
       return result.value ?? null
@@ -317,8 +183,7 @@ export async function* summarizeMany(
   const signal = options.signal ? AbortSignal.any([stop.signal, options.signal]) : stop.signal
   check(signal)
   if (!inputs.length) return
-  const maxSamples = limit(options.maxSamples ?? 100_000, 100_000)
-  const maxDiagnostics = limit(options.maxDiagnostics ?? 32, 1024)
+  const { maxSamples, maxDiagnostics } = limits(options)
   const module = await loadModule(options)
   const pending = new Set<Promise<void>>()
   const ready: SessionResult[] = []

@@ -59,7 +59,7 @@ pub extern "C" fn capacity() -> usize {
 
 // V2 index: three exact JS numbers, terminator width, then a type tag.
 // Known kinds have no string payload. Other tags below 0x8000 are UTF-8
-// lengths (the projected field limit is 16 KiB). See decodeIndex in src/index.ts.
+// lengths (the projected field limit is 16 KiB). See decodeIndex in src/wasm.ts.
 fn encode_index(row: Record, output: &mut Vec<u8>) {
     let loc = row.location;
     let mut tail = "";

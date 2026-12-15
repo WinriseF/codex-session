@@ -38,7 +38,7 @@ try {
 }
 ```
 
-浏览器模块 Worker 可直接使用同一入口，传入 File 或 Blob。默认从 `index.js` 旁加载 `session.wasm`，也可通过 `createEngine({ wasm })` 指定 URL、字节或已编译模块。
+浏览器模块 Worker 可直接使用同一入口，传入 File 或 Blob。手动部署时请将 `dist/` 中的所有 JS 模块放在同一目录，包括 `wasm.js`。默认从该目录加载 `session.wasm`，也可通过 `createEngine({ wasm })` 指定 URL、字节或已编译模块。
 
 通过 `engine.scan(file)` 按批访问记录索引。每条记录的 `byteStart` 和 `byteEnd` 可直接用于原始文件切片。扫描与摘要各消费一次输入流。摘要保留步骤明细，受[资源限制](docs/api.md)约束。
 

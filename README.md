@@ -37,7 +37,7 @@ try {
 }
 ```
 
-For a browser, import the same entry in a module Worker and pass a File or Blob. Serve `session.wasm` alongside `index.js` or pass a custom URL, bytes or compiled module to `createEngine({ wasm })`. To work offline, supply the module or bytes locally.
+For a browser, import the same entry in a module Worker and pass a File or Blob. When self-hosting, keep the JavaScript modules in `dist/` together, including `wasm.js`. Serve `session.wasm` beside them or pass a custom URL, bytes or compiled module to `createEngine({ wasm })`. To work offline, supply the module or bytes locally.
 
 ## Inspect records on demand
 

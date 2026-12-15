@@ -27,6 +27,9 @@ pub struct Record {
 }
 
 impl Record {
+    pub fn timestamp(&self) -> Option<&str> {
+        self.fields["timestamp"].as_str()
+    }
     /// Selected metadata and usage fields only, never the original message body.
     pub fn payload(&self) -> &Value {
         &self.fields["payload"]

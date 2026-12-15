@@ -1,0 +1,276 @@
+use crate::{Diagnostics, Error, Location, MAX_SAFE, Record};
+use serde::Serialize;
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+type Text = Arc<str>;
+
+#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Counts {
+    pub input: u64,
+    pub cached_input: u64,
+    pub cache_write_input: u64,
+    pub output: u64,
+    pub reasoning_output: u64,
+    pub total: u64,
+    pub fresh_input: u64,
+    pub visible_output: u64,
+}
+
+fn counter(v: &Value) -> Option<u64> {
+    v.as_u64().filter(|&n| n <= MAX_SAFE)
+}
+
+impl Counts {
+    fn read(v: &Value) -> Option<Self> {
+        let optional = |key: &str| v.get(key).map_or(Some(0), counter);
+        let input = optional("input_tokens")?;
+        let output = optional("output_tokens")?;
+        let cached_input = optional("cached_input_tokens")?;
+        let reasoning_output = optional("reasoning_output_tokens")?;
+        Some(Self {
+            input,
+            output,
+            cached_input,
+            reasoning_output,
+            total: counter(&v["total_tokens"])?,
+            cache_write_input: optional("cache_write_input_tokens")?,
+            fresh_input: input.saturating_sub(cached_input),
+            visible_output: output.saturating_sub(reasoning_output),
+        })
+    }
+
+    fn add(&mut self, rhs: Self) -> Result<(), Error> {
+        fn sum(a: u64, b: u64) -> Result<u64, Error> {
+            (a + b <= MAX_SAFE).then_some(a + b).ok_or(Error::Overflow)
+        }
+        self.input = sum(self.input, rhs.input)?;
+        self.cached_input = sum(self.cached_input, rhs.cached_input)?;
+        self.cache_write_input = sum(self.cache_write_input, rhs.cache_write_input)?;
+        self.output = sum(self.output, rhs.output)?;
+        self.reasoning_output = sum(self.reasoning_output, rhs.reasoning_output)?;
+        self.fresh_input = sum(self.fresh_input, rhs.fresh_input)?;
+        self.visible_output = sum(self.visible_output, rhs.visible_output)?;
+        self.total = sum(self.total, rhs.total)?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Step {
+    pub source_ref: Location,
+    pub response_ref: Option<Location>,
+    pub turn_id: Option<Text>,
+    pub model: Option<Text>,
+    pub cwd: Option<Text>,
+    pub timestamp: Option<String>,
+    pub usage: Counts,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenUsage {
+    pub status: &'static str,
+    pub scope: &'static str,
+    pub complete: bool,
+    pub total: Option<Counts>,
+    pub total_source: Option<&'static str>,
+    pub total_ref: Option<Location>,
+    pub unallocated_tokens: Option<u64>,
+    pub context_window: Option<u64>,
+    pub steps: Vec<Step>,
+}
+
+#[derive(Default)]
+pub(crate) struct Ledger {
+    turn: Option<Text>,
+    model: Option<Text>,
+    cwd: Option<Text>,
+    ids: HashSet<String>,
+    legacy: Vec<Step>,
+    responses: Vec<Step>,
+    latest: Option<(Counts, Location)>,
+    thread: Option<(Counts, Location)>,
+    decreased: bool,
+    context: Option<u64>,
+    incomplete: bool,
+}
+
+impl Ledger {
+    pub fn observe(
+        &mut self,
+        row: &Record,
+        diagnostics: &mut Diagnostics,
+        max_steps: usize,
+    ) -> Result<(), Error> {
+        let p = row.payload();
+        let loc = row.location;
+        match (row.kind.as_deref(), p["type"].as_str()) {
+            (Some("session_meta" | "turn_context"), _) => {
+                if let Some(s) = p["model"].as_str() {
+                    self.model = Some(s.into());
+                }
+                if let Some(s) = p["cwd"].as_str() {
+                    self.cwd = Some(s.into());
+                }
+                if row.kind.as_deref() == Some("turn_context")
+                    && let Some(s) = p["turn_id"].as_str()
+                {
+                    self.turn = Some(s.into());
+                }
+            }
+            (Some("event_msg"), Some("task_started")) => {
+                if let Some(s) = p["turn_id"].as_str() {
+                    self.turn = Some(s.into());
+                }
+            }
+            (Some("event_msg"), Some("token_count")) => {
+                let info = &p["info"];
+                if !info.is_object() {
+                    return Ok(());
+                }
+                self.context = counter(&info["model_context_window"]).or(self.context);
+                let Some(total) = Counts::read(&info["total_token_usage"]) else {
+                    self.incomplete = true;
+                    diagnostics.add("TOKEN_USAGE_MALFORMED", loc);
+                    return Ok(());
+                };
+                let previous = self.latest.replace((total, loc));
+                if let Some((old, _)) = previous {
+                    if old.total == total.total {
+                        return Ok(());
+                    }
+                    if old.total > total.total {
+                        self.decreased = true;
+                        diagnostics.add("TOKEN_TOTAL_DECREASED", loc);
+                    }
+                }
+                let Some(usage) = Counts::read(&info["last_token_usage"]) else {
+                    self.incomplete = true;
+                    if !info["last_token_usage"].is_null() {
+                        diagnostics.add("TOKEN_SAMPLE_MALFORMED", loc);
+                    }
+                    return Ok(());
+                };
+                self.legacy.push(Step {
+                    source_ref: loc,
+                    response_ref: None,
+                    turn_id: self.turn.clone(),
+                    model: self.model.clone(),
+                    cwd: self.cwd.clone(),
+                    timestamp: row.timestamp().map(String::from),
+                    usage,
+                });
+            }
+            (Some("token_usage_record"), _) => {
+                let Some(usage) = Counts::read(&p["usage"]) else {
+                    self.incomplete = true;
+                    diagnostics.add("TOKEN_SAMPLE_MALFORMED", loc);
+                    return Ok(());
+                };
+                if let Some(id) = p["response_id"].as_str().filter(|id| !id.is_empty())
+                    && !self.ids.insert(id.to_owned())
+                {
+                    return Ok(());
+                }
+                self.thread = Counts::read(&p["thread_token_usage"]).map(|t| (t, loc));
+                let turn_id = p["turn_id"]
+                    .as_str()
+                    .map(Text::from)
+                    .or_else(|| self.turn.clone());
+                let cwd = if turn_id == self.turn {
+                    self.cwd.clone()
+                } else {
+                    None
+                };
+                self.responses.push(Step {
+                    source_ref: loc,
+                    response_ref: Some(loc),
+                    turn_id,
+                    cwd,
+                    model: p["model"].as_str().map(Text::from),
+                    timestamp: row.timestamp().map(String::from),
+                    usage,
+                });
+            }
+            _ => {}
+        }
+        if self.legacy.len() + self.responses.len() > max_steps {
+            return Err(Error::Limit);
+        }
+        Ok(())
+    }
+
+    pub fn finish(self, inherited: bool, damaged: bool) -> Result<TokenUsage, Error> {
+        let has_responses = !self.responses.is_empty();
+        let mut steps = self.legacy;
+        let mut unmatched = steps.len();
+        // Pair in source order even if the response stream arrived first.
+        if has_responses {
+            let mut positions = HashMap::<_, Vec<usize>>::new();
+            for (i, step) in steps.iter().enumerate().rev() {
+                positions
+                    .entry((step.turn_id.clone(), step.usage))
+                    .or_default()
+                    .push(i);
+            }
+            for response in self.responses {
+                let key = (response.turn_id.clone(), response.usage);
+                if let Some(i) = positions.get_mut(&key).and_then(Vec::pop) {
+                    let mirror = &mut steps[i];
+                    if response.model.is_some() {
+                        mirror.model = response.model;
+                    }
+                    mirror.response_ref = response.response_ref;
+                    unmatched -= 1;
+                } else {
+                    steps.push(response);
+                }
+            }
+            steps.sort_unstable_by_key(|step| step.source_ref.sequence);
+        }
+        let mut sum = Counts::default();
+        for step in &steps {
+            sum.add(step.usage)?;
+        }
+        let cumulative = self
+            .thread
+            .filter(|(t, _)| {
+                unmatched == 0
+                    && t.total >= sum.total
+                    && (self.decreased || self.latest.is_none_or(|(old, _)| t.total >= old.total))
+            })
+            .or(self.latest.filter(|_| !self.decreased));
+        let (total, total_source, total_ref) = match cumulative {
+            Some((t, loc)) if !has_responses || t.total >= sum.total => {
+                (Some(t), Some("cumulative"), Some(loc))
+            }
+            _ if !steps.is_empty() => (Some(sum), Some("samples"), None),
+            _ => (None, None, None),
+        };
+        Ok(TokenUsage {
+            status: if total.is_some() {
+                "available"
+            } else if self.decreased {
+                "invalid"
+            } else {
+                "missing"
+            },
+            scope: if inherited {
+                "possibly-inherited"
+            } else {
+                "session"
+            },
+            complete: !self.incomplete && !damaged,
+            unallocated_tokens: total.map(|t| t.total.saturating_sub(sum.total)),
+            context_window: self.context,
+            total,
+            total_source,
+            total_ref,
+            steps,
+        })
+    }
+}

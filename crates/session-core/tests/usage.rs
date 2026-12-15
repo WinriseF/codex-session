@@ -1,0 +1,152 @@
+use codex_session_core::{Analyzer, Error, Summary};
+use serde_json::{Value, json};
+
+const INPUT: &str = include_str!("../../../tests/fixtures/usage.jsonl");
+
+fn parse(bytes: &[u8], n: usize) -> Summary {
+    let mut analyzer = Analyzer::default();
+    for chunk in bytes.chunks(n) {
+        analyzer.push(chunk).unwrap();
+    }
+    analyzer.finish().unwrap()
+}
+
+fn check(id: &str, rows: &[Value]) -> Summary {
+    let expected: Value =
+        serde_json::from_str(include_str!("../../../tests/fixtures/usage.json")).unwrap();
+    let text = rows
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let result = parse(text.as_bytes(), 17);
+    let u = &result.token_usage;
+    // The thread counter in A06 only reports the total. Category breakdowns
+    // belong to the reconciled model steps, not to an unobserved prefix.
+    let fresh: u64 = u.steps.iter().map(|s| s.usage.fresh_input).sum();
+    let visible: u64 = u.steps.iter().map(|s| s.usage.visible_output).sum();
+    let observed = json!({
+        "steps":u.steps.len(),"total":u.total.unwrap().total,"freshInput": fresh,
+        "visibleOutput":visible,"scope":u.scope,"totalSource":u.total_source,
+        "unallocatedTokens":u.unallocated_tokens,"diagnostic":result.diagnostics.samples.first().map(|d|d.code)
+    });
+    for (field, value) in expected[id].as_object().unwrap() {
+        assert_eq!(&observed[field], value, "{id}: {field}");
+    }
+    result
+}
+
+fn legacy(total: u64, last: u64) -> Value {
+    json!({"type":"event_msg","payload":{"type":"token_count","info":{
+        "total_token_usage":{"total_tokens":total},"last_token_usage":{"total_tokens":last}
+    }}})
+}
+
+#[test]
+fn a06_order_and_chunking() {
+    let mut rows: Vec<Value> = INPUT
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let first = check("A06", &rows);
+    assert_eq!(first.token_usage.steps[0].response_ref.unwrap().line, 4);
+    rows.swap(2, 3);
+    assert_eq!(
+        check("A06", &rows).token_usage.steps[0]
+            .response_ref
+            .unwrap()
+            .line,
+        3
+    );
+    let base = serde_json::to_value(parse(INPUT.as_bytes(), INPUT.len())).unwrap();
+    for chunk in [1, 2, 3, 7, 123, 256, 512] {
+        assert_eq!(
+            serde_json::to_value(parse(INPUT.as_bytes(), chunk)).unwrap(),
+            base
+        );
+    }
+}
+
+#[test]
+fn a07_one_to_one_with_duplicate_responses() {
+    let mut rows: Vec<Value> = INPUT
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let mut second = rows[2].clone();
+    second["payload"]["info"]["total_token_usage"]["total_tokens"] = json!(300);
+    let mut response = rows[3].clone();
+    response["payload"]["response_id"] = json!("r2");
+    response["payload"]["thread_token_usage"]["total_tokens"] = json!(300);
+    rows.extend([second, response.clone(), response]);
+    let result = check("A07", &rows);
+    assert_eq!(result.token_usage.steps[1].response_ref.unwrap().line, 6);
+    assert_eq!(result.token_usage.total_ref.unwrap().line, 6);
+}
+
+#[test]
+fn a08_reset_and_a09_inheritance() {
+    check("A08", &[legacy(100, 100), legacy(180, 80), legacy(40, 40)]);
+    check(
+        "A09",
+        &[
+            json!({"type":"session_meta","payload":{"thread_source":{"parent_thread_id":"p"}}}),
+            legacy(500, 120),
+        ],
+    );
+}
+
+#[test]
+fn matches_all_six_counters_and_turn() {
+    for field in [
+        "input_tokens",
+        "cached_input_tokens",
+        "cache_write_input_tokens",
+        "output_tokens",
+        "reasoning_output_tokens",
+        "total_tokens",
+        "turn_id",
+    ] {
+        let mut rows: Vec<Value> = INPUT
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        if field == "turn_id" {
+            rows[3]["payload"][field] = json!("different");
+        } else {
+            rows[3]["payload"]["usage"][field] = json!(1);
+        }
+        let s = rows
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let parsed = parse(s.as_bytes(), 13);
+        assert_eq!(parsed.token_usage.steps.len(), 2, "{field}");
+        assert_eq!(parsed.token_usage.total_source, Some("samples"));
+    }
+}
+
+#[test]
+fn skipped_invalid_and_limited_inputs() {
+    let cases: Vec<Value> =
+        serde_json::from_str(include_str!("../../../tests/fixtures/reader.json")).unwrap();
+    let case = |i: usize| cases[i]["text"].as_str().unwrap().as_bytes();
+    let mut unknown = Analyzer::default();
+    unknown.push(case(0)).unwrap();
+    assert_eq!(unknown.finish().unwrap_err(), Error::NoSession);
+    assert_eq!(parse(case(2), 1).meta.id.as_deref(), Some("中文🌊\"\\x"));
+    let broken = parse(case(3), 2);
+    assert!(broken.token_usage.total.is_none());
+    assert!(!broken.token_usage.complete);
+    assert_eq!(parse(case(4), 3).meta.id.as_deref(), Some("s"));
+    let mut capped = Analyzer::new(0, 1);
+    assert_eq!(capped.push(INPUT.as_bytes()), Err(Error::Limit));
+    let mut capped = Analyzer::new(10, 1);
+    capped
+        .push(b"!\ninvalid\n{\"type\":\"turn_context\"}")
+        .unwrap();
+    let result = capped.finish().unwrap();
+    assert_eq!(result.diagnostics.count, 2);
+    assert_eq!(result.diagnostics.samples.len(), 1);
+}

@@ -1,6 +1,6 @@
 //! One WebAssembly instance per task, no host imports or JS-managed allocations.
 //! Only the designated input slice is writable. Output lives until the next call.
-use codex_session_core::{Analyzer, Error, MAX_SAFE, Reader, Record, Step};
+use codex_session_core::{Analyzer, Error, MAX_SAFE, Reader, Record, Step, Summary};
 use std::cell::RefCell;
 
 const CAPACITY: usize = 64 * 1024;
@@ -123,6 +123,26 @@ fn batch(
 }
 
 impl Bridge {
+    fn write_summary(&mut self, mut summary: Summary) {
+        if self.v2 {
+            self.steps = std::mem::take(&mut summary.token_usage.steps).into_iter();
+        }
+        serde_json::to_writer(&mut self.output, &summary).expect("serializable summary");
+    }
+
+    fn snapshot(&mut self) -> Result<(), Error> {
+        self.output.clear();
+        let Some(Mode::Summary(analyzer)) = self.task.as_ref() else {
+            return Err(Error::Limit);
+        };
+        match analyzer.snapshot() {
+            Ok(summary) => self.write_summary(summary),
+            Err(Error::NoSession) => return Ok(()),
+            Err(e) => return Err(e),
+        }
+        Ok(())
+    }
+
     fn process(&mut self, len: usize, last: bool) -> Result<(), Error> {
         let bytes = self.input.get(..len).ok_or(Error::Limit)?;
         self.output.clear();
@@ -131,12 +151,7 @@ impl Bridge {
             Mode::Summary(mut analyzer) => {
                 analyzer.push(bytes)?;
                 if last {
-                    let mut summary = analyzer.finish()?;
-                    if self.v2 {
-                        self.steps = std::mem::take(&mut summary.token_usage.steps).into_iter();
-                    }
-                    serde_json::to_writer(&mut self.output, &summary)
-                        .expect("serializable summary");
+                    self.write_summary(analyzer.finish()?);
                     None
                 } else {
                     Some(Mode::Summary(analyzer))
@@ -149,7 +164,17 @@ impl Bridge {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn feed(len: usize, last: bool) -> i32 {
-    BRIDGE.with_borrow_mut(|b| match b.process(len, last) {
+    respond(|b| b.process(len, last))
+}
+
+// Unlike a final feed, this keeps the live analyzer and partial line intact.
+#[unsafe(no_mangle)]
+pub extern "C" fn snapshot() -> i32 {
+    respond(Bridge::snapshot)
+}
+
+fn respond(action: impl FnOnce(&mut Bridge) -> Result<(), Error>) -> i32 {
+    BRIDGE.with_borrow_mut(|b| match action(b) {
         Ok(()) => b.output.len() as i32,
         Err(e) => {
             b.output.clear();

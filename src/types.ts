@@ -92,6 +92,7 @@ export type ErrorCode =
   | 'WASM_INIT'
   | 'WASM_RUNTIME'
   | 'INPUT_READ'
+  | 'OFFSET_MISMATCH'
   | 'ABORTED'
   | 'ENGINE_BUSY'
   | 'DISPOSED'
@@ -122,3 +123,14 @@ export interface ManyOptions extends Pick<Options, 'signal' | 'maxSamples' | 'ma
 }
 
 export type SessionResult = { index: number; summary: Summary } | { index: number; error: SessionError }
+
+/** One append-only source. Offsets refer to uncompressed JSONL bytes. */
+export interface SessionTail {
+  readonly bytesRead: number
+  append(
+    offset: number,
+    input: Input,
+    options?: Pick<Options, 'signal' | 'onProgress'>
+  ): Promise<Summary | null>
+  dispose(): void
+}

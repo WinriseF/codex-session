@@ -54,11 +54,14 @@ try {
   writeFileSync(
     join(cwd, 'web.ts'),
     `
-    import {createEngine, summarizeMany, type Summary} from '@winrisef/codex-session'
+    import {createEngine, createSessionTail, summarizeMany, type Summary} from '@winrisef/codex-session'
     declare const wasm: WebAssembly.Module
     declare const file: File
     const engine = await createEngine({wasm})
     const s: Summary = await engine.summarize(file.stream())
+    const tail = await createSessionTail({wasm})
+    const prefix: Summary | null = await tail.append(tail.bytesRead, file)
+    tail.dispose()
     for await (const batch of engine.scan(file)) console.log(batch.records[0].byteEnd)
     for await (const item of summarizeMany([file, () => file.stream()], {wasm})) {
       if ('error' in item) throw item.error
@@ -87,7 +90,7 @@ try {
       assert.ok(!wasm.includes(path), 'local build path embedded in installed WASM')
   }
   const workerScript = `
-      import {createEngine, summarizeMany} from './sdk/index.js'
+      import {createEngine, createSessionTail, summarizeMany} from './sdk/index.js'
       self.onmessage = async ({data}) => {
         try {
           const engine = await createEngine()
@@ -104,7 +107,11 @@ try {
             if (item.error) throw item.error
             many[item.index] = item.summary
           }
-          self.postMessage({summary,rows,other,many})
+          const tail = await createSessionTail()
+          await tail.append(0, file.slice(0, file.size - 5))
+          const incremental = await tail.append(tail.bytesRead, file.slice(tail.bytesRead))
+          tail.dispose()
+          self.postMessage({summary,rows,other,many,incremental})
         } catch(e) { self.postMessage({error:String(e)}) }
       }`
   const local = await serveSdk(root, workerScript)
@@ -158,6 +165,7 @@ try {
   )
   assert.equal(result.error, undefined)
   assert.deepEqual(result.summary, expected)
+  assert.deepEqual(result.incremental, expected)
   assert.deepEqual(result.other, expected)
   assert.deepEqual(result.many, [expected, expected])
   assert.equal(result.rows.length, 4)

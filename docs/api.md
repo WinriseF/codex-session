@@ -9,6 +9,7 @@
 | 入口 | 用途 | 约定 |
 | --- | --- | --- |
 | `createEngine` | 初始化运行时 | 可传 WASM 字节、模块或宿主指定地址。默认使用包内资源，允许离线运行 |
+| `createSessionTail` | 对单个只追加来源持续更新摘要 | 保留解析状态，调用方提供连续的增量字节，使用完毕后 dispose |
 | `summarizeMany` | 批量获取独立输入的摘要 | 顶层异步生成器，默认同时处理两个输入，按完成顺序返回原下标和结果 |
 | `engine.summarize` | 分析一个输入 | 返回摘要、用量来源、完整性和诊断。默认不返回正文或媒体 |
 | `engine.scan` | 顺序消费记录索引 | 异步逐批输出，调用方消费后继续。支持提前停止 |
@@ -18,6 +19,30 @@
 输入支持 `Uint8Array`、`Blob` / `File`、`ReadableStream<Uint8Array>` 和 `AsyncIterable<Uint8Array>`。不接受会自动打开的路径、目录或远程 URL。调用方负责把 Node.js 文件和网络数据变成字节流。
 
 一项任务可提供 `sourceId`、`signal`、`onProgress(bytesRead)`、`maxSamples` 和 `maxDiagnostics`。相同引擎首版按顺序运行，重入请求返回忙状态。取消后仍可开始新任务。一次性流不保证能重读。
+
+## 只追加的活跃会话
+
+```ts
+import { createSessionTail } from '@winrisef/codex-session'
+
+async function follow(suffixes: AsyncIterable<{ offset: number; bytes: Uint8Array }>) {
+  const tail = await createSessionTail({ sourceId: 'active' })
+  try {
+    for await (const { offset, bytes } of suffixes) {
+      const summary = await tail.append(offset, bytes)
+      if (summary) console.log(summary.bytesRead, summary.recordCount)
+    }
+  } finally {
+    tail.dispose()
+  }
+}
+```
+
+- 首批从偏移 0 开始，后续传入相对已解压 JSONL 的实际起点和新字节。起点须等于上次成功调用后的 `tail.bytesRead`，否则返回 `OFFSET_MISMATCH`，不读取输入。偏移检查只能防止跳段或重复提交。宿主必须确认旧前缀未变，文件被替换、截断、改写或无法确认身份时要释放旧实例，从头重建。文件名、大小或时间戳单独都不足以证明只追加。
+- 支持与 summarize 相同的输入。append 的第三个参数可提供 signal 及 onProgress，进度为累计字节数。sourceId、maxSamples 和 maxDiagnostics 在创建时固定，限制作用于完整会话。自定义 WASM 必须提供 snapshot 导出。
+- 每次返回独立的完整摘要。尚无可识别记录时返回 null，字节仍被消费。当前末行按文件结束处理，但仅在快照里结算，后续追加可以补齐半行、修正诊断或与较早的步骤重新配对。建议合并短小的增量，避免每个字节都生成完整输出。
+- 同一实例一次只接受一个任务。忙状态或调用前已取消不会改变进度。读取开始后发生取消、来源失败、资源超限等错误会释放实例，重试需重新创建并重放。dispose 后不再接受新数据。
+- 增量模式保留未结算的行状态、元数据、去重 ID 和模型步骤，快照需要临时工作空间。只为活跃会话保留实例。历史文件优先使用 summarize 或 summarizeMany。
 
 ## 多文件处理
 

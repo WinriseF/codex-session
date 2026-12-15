@@ -39,7 +39,8 @@ function measure(size, count, index) {
   for (let n = 0; n < count; n++) {
     const pos = offset
     write(header)
-    for (let left = size; left > 0; left -= pad.length) write(left >= pad.length ? pad : pad.subarray(0, left))
+    for (let left = size; left > 0; left -= pad.length)
+      write(left >= pad.length ? pad : pad.subarray(0, left))
     check(write(tail), pos, 'compacted')
     const at = offset
     check(write(marker), at, 'event_msg')
@@ -52,9 +53,14 @@ function measure(size, count, index) {
   }
   const memory = api.memory.buffer.byteLength
   assert.ok(memory <= 64 * mib)
-  console.log({ mode: index ? 'index' : 'summary', bytes: offset, memory, ms: Math.round(performance.now() - start) })
+  console.log({
+    mode: index ? 'index' : 'summary',
+    bytes: offset,
+    memory,
+    ms: Math.round(performance.now() - start)
+  })
   return memory
 }
-const peaks = [1, 16, 64, 200].map(n => measure(n * mib, 1, false))
+const peaks = [1, 16, 64, 200].map((n) => measure(n * mib, 1, false))
 assert.ok(Math.max(...peaks) - Math.min(...peaks) < mib)
 measure(16 * mib, 321, true)

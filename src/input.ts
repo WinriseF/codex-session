@@ -7,7 +7,10 @@ function next<T>(read: () => Promise<T>, signal: AbortSignal): Promise<T> {
     const stop = () => reject(new SessionError('ABORTED'))
     if (signal.aborted) return stop()
     signal.addEventListener('abort', stop, { once: true })
-    Promise.resolve().then(read).then(resolve, reject).finally(() => signal.removeEventListener('abort', stop))
+    Promise.resolve()
+      .then(read)
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener('abort', stop))
   })
 }
 
@@ -24,7 +27,8 @@ export async function* chunks(input: Input, signal: AbortSignal): AsyncGenerator
   try {
     while (true) {
       const part = await next<IteratorResult<Uint8Array>>(
-        () => reader ? reader.read() : iterator!.next(), signal
+        () => (reader ? reader.read() : iterator!.next()),
+        signal
       )
       if (part.done) {
         complete = true

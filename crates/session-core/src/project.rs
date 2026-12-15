@@ -169,6 +169,13 @@ impl Projection {
     }
 
     fn string(&mut self, input: &[u8], key: bool, mut keep: bool) -> Result<usize> {
+        // Stop at the first byte beyond the field budget. A later bad escape
+        // must not change the diagnostic just because it shares this chunk.
+        let input = if keep && !key {
+            &input[..input.len().min(MAX_FIELD + 2 - self.bytes.len())]
+        } else {
+            input
+        };
         let mut i = 0;
         while i < input.len() {
             let b = input[i];

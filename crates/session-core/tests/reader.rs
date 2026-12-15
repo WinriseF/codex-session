@@ -154,3 +154,15 @@ fn projection_limits_are_inclusive_and_recover_at_the_next_line() {
         );
     }
 }
+
+#[test]
+fn field_limit_precedes_a_later_syntax_error_for_every_chunking() {
+    let line = format!(
+        r#"{{"type":"session_meta","payload":{{"id":"{}\q"}}}}"#,
+        "x".repeat(17000)
+    );
+    for width in [line.len(), 1, 8192, 17000] {
+        let (_, rows) = scan(line.as_bytes(), width);
+        assert_eq!(rows[0].diagnostic, Some("JSON_FIELD_LIMIT"));
+    }
+}

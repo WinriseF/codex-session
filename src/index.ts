@@ -1,6 +1,15 @@
 import { chunks } from './input.js'
-import { SessionError, type Batch, type Engine, type ErrorCode, type IndexRecord,
-  type Input, type Options, type Summary, type WasmSource } from './types.js'
+import {
+  SessionError,
+  type Batch,
+  type Engine,
+  type ErrorCode,
+  type IndexRecord,
+  type Input,
+  type Options,
+  type Summary,
+  type WasmSource
+} from './types.js'
 export * from './types.js'
 
 interface Binding {
@@ -15,7 +24,8 @@ async function compile(source: WasmSource): Promise<WebAssembly.Module> {
   if (source instanceof WebAssembly.Module) return source
   if (!(source instanceof URL)) return WebAssembly.compile(source)
   if (source.protocol === 'file:' && typeof process !== 'undefined' && process.versions?.node) {
-    const fs = await import('node:fs/promises')
+    const nodeFS = 'node:fs/promises'
+    const fs: typeof import('node:fs/promises') = await import(nodeFS)
     return WebAssembly.compile(await fs.readFile(source))
   }
   const response = await fetch(source)
@@ -37,13 +47,15 @@ let defaultModule: Promise<WebAssembly.Module> | undefined
 export async function createEngine(options: { wasm?: WasmSource } = {}): Promise<Engine> {
   let module: WebAssembly.Module
   try {
-    module = options.wasm ? await compile(options.wasm) : await (defaultModule ??=
-      compile(new URL('./session.wasm', import.meta.url)).catch(error => {
-        defaultModule = undefined
-        throw error
-      }))
-    const names = new Set(WebAssembly.Module.exports(module).map(entry => entry.name))
-    if (!['memory','begin','capacity','feed','output'].every(name => names.has(name))) throw new SessionError('WASM_INIT')
+    module = options.wasm
+      ? await compile(options.wasm)
+      : await (defaultModule ??= compile(new URL('./session.wasm', import.meta.url)).catch((error) => {
+          defaultModule = undefined
+          throw error
+        }))
+    const names = new Set(WebAssembly.Module.exports(module).map((entry) => entry.name))
+    if (!['memory', 'begin', 'capacity', 'feed', 'output'].every((name) => names.has(name)))
+      throw new SessionError('WASM_INIT')
   } catch {
     throw new SessionError('WASM_INIT')
   }
@@ -53,7 +65,11 @@ export async function createEngine(options: { wasm?: WasmSource } = {}): Promise
 
   // Reuse compiled code, never session state. Dropping the instance also
   // releases a previous task's high-water memory instead of pinning it.
-  async function* run(input: Input, options: Options, index: boolean): AsyncGenerator<Batch, Summary | undefined> {
+  async function* run(
+    input: Input,
+    options: Options,
+    index: boolean
+  ): AsyncGenerator<Batch, Summary | undefined> {
     if (lifetime.signal.aborted) throw new SessionError('DISPOSED')
     if (active) throw new SessionError('ENGINE_BUSY')
     const signal = options.signal ? AbortSignal.any([lifetime.signal, options.signal]) : lifetime.signal
@@ -63,7 +79,11 @@ export async function createEngine(options: { wasm?: WasmSource } = {}): Promise
       const wasm = new WebAssembly.Instance(module).exports as unknown as Binding
       const capacity = wasm.capacity()
       if (capacity <= 0) throw new SessionError('WASM_INIT')
-      const ptr = wasm.begin(Number(index), limit(options.maxSamples ?? 100_000, 100_000), limit(options.maxDiagnostics ?? 32, 1024))
+      const ptr = wasm.begin(
+        Number(index),
+        limit(options.maxSamples ?? 100_000, 100_000),
+        limit(options.maxDiagnostics ?? 32, 1024)
+      )
       const decoder = new TextDecoder()
       const identity = options.sourceId === undefined ? {} : { sourceId: options.sourceId }
       function feed(data?: Uint8Array) {
@@ -83,10 +103,13 @@ export async function createEngine(options: { wasm?: WasmSource } = {}): Promise
           const part = chunk.subarray(pos, pos + capacity)
           const output = feed(part)
           bytesRead += part.length
-          if (Array.isArray(output)) yield { ...identity, records: output }
+          if (Array.isArray(output)) {
+            yield { ...identity, records: output }
+            check(signal)
+          }
           if (performance.now() - lastYield >= 32) {
             options.onProgress?.(bytesRead)
-            await new Promise(resolve => setTimeout(resolve, 0))
+            await new Promise((resolve) => setTimeout(resolve, 0))
             lastYield = performance.now()
           }
         }
@@ -112,7 +135,11 @@ export async function createEngine(options: { wasm?: WasmSource } = {}): Promise
       if (!result.done || !result.value) throw new SessionError('WASM_RUNTIME')
       return result.value
     },
-    async *scan(input, options = {}) { yield* run(input, options, true) },
-    dispose() { lifetime.abort() }
+    async *scan(input, options = {}) {
+      yield* run(input, options, true)
+    },
+    dispose() {
+      lifetime.abort()
+    }
   }
 }

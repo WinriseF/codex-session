@@ -203,7 +203,7 @@ impl Projection {
             i += 1;
         }
         if keep {
-            let len = self.bytes.len() + i;
+            let len = self.bytes.len() - 1 + i; // exclude the opening quote
             if key && len > MAX_KEY {
                 // Even escaped, no recognized field name reaches this length.
                 keep = false;

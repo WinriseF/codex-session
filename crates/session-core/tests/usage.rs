@@ -150,3 +150,15 @@ fn skipped_invalid_and_limited_inputs() {
     assert_eq!(result.diagnostics.count, 2);
     assert_eq!(result.diagnostics.samples.len(), 1);
 }
+
+#[test]
+fn shared_context_is_budgeted_per_output_step() {
+    let mut analyzer = Analyzer::default();
+    let context = json!({"type": "turn_context", "payload": {"cwd": "a".repeat(16384)}});
+    analyzer.push(format!("{context}\n").as_bytes()).unwrap();
+    let row = b"{\"type\":\"token_usage_record\",\"payload\":{\"usage\":{\"total_tokens\":1}}}\n";
+    for _ in 0..1024 {
+        analyzer.push(row).unwrap();
+    }
+    assert_eq!(analyzer.push(row), Err(Error::Limit));
+}

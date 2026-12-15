@@ -75,6 +75,7 @@ export interface Summary {
     scope: 'session' | 'possibly-inherited'
     complete: boolean
     total: Counts | null
+    stepTotals: Counts
     totalSource: 'cumulative' | 'samples' | null
     totalRef: Location | null
     unallocatedTokens: number | null
@@ -83,8 +84,16 @@ export interface Summary {
   }
 }
 
-export type ErrorCode = 'WASM_INIT' | 'WASM_RUNTIME' | 'INPUT_READ' | 'ABORTED' | 'ENGINE_BUSY'
-  | 'DISPOSED' | 'RESOURCE_LIMIT' | 'UNSAFE_INTEGER' | 'NO_CODEX_RECORDS'
+export type ErrorCode =
+  | 'WASM_INIT'
+  | 'WASM_RUNTIME'
+  | 'INPUT_READ'
+  | 'ABORTED'
+  | 'ENGINE_BUSY'
+  | 'DISPOSED'
+  | 'RESOURCE_LIMIT'
+  | 'UNSAFE_INTEGER'
+  | 'NO_CODEX_RECORDS'
 
 export class SessionError extends Error {
   constructor(readonly code: ErrorCode) {

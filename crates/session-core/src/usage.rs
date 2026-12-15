@@ -77,6 +77,7 @@ pub struct TokenUsage {
     pub scope: &'static str,
     pub complete: bool,
     pub total: Option<Counts>,
+    pub step_totals: Counts,
     pub total_source: Option<&'static str>,
     pub total_ref: Option<Location>,
     pub unallocated_tokens: Option<u64>,
@@ -97,6 +98,7 @@ pub(crate) struct Ledger {
     decreased: bool,
     context: Option<u64>,
     incomplete: bool,
+    text_bytes: usize,
 }
 
 impl Ledger {
@@ -155,15 +157,18 @@ impl Ledger {
                     }
                     return Ok(());
                 };
-                self.legacy.push(Step {
-                    source_ref: loc,
-                    response_ref: None,
-                    turn_id: self.turn.clone(),
-                    model: self.model.clone(),
-                    cwd: self.cwd.clone(),
-                    timestamp: row.timestamp().map(String::from),
-                    usage,
-                });
+                self.append(
+                    max_steps,
+                    Step {
+                        source_ref: loc,
+                        response_ref: None,
+                        turn_id: self.turn.clone(),
+                        model: self.model.clone(),
+                        cwd: self.cwd.clone(),
+                        timestamp: row.timestamp().map(String::from),
+                        usage,
+                    },
+                )?;
             }
             (Some("token_usage_record"), _) => {
                 let Some(usage) = Counts::read(&p["usage"]) else {
@@ -171,10 +176,11 @@ impl Ledger {
                     diagnostics.add("TOKEN_SAMPLE_MALFORMED", loc);
                     return Ok(());
                 };
-                if let Some(id) = p["response_id"].as_str().filter(|id| !id.is_empty())
-                    && !self.ids.insert(id.to_owned())
-                {
-                    return Ok(());
+                if let Some(id) = p["response_id"].as_str().filter(|id| !id.is_empty()) {
+                    if !self.ids.insert(id.to_owned()) {
+                        return Ok(());
+                    }
+                    self.text_bytes += id.len();
                 }
                 self.thread = Counts::read(&p["thread_token_usage"]).map(|t| (t, loc));
                 let turn_id = p["turn_id"]
@@ -186,20 +192,45 @@ impl Ledger {
                 } else {
                     None
                 };
-                self.responses.push(Step {
-                    source_ref: loc,
-                    response_ref: Some(loc),
-                    turn_id,
-                    cwd,
-                    model: p["model"].as_str().map(Text::from),
-                    timestamp: row.timestamp().map(String::from),
-                    usage,
-                });
+                self.append(
+                    max_steps,
+                    Step {
+                        source_ref: loc,
+                        response_ref: Some(loc),
+                        turn_id,
+                        cwd,
+                        model: p["model"].as_str().map(Text::from),
+                        timestamp: row.timestamp().map(String::from),
+                        usage,
+                    },
+                )?;
             }
             _ => {}
         }
-        if self.legacy.len() + self.responses.len() > max_steps {
+        Ok(())
+    }
+
+    fn append(&mut self, max_steps: usize, step: Step) -> Result<(), Error> {
+        // Shared strings are repeated on the wire. Budget them for each step.
+        self.text_bytes += [
+            step.turn_id.as_deref(),
+            step.cwd.as_deref(),
+            step.model.as_deref(),
+            step.timestamp.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(str::len)
+        .sum::<usize>();
+        if self.legacy.len() + self.responses.len() >= max_steps
+            || self.text_bytes > 16 * 1024 * 1024
+        {
             return Err(Error::Limit);
+        }
+        if step.response_ref.is_some() {
+            self.responses.push(step);
+        } else {
+            self.legacy.push(step);
         }
         Ok(())
     }
@@ -268,6 +299,7 @@ impl Ledger {
             unallocated_tokens: total.map(|t| t.total.saturating_sub(sum.total)),
             context_window: self.context,
             total,
+            step_totals: sum,
             total_source,
             total_ref,
             steps,

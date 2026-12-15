@@ -6,14 +6,22 @@
   "type": "module",
   "packageManager": "npm@11.19.1",
   "exports": {
-    ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
     "./session.wasm": "./dist/session.wasm"
   },
-  "files": ["dist", "README.zh-CN.md", "docs/api.md"],
+  "files": [
+    "dist",
+    "README.zh-CN.md",
+    "docs/api.md"
+  ],
   "scripts": {
     "build": "node scripts/build.mjs && tsc",
     "test": "cargo test --locked && npm run build && node --test tests/*.test.mjs",
-    "test:large": "node scripts/check-large.mjs"
+    "test:large": "node scripts/check-large.mjs",
+    "test:package": "node scripts/check-package.mjs"
   },
   "devDependencies": {
     "@types/node": "24.10.1",

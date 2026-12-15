@@ -65,6 +65,7 @@ export async function createEngine(options: { wasm?: WasmSource } = {}): Promise
       if (capacity <= 0) throw new SessionError('WASM_INIT')
       const ptr = wasm.begin(Number(index), limit(options.maxSamples ?? 100_000, 100_000), limit(options.maxDiagnostics ?? 32, 1024))
       const decoder = new TextDecoder()
+      const identity = options.sourceId === undefined ? {} : { sourceId: options.sourceId }
       function feed(data?: Uint8Array) {
         if (data) new Uint8Array(wasm.memory.buffer, ptr, data.length).set(data)
         const length = wasm.feed(data?.length ?? 0, Number(!data))
@@ -82,7 +83,7 @@ export async function createEngine(options: { wasm?: WasmSource } = {}): Promise
           const part = chunk.subarray(pos, pos + capacity)
           const output = feed(part)
           bytesRead += part.length
-          if (Array.isArray(output)) yield { sourceId: options.sourceId, records: output }
+          if (Array.isArray(output)) yield { ...identity, records: output }
           if (performance.now() - lastYield >= 32) {
             options.onProgress?.(bytesRead)
             await new Promise(resolve => setTimeout(resolve, 0))
@@ -94,8 +95,8 @@ export async function createEngine(options: { wasm?: WasmSource } = {}): Promise
       const result = feed()
       options.onProgress?.(bytesRead)
       check(signal)
-      if (Array.isArray(result)) yield { sourceId: options.sourceId, records: result }
-      else if (result) return { ...result, sourceId: options.sourceId }
+      if (Array.isArray(result)) yield { ...identity, records: result }
+      else if (result) return Object.assign(result, identity)
       return undefined
     } catch (error) {
       if (error instanceof SessionError) throw error

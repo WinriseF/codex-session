@@ -16,6 +16,8 @@ interface Binding {
   memory: WebAssembly.Memory
   capacity(): number
   begin(index: number, samples: number, diagnostics: number): number
+  begin_v2?(index: number, samples: number, diagnostics: number): number
+  next_steps?(): number
   feed(len: number, last: number): number
   output(): number
 }
@@ -57,6 +59,8 @@ export async function createEngine(options: { wasm?: WasmSource } = {}): Promise
     if (
       WebAssembly.Module.imports(module).length ||
       kinds.get('memory') !== 'memory' ||
+      (kinds.has('begin_v2') &&
+        (kinds.get('begin_v2') !== 'function' || kinds.get('next_steps') !== 'function')) ||
       !['begin', 'capacity', 'feed', 'output'].every((name) => kinds.get(name) === 'function')
     )
       throw new SessionError('WASM_INIT')
@@ -86,19 +90,22 @@ export async function createEngine(options: { wasm?: WasmSource } = {}): Promise
       const wasm = new WebAssembly.Instance(module).exports as unknown as Binding
       const capacity = wasm.capacity()
       if (capacity <= 0) throw new SessionError('WASM_INIT')
-      const ptr = wasm.begin(
+      const ptr = (wasm.begin_v2 ?? wasm.begin)(
         Number(index),
         limit(options.maxSamples ?? 100_000, 100_000),
         limit(options.maxDiagnostics ?? 32, 1024)
       )
       const decoder = new TextDecoder()
       const identity = options.sourceId === undefined ? {} : { sourceId: options.sourceId }
+      function outputText(length: number) {
+        // Allocations may have grown memory and detached the previous view.
+        return decoder.decode(new Uint8Array(wasm.memory.buffer, wasm.output(), length))
+      }
       function feed(data?: Uint8Array) {
         if (data) new Uint8Array(wasm.memory.buffer, ptr, data.length).set(data)
         const length = wasm.feed(data?.length ?? 0, Number(!data))
         if (!length) return
-        // Rust allocations may have grown memory and detached the previous view.
-        const text = decoder.decode(new Uint8Array(wasm.memory.buffer, wasm.output(), Math.abs(length)))
+        const text = outputText(Math.abs(length))
         if (length < 0) throw new SessionError(text as ErrorCode)
         return JSON.parse(text) as Summary | IndexRecord[]
       }
@@ -126,6 +133,18 @@ export async function createEngine(options: { wasm?: WasmSource } = {}): Promise
       }
       check(signal)
       const result = feed()
+      if (result && !Array.isArray(result) && wasm.begin_v2) {
+        for (;;) {
+          const size = wasm.next_steps!()
+          if (!size) break
+          result.tokenUsage.steps.push(...JSON.parse(outputText(size)))
+          if (performance.now() - lastYield >= 32) {
+            await new Promise((resolve) => setTimeout(resolve, 0))
+            check(signal)
+            lastYield = performance.now()
+          }
+        }
+      }
       options.onProgress?.(bytesRead)
       check(signal)
       if (Array.isArray(result)) yield { ...identity, records: result }

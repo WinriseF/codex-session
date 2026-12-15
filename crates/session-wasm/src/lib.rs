@@ -1,6 +1,6 @@
 //! One WebAssembly instance per task, no host imports or JS-managed allocations.
 //! Only the designated input slice is writable. Output lives until the next call.
-use codex_session_core::{Analyzer, Error, MAX_SAFE, Reader, Record};
+use codex_session_core::{Analyzer, Error, MAX_SAFE, Reader, Record, Step};
 use std::cell::RefCell;
 
 const CAPACITY: usize = 64 * 1024;
@@ -12,18 +12,34 @@ struct Bridge {
     input: Vec<u8>,
     output: Vec<u8>,
     task: Option<Mode>,
+    paged: bool,
+    steps: std::vec::IntoIter<Step>,
 }
 thread_local! {
     static BRIDGE: RefCell<Bridge> = RefCell::new(Bridge {
         input: vec![0; CAPACITY],
         output: Vec::new(),
         task: None,
+        paged: false,
+        steps: Default::default(),
     });
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn begin(index: bool, samples: u32, diagnostics: u32) -> *const u8 {
+    start(index, samples, diagnostics, false)
+}
+
+// The legacy entry point still returns one JSON document for direct callers.
+#[unsafe(no_mangle)]
+pub extern "C" fn begin_v2(index: bool, samples: u32, diagnostics: u32) -> *const u8 {
+    start(index, samples, diagnostics, true)
+}
+
+fn start(index: bool, samples: u32, diagnostics: u32, paged: bool) -> *const u8 {
     BRIDGE.with_borrow_mut(|b| {
+        b.paged = paged;
+        b.steps = Default::default();
         b.task = Some(if index {
             Mode::Index(Reader::default())
         } else {
@@ -77,7 +93,10 @@ impl Bridge {
             Mode::Summary(mut analyzer) => {
                 analyzer.push(bytes)?;
                 if last {
-                    let summary = analyzer.finish()?;
+                    let mut summary = analyzer.finish()?;
+                    if self.paged {
+                        self.steps = std::mem::take(&mut summary.token_usage.steps).into_iter();
+                    }
                     serde_json::to_writer(&mut self.output, &summary)
                         .expect("serializable summary");
                     None
@@ -105,4 +124,24 @@ pub extern "C" fn feed(len: usize, last: bool) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn output() -> *const u8 {
     BRIDGE.with_borrow(|b| b.output.as_ptr())
+}
+
+// Bound temporary JSON by the page budget plus at most one oversized step.
+// Consuming the iterator releases each step's strings after serialization.
+#[unsafe(no_mangle)]
+pub extern "C" fn next_steps() -> usize {
+    BRIDGE.with_borrow_mut(|b| {
+        b.output.clear();
+        for step in b.steps.by_ref() {
+            b.output.push(if b.output.is_empty() { b'[' } else { b',' });
+            serde_json::to_writer(&mut b.output, &step).expect("serializable step");
+            if b.output.len() >= CAPACITY {
+                break;
+            }
+        }
+        if !b.output.is_empty() {
+            b.output.push(b']');
+        }
+        b.output.len()
+    })
 }

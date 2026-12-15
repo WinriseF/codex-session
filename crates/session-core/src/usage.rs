@@ -238,11 +238,16 @@ impl Ledger {
     }
 
     pub fn finish(self, inherited: bool, damaged: bool) -> Result<TokenUsage, Error> {
+        drop(self.ids);
         let has_responses = !self.responses.is_empty();
         let mut steps = self.legacy;
         let mut unmatched = steps.len();
         // Pair in source order even if the response stream arrived first.
-        if has_responses {
+        if steps.is_empty() {
+            // Reuse the original allocation for response-only sessions.
+            steps = self.responses;
+        } else if has_responses {
+            let legacy_len = steps.len();
             let mut positions = HashMap::<_, Vec<usize>>::new();
             for (i, step) in steps.iter().enumerate().rev() {
                 positions
@@ -263,7 +268,9 @@ impl Ledger {
                     steps.push(response);
                 }
             }
-            steps.sort_unstable_by_key(|step| step.source_ref.sequence);
+            if steps.len() > legacy_len {
+                steps.sort_unstable_by_key(|step| step.source_ref.sequence);
+            }
         }
         let mut sum = Counts::default();
         for step in &steps {

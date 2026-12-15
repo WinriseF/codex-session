@@ -32,24 +32,49 @@ try {
     join(cwd, 'app.ts'),
     `
     import { createEngine, type Summary } from '@winrisef/codex-session'
+    const {createReadStream} = await import('node:fs')
     const engine = await createEngine()
-    const s: Summary = await engine.summarize(new Uint8Array([${fixture.join(',')}]))
+    const s: Summary = await engine.summarize(createReadStream('sample.jsonl'))
     console.log(JSON.stringify(s))
     engine.dispose()
   `
   )
-  run(
-    process.execPath,
-    resolve('node_modules/typescript/bin/tsc'),
-    '--strict',
-    '--target',
-    'ES2022',
-    '--module',
-    'NodeNext',
-    'app.ts'
+  writeFileSync(join(cwd, 'sample.jsonl'), fixture)
+  const tsc = (...args) =>
+    run(
+      process.execPath,
+      resolve('node_modules/typescript/bin/tsc'),
+      '--strict',
+      '--target',
+      'ES2022',
+      '--module',
+      'NodeNext',
+      ...args
+    )
+  tsc('--lib', 'ES2022', '--typeRoots', resolve('node_modules/@types'), '--types', 'node', 'app.ts')
+  writeFileSync(
+    join(cwd, 'web.ts'),
+    `
+    import {createEngine, type Summary} from '@winrisef/codex-session'
+    declare const wasm: WebAssembly.Module
+    declare const file: File
+    const engine = await createEngine({wasm})
+    const s: Summary = await engine.summarize(file.stream())
+    for await (const batch of engine.scan(file)) console.log(batch.records[0].byteEnd)
+  `
   )
+  for (const lib of ['DOM', 'WebWorker']) tsc('--noEmit', '--lib', 'ES2022,' + lib, 'web.ts')
   assert.deepEqual(JSON.parse(run(process.execPath, 'app.js')), expected)
 
+  assert.equal(
+    run(
+      process.execPath,
+      '--input-type=module',
+      '-e',
+      "console.log(import.meta.resolve('@winrisef/codex-session/session.wasm').endsWith('/dist/session.wasm'))"
+    ).trim(),
+    'true'
+  )
   const root = join(cwd, 'node_modules', pack.name, 'dist')
   const routes = new Map([
     ['/', ['text/html', '<!doctype html><title>Local SDK check</title>']],
@@ -97,6 +122,35 @@ try {
   browser = await chromium.launch({ channel: process.env.CHROME_CHANNEL || 'chrome' })
   const page = await browser.newPage()
   await page.goto(origin)
+  const main = await page.evaluate(
+    async (data) => {
+      const { createEngine } = await import('/sdk/index.js')
+      const errorCode = (promise) =>
+        promise.then(
+          () => 'unexpected success',
+          (e) => e.code
+        )
+      const missing = await errorCode(createEngine({ wasm: new URL('/missing.wasm', location.href) }))
+      const engine = await createEngine()
+      const controller = new AbortController()
+      const source = new ReadableStream()
+      const pending = engine.summarize(source, { signal: controller.signal })
+      controller.abort()
+      const aborted = await errorCode(pending)
+      const summary = await engine.summarize(new Uint8Array(data))
+      engine.dispose()
+      const disposed = await errorCode(engine.summarize(new Uint8Array(data)))
+      return { missing, aborted, summary, disposed, locked: source.locked }
+    },
+    [...fixture]
+  )
+  assert.deepEqual(main, {
+    missing: 'WASM_INIT',
+    aborted: 'ABORTED',
+    summary: expected,
+    disposed: 'DISPOSED',
+    locked: false
+  })
   const result = await page.evaluate(
     (data) =>
       new Promise((resolve, reject) => {
@@ -122,7 +176,7 @@ try {
     pack.size,
     'bytes. Native, TypeScript, Node',
     process.version,
-    'and Chrome Worker',
+    'and Chrome page + Worker',
     browser.version(),
     'agree.'
   )

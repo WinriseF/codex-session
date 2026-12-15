@@ -53,8 +53,12 @@ export async function createEngine(options: { wasm?: WasmSource } = {}): Promise
           defaultModule = undefined
           throw error
         }))
-    const names = new Set(WebAssembly.Module.exports(module).map((entry) => entry.name))
-    if (!['memory', 'begin', 'capacity', 'feed', 'output'].every((name) => names.has(name)))
+    const kinds = new Map(WebAssembly.Module.exports(module).map(({ name, kind }) => [name, kind]))
+    if (
+      WebAssembly.Module.imports(module).length ||
+      kinds.get('memory') !== 'memory' ||
+      !['begin', 'capacity', 'feed', 'output'].every((name) => kinds.get(name) === 'function')
+    )
       throw new SessionError('WASM_INIT')
   } catch {
     throw new SessionError('WASM_INIT')

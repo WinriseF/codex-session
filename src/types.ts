@@ -1,5 +1,9 @@
 export type Input = Uint8Array | Blob | ReadableStream<Uint8Array> | AsyncIterable<Uint8Array>
-export type WasmSource = URL | Uint8Array<ArrayBuffer> | ArrayBuffer | WebAssembly.Module
+// Node-only TypeScript projects may not declare the WebAssembly namespace.
+type CompiledModule = typeof globalThis extends { WebAssembly: { Module: { prototype: infer M } } }
+  ? M
+  : never
+export type WasmSource = URL | Uint8Array<ArrayBuffer> | ArrayBuffer | CompiledModule
 
 export interface Options {
   sourceId?: string

@@ -179,3 +179,14 @@ test('explicit abort after a yielded batch stops before reading further', async 
   await assert.rejects(stream.next(), { code: 'ABORTED' })
   assert.equal((await engine.summarize(file)).recordCount, 4)
 })
+
+test('a module with the right export names but wrong kinds fails at initialization', async () => {
+  // One memory exported under all five names, no functions.
+  const exports = [5]
+  for (const name of ['memory', 'begin', 'capacity', 'feed', 'output']) {
+    exports.push(name.length, ...utf8(name), 2, 0)
+  }
+  const wasm = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 5, 3, 1, 0, 1, 7, exports.length, ...exports])
+  assert.ok(WebAssembly.validate(wasm))
+  await assert.rejects(createEngine({ wasm }), { code: 'WASM_INIT' })
+})

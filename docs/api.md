@@ -1,8 +1,8 @@
-# SDK 接口草案
+# SDK 接口 · 0.1.0-alpha.0
 
 [架构](architecture.md) · [迁移](migration.md) · [验收](validation.md)
 
-以下名称用于讨论接口，尚未实现。首版拟提供一个 ESM 包、类型声明和预编译 WASM。原生 Rust 的内部结构不直接成为 npm 公共接口。
+当前为本地 ESM 预览包，包含类型声明和预编译 WASM。可在桌面浏览器模块 Worker 内直接导入根入口。原生 Rust 的内部结构不直接成为 npm 公共接口。
 
 ## 调用模型
 
@@ -12,11 +12,21 @@
 | `engine.summarize` | 分析一个输入 | 返回摘要、用量来源、完整性和诊断。默认不返回正文或媒体 |
 | `engine.scan` | 顺序消费记录索引 | 异步逐批输出，调用方消费后继续。支持提前停止 |
 | `engine.dispose` | 释放引擎 | 可重复调用。释放后拒绝新任务 |
-| `/worker` | 可选 Worker 入口 | 沿用相同的结果类型和错误码，不要求使用特定前端框架 |
+| `./session.wasm` | 可选静态资源导出 | 供打包器拷贝或宿主自定义加载 |
 
-输入支持计划包括 `Uint8Array`、`Blob` / `File`、`ReadableStream<Uint8Array>` 和 `AsyncIterable<Uint8Array>`。不接受会自动打开的路径、目录或远程 URL。调用方负责把 Node.js 文件和网络数据变成字节流。
+输入支持 `Uint8Array`、`Blob` / `File`、`ReadableStream<Uint8Array>` 和 `AsyncIterable<Uint8Array>`。不接受会自动打开的路径、目录或远程 URL。调用方负责把 Node.js 文件和网络数据变成字节流。
 
-一项任务可提供 `sourceId`、`AbortSignal`、进度回调和资源限制。相同引擎首版按顺序运行，重入请求返回忙状态。取消后仍可开始新任务。一次性流不保证能重读。
+一项任务可提供 `sourceId`、`signal`、`onProgress(bytesRead)`、`maxSamples` 和 `maxDiagnostics`。相同引擎首版按顺序运行，重入请求返回忙状态。取消后仍可开始新任务。一次性流不保证能重读。
+
+## 返回值和限制
+
+- `createEngine({ wasm })` 可传 URL、ArrayBuffer、Uint8Array 或预编译模块。省略时从当前 ESM 文件旁加载 `session.wasm`。默认编译结果可复用，每个任务单独实例化。
+- `scan` 返回异步生成器，每批包含可选的 `sourceId` 和 `records`。损坏行的 `type` 为 null，附带 `diagnostic`。空行不产生记录。每消费完一批再拉取下一批，提前退出请用 for-await 的 break 或显式关闭迭代器。
+- `summarize` 返回输入统计、`meta`、`diagnostics` 和 `tokenUsage`。没有任何已识别记录时抛出 `NO_CODEX_RECORDS`。两种调用各自消费一次输入，不能重复使用已读完的流。
+- `tokenUsage.total` 是采用的累计或重建结果，`stepTotals` 是配对后所有已知步骤的和。累计记录只报告总数时，缺少的分类计数按基线规则填零。需要已知输入和输出明细时用 `stepTotals`。步骤携带 `sourceRef` 和可选的 `responseRef`。大于零的差额单列为 `unallocatedTokens`。
+- 摘要最多接收 100,000 个配对前的有效样本，可调低。样本文本与去重 ID 合计上限 16 MiB，模型名最多 1,024 种。超限返回 `RESOURCE_LIMIT`。诊断默认保留前 32 条，最多可配置 1,024 条，诊断总数独立计算。
+- 输入按 64 KiB 的块送入 WASM。嵌套深度上限 128，选中字符串最多 16 KiB 原始内容，数字等字面量最多 256 字节。超过这些限制时该行记录 `JSON_DEPTH_LIMIT` 或 `JSON_FIELD_LIMIT`，后续行仍可读取。未选中的图片和正文不受这个字符串上限约束。
+- 只支持已经解压的 UTF-8 JSONL。不会从输入中展开附件、执行脚本或读取外部引用。私有信息仍可能出现在元数据和工作目录字段中。
 
 ## 数据契约
 
@@ -50,7 +60,7 @@
 
 ## 错误和兼容性
 
-- 无法加载 WASM、输入读取失败、超出硬性资源上限、任务取消各有独立错误码。取消不算损坏记录。
+- 捕获 `SessionError` 后读取 `code`。模块加载和运行失败分别为 `WASM_INIT`、`WASM_RUNTIME`。其余任务错误包括 `INPUT_READ`、`ABORTED`、`ENGINE_BUSY`、`DISPOSED`、`RESOURCE_LIMIT`、`UNSAFE_INTEGER` 和 `NO_CODEX_RECORDS`。
 - 可继续的错误保留位置和诊断总数。默认错误不带原始行、密钥或路径。未知事件允许跳过，并且不影响后续序号。
 - 缺失的模型、时间或执行状态保留为未知。公开输出不包含内部 Rust 指针和借用视图。
 - 包版本、SDK 输出结构版本、日志生产者版本分开记录。变更计数口径或偏移含义必须提供差异样例和迁移说明。

@@ -1,28 +1,39 @@
 # Codex Session
 
-[English](README.md) · [项目目标](GOALS.md) · [技术架构](docs/architecture.md) · [接口草案](docs/api.md) · [路线图](ROADMAP.md)
+[English](README.md) · [接口](docs/api.md) · [项目目标](GOALS.md) · [架构](docs/architecture.md) · [路线图](ROADMAP.md)
 
-计划用 Rust 实现 Codex 会话分析核心，通过 WebAssembly 和 TypeScript 接口供浏览器、Web Worker 和 Node.js 使用。开发者可以在本地读取用户选定的会话，统计模型用量，追踪工具执行，并从分析结果跳回原始日志。
+用 Rust 和 WebAssembly 在本地分析 Codex 会话。支持 Node.js 和桌面浏览器的模块 Worker。读取时跳过大段截图正文，按原始字节定位记录，并对新旧格式的 Token 用量进行配对。
 
-**当前处于设计阶段。** 拟用 npm 包名为 `@winrisef/codex-session`。本仓库目前只有文档，尚未实现或发布 SDK，包名也尚未确认。项目由社区独立维护，与 OpenAI 无隶属关系。
+**当前是本地预览版。** npm 包仍为私有配置，尚未发布。本项目由社区独立维护，与 OpenAI 无隶属关系。输入为调用方提供的、已解压的 UTF-8 JSONL。SDK 不枚举目录、不访问日志里的路径、不执行记录中的命令。
 
-## 要解决的问题
+## 从源码运行
 
-一条上下文压缩记录可能带着此前的整组截图。统计 Token 时，如果先把完整一行转成字符串、解析成对象，再丢弃图片，内存峰值就会受最大记录影响。
+准备 rustup、Node.js 24、npm 11。仓库已指定 Rust 工具链和 WASM 编译目标，无需额外的绑定生成器。
 
-计划让 Rust 逐块处理原始字节，在校验结构的同时跳过不需要的内容。浏览器只接收摘要和位置索引。用户查看某次调用时，宿主按索引读取相应片段。
+```sh
+npm ci
+npm test
+cargo run --locked --quiet --example summary < tests/fixtures/usage.jsonl
+```
 
-| 开发者场景 | SDK 计划提供的结果 |
-| --- | --- |
-| 本地会话查看器 | 元数据、模型、时间范围、文件大小和解析诊断 |
-| 用量报表 | 去重后的模型步骤、累计用量、无法归属的差额 |
-| 执行审计工具 | 工具调用与结果关联、时间覆盖率、原始记录位置 |
-| 存储管理工具 | 后续提供独立图片、重复副本和历史快照占用统计 |
+构建后，在仓库根目录下用 Node.js 的 ESM 模式运行下面的示例。包名会解析到本地构建产物。
 
-## 从哪里开始
+```js
+import { createReadStream } from 'node:fs'
+import { createEngine } from '@winrisef/codex-session'
 
-第一项工作是对照已有 TypeScript 实现，固定普通 JSONL、跨块中文、损坏行和超大图片字段的预期结果，再实现 Rust 读取器。详见[迁移对照表](docs/migration.md)和[验收方案](docs/validation.md)。
+const engine = await createEngine()
+try {
+  const { tokenUsage } = await engine.summarize(createReadStream('tests/fixtures/usage.jsonl'))
+  console.log(tokenUsage.steps.length, tokenUsage.total?.total) // 1 150
+  console.log(tokenUsage.stepTotals.freshInput, tokenUsage.stepTotals.visibleOutput) // 100 20
+} finally {
+  engine.dispose()
+}
+```
 
-首个使用方是 [2025-blog-public 的 Codex Session 工具](https://github.com/WinriseF/2025-blog-public)。页面、目录权限、筛选交互和模型价格表留在应用中。其他使用方无需依赖该博客项目。
+浏览器模块 Worker 可直接使用同一入口，传入 File 或 Blob。默认从 `index.js` 旁加载 `session.wasm`，也可通过 `createEngine({ wasm })` 指定 URL、字节或已编译模块。
 
-提交问题请使用合成样本。不要上传真实会话、截图、凭据或个人路径。详见[贡献指南](CONTRIBUTING.md)。
+通过 `engine.scan(file)` 按批访问记录索引。每条记录的 `byteStart` 和 `byteEnd` 可直接用于原始文件切片。扫描与摘要各消费一次输入流。摘要保留步骤明细，受[资源限制](docs/api.md)约束。
+
+当前还未接入博客页面，工具耗时、搜索、图片去重和归档写入都在后续计划中。详见[验收结果](docs/validation.md)、[迁移对照](docs/migration.md)和[贡献指南](CONTRIBUTING.md)。反馈问题时请仅使用合成样本。

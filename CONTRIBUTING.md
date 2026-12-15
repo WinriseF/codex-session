@@ -1,6 +1,21 @@
 # Contributing / 贡献指南
 
-Start with [goals](GOALS.md), the [roadmap](ROADMAP.md) and the [acceptance matrix](docs/validation.md). This repository is at the design stage. Build and test commands will be documented when the toolchain is pinned.
+Start with [goals](GOALS.md), the [roadmap](ROADMAP.md) and the [acceptance matrix](docs/validation.md). The checkout currently targets Rust 1.99, Node.js 24 and npm 11.19.1. Cargo.lock and package-lock.json pin dependencies. The SDK uses a small direct WebAssembly ABI.
+
+## Local verification
+
+Run these commands at the repository root. The package check launches an installed desktop Chrome using Playwright. Set CHROME_CHANNEL to select another locally available Playwright channel.
+
+```sh
+npm ci
+npm test
+npm run test:large
+npm run test:package
+```
+
+The first test builds the release WASM and TypeScript declarations. The large test generates chunks in memory. The package check installs a tarball in a temporary project with npm offline, serves the installed files on loopback and compares results to the native Rust example. Neither command publishes anything. For an incremental rebuild use `npm run build`.
+
+For style and lints use `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `npx --no-install prettier --check src scripts tests/*.mjs`. The minimal Rust profile may need the rustfmt and clippy components.
 
 ## 样本与隐私
 

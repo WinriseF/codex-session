@@ -15,7 +15,10 @@
   "files": [
     "dist",
     "README.zh-CN.md",
-    "docs/api.md"
+    "GOALS.md",
+    "ROADMAP.md",
+    "CONTRIBUTING.md",
+    "docs/*.md"
   ],
   "scripts": {
     "build": "node scripts/build.mjs && tsc",

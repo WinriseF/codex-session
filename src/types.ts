@@ -111,3 +111,14 @@ export interface Engine {
   scan(input: Input, options?: Options): AsyncGenerator<Batch>
   dispose(): void
 }
+
+// A factory opens its input only when there is room in the batch.
+export type SessionInput = Input | ((signal: AbortSignal) => Input)
+
+export interface ManyOptions extends Pick<Options, 'signal' | 'maxSamples' | 'maxDiagnostics'> {
+  wasm?: WasmSource
+  concurrency?: 1 | 2
+  onProgress?: (index: number, bytesRead: number) => void
+}
+
+export type SessionResult = { index: number; summary: Summary } | { index: number; error: SessionError }

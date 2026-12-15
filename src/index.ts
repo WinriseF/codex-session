@@ -7,6 +7,9 @@ import {
   type IndexRecord,
   type Input,
   type Options,
+  type ManyOptions,
+  type SessionInput,
+  type SessionResult,
   type Summary,
   type WasmSource
 } from './types.js'
@@ -96,7 +99,7 @@ function check(signal: AbortSignal) {
 
 let defaultModule: Promise<WebAssembly.Module> | undefined
 
-export async function createEngine(options: { wasm?: WasmSource } = {}): Promise<Engine> {
+async function loadModule(options: { wasm?: WasmSource }) {
   let module: WebAssembly.Module
   try {
     module = options.wasm
@@ -118,6 +121,14 @@ export async function createEngine(options: { wasm?: WasmSource } = {}): Promise
     throw new SessionError('WASM_INIT')
   }
 
+  return module
+}
+
+export async function createEngine(options: { wasm?: WasmSource } = {}): Promise<Engine> {
+  return makeEngine(await loadModule(options))
+}
+
+function makeEngine(module: WebAssembly.Module): Engine {
   let active = false
   const lifetime = new AbortController()
 
@@ -242,5 +253,69 @@ export async function createEngine(options: { wasm?: WasmSource } = {}): Promise
     dispose() {
       lifetime.abort()
     }
+  }
+}
+
+// Overlap independent reads while keeping the sum of pending and completed
+// tasks bounded. A slow first file must not block delivery of later summaries.
+export async function* summarizeMany(
+  inputs: readonly SessionInput[],
+  options: ManyOptions = {}
+): AsyncGenerator<SessionResult> {
+  const width = options.concurrency ?? 2
+  if (width !== 1 && width !== 2) throw new SessionError('RESOURCE_LIMIT')
+  const stop = new AbortController()
+  const signal = options.signal ? AbortSignal.any([stop.signal, options.signal]) : stop.signal
+  check(signal)
+  if (!inputs.length) return
+  const maxSamples = limit(options.maxSamples ?? 100_000, 100_000)
+  const maxDiagnostics = limit(options.maxDiagnostics ?? 32, 1024)
+  const module = await loadModule(options)
+  const pending = new Set<Promise<void>>()
+  const ready: SessionResult[] = []
+  let notify: (() => void) | undefined
+  async function run(index: number): Promise<SessionResult> {
+    const engine = makeEngine(module)
+    try {
+      const source = inputs[index]
+      const input = typeof source === 'function' ? source(signal) : source
+      const summary = await engine.summarize(input, {
+        signal,
+        maxSamples,
+        maxDiagnostics,
+        onProgress: (bytes) => options.onProgress?.(index, bytes)
+      })
+      return { index, summary }
+    } catch (error) {
+      return { index, error: error instanceof SessionError ? error : new SessionError('INPUT_READ') }
+    } finally {
+      engine.dispose()
+    }
+  }
+  let next = 0
+  try {
+    while (next < inputs.length || pending.size || ready.length) {
+      check(signal)
+      while (next < inputs.length && pending.size + ready.length < width) {
+        check(signal)
+        const task = run(next++).then((result) => {
+          ready.push(result)
+          pending.delete(task)
+          notify?.()
+        })
+        pending.add(task)
+      }
+      if (!ready.length)
+        await new Promise<void>((resolve) => {
+          notify = resolve
+        })
+      notify = undefined
+      check(signal)
+      yield ready.shift()!
+    }
+    check(signal)
+  } finally {
+    if (pending.size) stop.abort()
+    await Promise.all(pending)
   }
 }

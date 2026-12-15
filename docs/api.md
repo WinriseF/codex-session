@@ -9,6 +9,7 @@
 | 入口 | 用途 | 约定 |
 | --- | --- | --- |
 | `createEngine` | 初始化运行时 | 可传 WASM 字节、模块或宿主指定地址。默认使用包内资源，允许离线运行 |
+| `summarizeMany` | 批量获取独立输入的摘要 | 顶层异步生成器，默认同时处理两个输入，按完成顺序返回原下标和结果 |
 | `engine.summarize` | 分析一个输入 | 返回摘要、用量来源、完整性和诊断。默认不返回正文或媒体 |
 | `engine.scan` | 顺序消费记录索引 | 异步逐批输出，调用方消费后继续。支持提前停止 |
 | `engine.dispose` | 释放引擎 | 可重复调用。释放后拒绝新任务 |
@@ -17,6 +18,24 @@
 输入支持 `Uint8Array`、`Blob` / `File`、`ReadableStream<Uint8Array>` 和 `AsyncIterable<Uint8Array>`。不接受会自动打开的路径、目录或远程 URL。调用方负责把 Node.js 文件和网络数据变成字节流。
 
 一项任务可提供 `sourceId`、`signal`、`onProgress(bytesRead)`、`maxSamples` 和 `maxDiagnostics`。相同引擎首版按顺序运行，重入请求返回忙状态。取消后仍可开始新任务。一次性流不保证能重读。
+
+## 多文件处理
+
+```ts
+import { summarizeMany } from '@winrisef/codex-session'
+
+async function readFiles(files: File[], signal: AbortSignal) {
+  for await (const item of summarizeMany(files, { signal, concurrency: 2 })) {
+    if ('error' in item) console.warn(item.index, item.error.code)
+    else console.log(item.index, item.summary.bytesRead)
+  }
+}
+```
+
+- 输入为只读数组。每项可直接提供单文件输入，或提供同步工厂 `(signal) => Input`。需要异步打开或解压时可以使用异步生成器函数，只在获得处理名额时创建流。SDK 不自动读取路径或解压。
+- `concurrency` 只接受 1 或 2。默认 2 可让一个文件等待输入期间处理另一个文件。多个任务共享编译模块，各自使用独立 WASM 实例，没有新建线程。按输入顺序启动，文件大小悬殊时建议让大文件先开始。需要按输入顺序返回或限制峰值内存时使用 1。
+- 返回项的 `index` 是输入数组的零基下标。文件错误只影响该项。全局选项非法、WASM 加载失败或主动取消会终止迭代。每项独立应用 `maxSamples` 和 `maxDiagnostics`，进度通过 `onProgress(index, bytesRead)` 报告。
+- 运行中与等待消费的任务总数不超过并发上限。暂停消费时不会无限预读。提前 break 会取消仍在读取的任务。工厂负责自己的上游清理，调用方已提前打开的未使用流由调用方处理。
 
 ## 返回值和限制
 

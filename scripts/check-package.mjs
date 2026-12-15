@@ -54,12 +54,17 @@ try {
   writeFileSync(
     join(cwd, 'web.ts'),
     `
-    import {createEngine, type Summary} from '@winrisef/codex-session'
+    import {createEngine, summarizeMany, type Summary} from '@winrisef/codex-session'
     declare const wasm: WebAssembly.Module
     declare const file: File
     const engine = await createEngine({wasm})
     const s: Summary = await engine.summarize(file.stream())
     for await (const batch of engine.scan(file)) console.log(batch.records[0].byteEnd)
+    for await (const item of summarizeMany([file, () => file.stream()], {wasm})) {
+      if ('error' in item) throw item.error
+      const result: Summary = item.summary
+      console.log(item.index, result.bytesRead)
+    }
   `
   )
   for (const lib of ['DOM', 'WebWorker']) tsc('--noEmit', '--lib', 'ES2022,' + lib, 'web.ts')
@@ -82,7 +87,7 @@ try {
       assert.ok(!wasm.includes(path), 'local build path embedded in installed WASM')
   }
   const workerScript = `
-      import {createEngine} from './sdk/index.js'
+      import {createEngine, summarizeMany} from './sdk/index.js'
       self.onmessage = async ({data}) => {
         try {
           const engine = await createEngine()
@@ -94,7 +99,12 @@ try {
           const offline = await createEngine({wasm: await (await fetch('/custom.wasm')).arrayBuffer()})
           const other = await offline.summarize(data)
           offline.dispose()
-          self.postMessage({summary,rows,other})
+          const many = []
+          for await (const item of summarizeMany([file, () => file.stream()])) {
+            if (item.error) throw item.error
+            many[item.index] = item.summary
+          }
+          self.postMessage({summary,rows,other,many})
         } catch(e) { self.postMessage({error:String(e)}) }
       }`
   const local = await serveSdk(root, workerScript)
@@ -149,6 +159,7 @@ try {
   assert.equal(result.error, undefined)
   assert.deepEqual(result.summary, expected)
   assert.deepEqual(result.other, expected)
+  assert.deepEqual(result.many, [expected, expected])
   assert.equal(result.rows.length, 4)
   assert.equal(result.rows.at(-1).lineEnd, fixture.length)
   console.log(

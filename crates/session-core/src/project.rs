@@ -137,16 +137,85 @@ pub struct Projection {
 // detects controls, and XOR turns a quote or backslash into a zero byte.
 // Borrow across lanes can only reject a block that already needs inspection.
 #[inline]
-fn plain_ascii(word: u64) -> bool {
+fn special_bytes(word: u64) -> u64 {
     const ONES: u64 = 0x0101_0101_0101_0101;
     let flags = word
         | word.wrapping_sub(0x20 * ONES)
         | (word ^ (b'"' as u64 * ONES)).wrapping_sub(ONES)
         | (word ^ (b'\\' as u64 * ONES)).wrapping_sub(ONES);
-    flags & (0x80 * ONES) == 0
+    flags & (0x80 * ONES)
+}
+
+// Group the checks into one branch for long runs. The scalar parser
+// resumes at the first unverified byte, even on an unaligned block.
+#[inline]
+fn ascii_prefix(bytes: &[u8]) -> usize {
+    let (words, _) = bytes.as_chunks::<8>();
+    let mut i = 0;
+    let flags = |word| special_bytes(u64::from_le_bytes(word));
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        use core::arch::wasm32::*;
+        // Signed comparison catches both control bytes and all non-ASCII.
+        let special = |a, b| {
+            let v = u64x2(u64::from_le_bytes(a), u64::from_le_bytes(b));
+            v128_or(
+                i8x16_lt(v, i8x16_splat(32)),
+                v128_or(
+                    i8x16_eq(v, i8x16_splat(b'"' as i8)),
+                    i8x16_eq(v, i8x16_splat(b'\\' as i8)),
+                ),
+            )
+        };
+        while let Some([a, b, c, d, e, f, g, h]) = words[i..].first_chunk::<8>() {
+            if v128_any_true(v128_or(
+                v128_or(special(*a, *b), special(*c, *d)),
+                v128_or(special(*e, *f), special(*g, *h)),
+            )) {
+                break;
+            }
+            i += 8;
+        }
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    while let Some([a, b, c, d]) = words[i..].first_chunk::<4>() {
+        if flags(*a) | flags(*b) | flags(*c) | flags(*d) != 0 {
+            break;
+        }
+        i += 4;
+    }
+    // Subtraction can set extra flags only *after* the first special byte
+    // when lanes use little-endian order.
+    while i < words.len() {
+        let mask = flags(words[i]);
+        if mask != 0 {
+            return i * 8 + mask.trailing_zeros() as usize / 8;
+        }
+        i += 1;
+    }
+    let mut end = i * 8;
+    while end < bytes.len() && matches!(bytes[end], 32..=127) && !matches!(bytes[end], b'"' | b'\\')
+    {
+        end += 1;
+    }
+    end
 }
 
 impl Projection {
+    // No LF, CR, escape, quote or UTF-8 continuation can occur in this run.
+    // The reader can advance over it without a separate search for newlines.
+    pub fn skipped_prefix(&self, bytes: &[u8]) -> usize {
+        if matches!(self.token, Token::String { keep: false, .. })
+            && !self.escape
+            && self.hex == 0
+            && self.utf8.is_empty()
+        {
+            ascii_prefix(bytes)
+        } else {
+            0
+        }
+    }
+
     fn accept(&mut self, value: Value) {
         if let Some(parent) = self.stack.last_mut() {
             if let Some(key) = parent.key.take() {
@@ -193,6 +262,26 @@ impl Projection {
         Ok(())
     }
 
+    #[inline]
+    fn accept_ascii(&mut self, bytes: &[u8], key: bool, keep: bool) -> Result<()> {
+        let text = || str::from_utf8(bytes).map_err(|_| Syntax);
+        if key {
+            let frame = self.stack.last_mut().ok_or(Syntax)?;
+            frame.key = if keep && bytes.len() <= MAX_KEY {
+                frame.scope.select(text()?)
+            } else {
+                None
+            };
+            frame.phase = Phase::Colon;
+        } else if keep && !(self.index_only && self.stack.len() > 1) {
+            self.accept(Value::String(text()?.to_owned()));
+        } else {
+            self.accept(Value::Null);
+        }
+        self.token = Token::Idle;
+        Ok(())
+    }
+
     fn string(&mut self, input: &[u8], key: bool, mut keep: bool) -> Result<usize> {
         // Stop at the first byte beyond the field budget. A later bad escape
         // must not change the diagnostic just because it shares this chunk.
@@ -201,7 +290,16 @@ impl Projection {
         } else {
             input
         };
+        // Most selected names and values are short, contiguous ASCII. Use the
+        // original slice until an escape or a chunk boundary requires scratch.
         let mut i = 0;
+        if self.hex == 0 && !self.escape && self.utf8.is_empty() {
+            i = ascii_prefix(input);
+            if input.get(i) == Some(&b'"') && self.bytes.len() == 1 {
+                self.accept_ascii(&input[..i], key, keep)?;
+                return Ok(i + 1);
+            }
+        }
         while i < input.len() {
             let b = input[i];
             if self.hex > 0 {
@@ -226,12 +324,7 @@ impl Projection {
                 self.escape = true;
             } else {
                 if self.utf8.is_empty() {
-                    while let Some(word) = input[i..].first_chunk::<8>() {
-                        if !plain_ascii(u64::from_ne_bytes(*word)) {
-                            break;
-                        }
-                        i += 8;
-                    }
+                    i += ascii_prefix(&input[i..]);
                     if i == input.len() || matches!(input[i], b'"' | b'\\') {
                         continue;
                     }
@@ -417,13 +510,28 @@ impl Projection {
 mod tests {
     use super::*;
     #[test]
+    fn prefix_stops_at_first_special_byte_including_partial_words() {
+        for len in [1, 7, 8, 31, 32, 33, 63, 64, 65, 127, 128, 129] {
+            let mut input = vec![b'A'; len];
+            assert_eq!(ascii_prefix(&input), len);
+            for index in 0..len {
+                for byte in [0, 10, 31, b'"', b'\\', 128, 255] {
+                    input[index] = byte;
+                    assert_eq!(ascii_prefix(&input), index);
+                }
+                input[index] = b'A';
+            }
+        }
+    }
+
+    #[test]
     fn ascii_blocks_check_all_bytes_in_every_lane() {
         for lane in 0..8 {
             for byte in 0..=u8::MAX {
                 let mut bytes = *b"A0?~xy !";
                 bytes[lane] = byte;
                 assert_eq!(
-                    plain_ascii(u64::from_ne_bytes(bytes)),
+                    special_bytes(u64::from_ne_bytes(bytes)) == 0,
                     (32..128).contains(&byte) && !matches!(byte, b'"' | b'\\'),
                     "byte {byte} in lane {lane}"
                 );

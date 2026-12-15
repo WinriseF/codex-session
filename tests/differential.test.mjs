@@ -117,3 +117,60 @@ test('model, sample and diagnostics budgets reject overflow without residual sta
   assert.equal(s.diagnostics.samples.length, 1024)
   assert.deepEqual(s.meta.models, [])
 })
+
+test('skipped string continuations detect special bytes in every SIMD lane', async () => {
+  const engine = await createEngine()
+  const start = Buffer.from('{"type":"compacted","skip":"')
+  const end = Buffer.from('"}\r\n')
+  const cases = [
+    [Buffer.from('🌊'), true],
+    [Buffer.from('\\"'), true],
+    [Buffer.from('\\q'), false],
+    [Buffer.from('"'), false],
+    [Buffer.of(0), false],
+    [Buffer.of(31), false],
+    [Buffer.of(127), true],
+    [Buffer.of(0xff), false]
+  ]
+  const expected = []
+  let offset = 0
+  async function* input() {
+    for (let lane = 0; lane < 64; lane++) {
+      for (const [value, valid] of cases) {
+        const body = Buffer.concat([Buffer.alloc(64 + lane, 65), value, Buffer.alloc(128, 66), end])
+        const lineEnd = offset + start.length + body.length
+        expected.push([offset, lineEnd - 2, lineEnd, valid ? 'compacted' : null])
+        offset = lineEnd
+        yield start
+        yield body
+      }
+    }
+  }
+  const rows = await scan(engine, input())
+  assert.deepEqual(
+    rows.map((r) => [r.byteStart, r.byteEnd, r.lineEnd, r.type]),
+    expected
+  )
+  engine.dispose()
+})
+
+test('skipping cannot cross a newline or bypass pending UTF-8 and escape states', async () => {
+  const engine = await createEngine()
+  const prefix = Buffer.from('{"type":"compacted","skip":"')
+  const run = Buffer.alloc(256, 65)
+  async function* input() {
+    yield prefix
+    yield Buffer.concat([run, Buffer.from('\n{"type":"event_msg"}\n')])
+    for (const pending of [Buffer.of(0xe2), Buffer.from('\\'), Buffer.from('\\u12')]) {
+      yield Buffer.concat([prefix, pending])
+      yield Buffer.concat([Buffer.of(88), run, Buffer.from('"}\n')])
+    }
+  }
+  const rows = await scan(engine, input())
+  assert.deepEqual(
+    rows.map((r) => r.type),
+    [null, 'event_msg', null, null, null]
+  )
+  assert.equal(rows[1].byteStart, prefix.length + run.length + 1)
+  engine.dispose()
+})

@@ -85,6 +85,16 @@ impl Reader {
                 }
             }
         }
+        let skip = if self.invalid.is_none() {
+            self.projection.skipped_prefix(bytes)
+        } else {
+            0
+        };
+        if skip != 0 {
+            self.offset += skip as u64;
+            self.cr = false;
+            bytes = &bytes[skip..];
+        }
         let mut pos = 0;
         for lf in memchr_iter(b'\n', bytes) {
             self.fragment(&bytes[pos..lf]);

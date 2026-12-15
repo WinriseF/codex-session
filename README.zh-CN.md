@@ -16,6 +16,8 @@ npm test
 cargo run --locked --quiet --example summary < tests/fixtures/usage.jsonl
 ```
 
+默认 WASM 产物使用 SIMD128。面向不支持该特性的运行环境，可用 `CODEX_SESSION_SIMD=0 npm run build` 构建同接口的标量版本。
+
 构建后，在仓库根目录下用 Node.js 的 ESM 模式运行下面的示例。包名会解析到本地构建产物。
 
 ```js

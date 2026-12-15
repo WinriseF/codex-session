@@ -8,7 +8,9 @@ const args = ['build', '--locked', '--release', '--target', target, '-p', 'codex
 // Rust panic locations survive symbol stripping. Keep machine-specific paths
 // out of the shipped binary, including Cargo's dependency cache.
 const cargoHome = resolve(process.env.CARGO_HOME || join(homedir(), '.cargo'))
+// This command passes --target, so the feature applies only to Wasm.
 const flags = [
+  process.env.CODEX_SESSION_SIMD === '0' ? '-Ctarget-feature=-simd128' : '-Ctarget-feature=+simd128',
   process.env.CARGO_ENCODED_RUSTFLAGS ?? process.env.RUSTFLAGS?.trim().split(/\s+/).join('\x1f'),
   '--remap-path-prefix=' + homedir() + '=home',
   '--remap-path-prefix=' + cargoHome + '=cargo',

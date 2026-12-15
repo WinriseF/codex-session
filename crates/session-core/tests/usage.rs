@@ -254,3 +254,28 @@ fn duplicate_pairs_keep_source_order_and_do_not_merge_surplus_responses() {
         ]
     );
 }
+
+#[test]
+fn prefix_snapshots_match_full_replay_without_committing_partial_lines() {
+    let input = format!(
+        "\u{feff}{}{}",
+        "{\"type\":\"event_msg\",\"payload\":{\"text\":\"中文🌊\"}}\r\n",
+        INPUT.replace('\n', "\r\n")
+    );
+    let mut live = Analyzer::default();
+    for (i, byte) in input.as_bytes().iter().enumerate() {
+        live.push(std::slice::from_ref(byte)).unwrap();
+        let mut fresh = Analyzer::default();
+        fresh.push(&input.as_bytes()[..=i]).unwrap();
+        let as_json = |s: Summary| serde_json::to_value(s).unwrap();
+        assert_eq!(
+            live.snapshot().map(as_json),
+            fresh.finish().map(as_json),
+            "prefix {}",
+            i + 1
+        );
+    }
+    let result = live.finish().unwrap();
+    assert_eq!(result.token_usage.steps.len(), 1);
+    assert_eq!(result.diagnostics.count, 0);
+}

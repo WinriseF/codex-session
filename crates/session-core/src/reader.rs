@@ -39,7 +39,7 @@ impl Record {
 }
 
 /// State for a single input. Offsets count source bytes, including a possible BOM.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Reader {
     prefix: Vec<u8>,
     offset: u64,

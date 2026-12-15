@@ -30,7 +30,7 @@ impl Error {
     }
 }
 
-#[derive(Default, Debug, Serialize)]
+#[derive(Clone, Default, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Metadata {
     pub id: Option<String>,
@@ -44,14 +44,14 @@ pub struct Metadata {
     pub models: Vec<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Diagnostic {
     pub code: &'static str,
     pub source_ref: Location,
 }
 
-#[derive(Default, Debug, Serialize)]
+#[derive(Clone, Default, Debug, Serialize)]
 pub struct Diagnostics {
     pub count: u64,
     pub samples: Vec<Diagnostic>,
@@ -81,7 +81,7 @@ pub struct Summary {
     pub token_usage: TokenUsage,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct State {
     meta: Metadata,
     models: HashSet<String>,
@@ -203,6 +203,16 @@ impl Analyzer {
         }
         self.reader.push(bytes, |row| self.state.observe(row));
         self.state.error.map_or(Ok(()), Err)
+    }
+
+    /// Summarize the current prefix without committing a partial final line or
+    /// consuming the unpaired observations needed by future responses.
+    pub fn snapshot(&self) -> Result<Summary, Error> {
+        Self {
+            reader: self.reader.clone(),
+            state: self.state.clone(),
+        }
+        .finish()
     }
 
     pub fn finish(self) -> Result<Summary, Error> {

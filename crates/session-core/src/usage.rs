@@ -67,7 +67,7 @@ impl Counts {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Step {
     pub source_ref: Location,
@@ -94,12 +94,13 @@ pub struct TokenUsage {
     pub steps: Vec<Step>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Ledger {
     turn: Option<Text>,
     model: Option<Text>,
     cwd: Option<Text>,
-    ids: HashSet<String>,
+    // A snapshot only needs to modify the ID set for an unterminated response.
+    ids: Arc<HashSet<String>>,
     legacy: Vec<Step>,
     responses: Vec<Step>,
     latest: Option<(Counts, Location)>,
@@ -207,7 +208,7 @@ impl Ledger {
                     return Ok(());
                 };
                 if let Some(id) = p["response_id"].as_str().filter(|id| !id.is_empty()) {
-                    if !self.ids.insert(id.to_owned()) {
+                    if !Arc::make_mut(&mut self.ids).insert(id.to_owned()) {
                         return Ok(());
                     }
                     self.text_bytes += id.len();

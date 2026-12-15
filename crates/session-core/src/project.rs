@@ -99,6 +99,7 @@ enum Phase {
     AfterValue,
 }
 
+#[derive(Clone)]
 struct Frame {
     scope: Scope,
     array: bool,
@@ -107,7 +108,7 @@ struct Frame {
     fields: Map<String, Value>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 enum Token {
     #[default]
     Idle,
@@ -118,7 +119,7 @@ enum Token {
     },
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Projection {
     pub(crate) index_only: bool,
     stack: Vec<Frame>,

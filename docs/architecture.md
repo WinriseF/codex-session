@@ -20,7 +20,15 @@
              调用方的 UI / CLI / 数据库
 ```
 
-当前 Workspace 包含两个 crate。原生 Rust 测试直接调用 `session-core`，它不依赖浏览器、文件路径、系统时钟或网络。`session-wasm` 负责生命周期、输入缓冲区、整数表示和错误转换。TypeScript 层负责调度、包装流和选择 WASM 资源位置。默认建议在桌面浏览器的独立 Worker 中执行。
+### 两个 Rust crate，一个 npm 包
+
+| 层 | 当前职责 |
+| --- | --- |
+| `codex-session-core`（`crates/session-core`） | 原生 Rust 库，负责流式读取、元数据、Token 对账和诊断。可独立测试，不依赖浏览器、文件路径、系统时钟或网络 |
+| `codex-session-wasm`（`crates/session-wasm`） | 依赖核心库，编译成 `session.wasm`，负责实例状态、缓冲区、结果编码和错误转换 |
+| `@winrisef/codex-session` | 一个 npm 包，包含 WASM、TypeScript 声明和 JS 运行时代码，负责输入适配、资源加载、调度和取消 |
+
+M3 的工具、性能和聚合计算优先放在 `session-core` 内的独立模块，原生 Rust 和 WASM 共享统计规则。需要隔离可选依赖或独立复用时再评估拆分 crate。桌面浏览器建议在独立 Worker 中执行。
 
 ### 源码导航
 

@@ -40,7 +40,10 @@ export async function* chunks(input: Input, signal: AbortSignal): AsyncGenerator
   } finally {
     if (!complete) {
       void reader?.cancel().catch(() => {})
-      void iterator?.return?.().catch(() => {})
+      if (iterator)
+        void Promise.resolve()
+          .then(() => iterator.return?.())
+          .catch(() => {})
     }
     reader?.releaseLock()
   }

@@ -21,7 +21,7 @@
 ## 返回值和限制
 
 - `createEngine({ wasm })` 可传 URL、ArrayBuffer、Uint8Array 或预编译模块。省略时从当前 ESM 文件旁加载 `session.wasm`。默认编译结果可复用，每个任务单独实例化。
-- `scan` 返回异步生成器，每批包含可选的 `sourceId` 和 `records`。损坏行的 `type` 为 null，附带 `diagnostic`。空行不产生记录。每消费完一批再拉取下一批，提前退出请用 for-await 的 break 或显式关闭迭代器。
+- `scan` 返回异步生成器，每批包含可选的 `sourceId` 和 `records`。损坏行的 `type` 为 null，附带 `diagnostic`。空行不产生记录。每消费完一批再拉取下一批，提前退出请用 for-await 的 break 或显式关闭迭代器。暂停在批次之间时，取消或释放引擎也会异步关闭读取器，再次调用 next 会得到 ABORTED。上游异步迭代器的清理由生产者实现，SDK 不等待可能永远不结束的清理。
 - `summarize` 返回输入统计、`meta`、`diagnostics` 和 `tokenUsage`。没有任何已识别记录时抛出 `NO_CODEX_RECORDS`。两种调用各自消费一次输入，不能重复使用已读完的流。
 - `tokenUsage.total` 是采用的累计或重建结果，`stepTotals` 是配对后所有已知步骤的和。累计记录只报告总数时，缺少的分类计数按基线规则填零。需要已知输入和输出明细时用 `stepTotals`。步骤携带 `sourceRef` 和可选的 `responseRef`。大于零的差额单列为 `unallocatedTokens`。
 - 摘要最多接收 100,000 个配对前的有效样本，可调低。样本文本与去重 ID 合计上限 16 MiB，模型名最多 1,024 种。超限返回 `RESOURCE_LIMIT`。诊断默认保留前 32 条，最多可配置 1,024 条，诊断总数独立计算。

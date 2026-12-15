@@ -63,16 +63,19 @@ export async function createEngine(options: { wasm?: WasmSource } = {}): Promise
   let active = false
   const lifetime = new AbortController()
 
+  const taskSignal = (options: Options) =>
+    options.signal ? AbortSignal.any([lifetime.signal, options.signal]) : lifetime.signal
+
   // Reuse compiled code, never session state. Dropping the instance also
   // releases a previous task's high-water memory instead of pinning it.
   async function* run(
     input: Input,
     options: Options,
-    index: boolean
+    index: boolean,
+    signal = taskSignal(options)
   ): AsyncGenerator<Batch, Summary | undefined> {
     if (lifetime.signal.aborted) throw new SessionError('DISPOSED')
     if (active) throw new SessionError('ENGINE_BUSY')
-    const signal = options.signal ? AbortSignal.any([lifetime.signal, options.signal]) : lifetime.signal
     check(signal)
     active = true
     try {
@@ -98,10 +101,13 @@ export async function createEngine(options: { wasm?: WasmSource } = {}): Promise
       let bytesRead = 0
       let lastYield = performance.now()
       for await (const chunk of chunks(input, signal)) {
-        for (let pos = 0; pos < chunk.length; pos += capacity) {
+        // Even an empty chunk must reach the cooperative scheduling check.
+        let pos = 0
+        do {
           check(signal)
           const part = chunk.subarray(pos, pos + capacity)
-          const output = feed(part)
+          const output = part.length ? feed(part) : undefined
+          pos += part.length
           bytesRead += part.length
           if (Array.isArray(output)) {
             yield { ...identity, records: output }
@@ -112,7 +118,7 @@ export async function createEngine(options: { wasm?: WasmSource } = {}): Promise
             await new Promise((resolve) => setTimeout(resolve, 0))
             lastYield = performance.now()
           }
-        }
+        } while (pos < chunk.length)
       }
       check(signal)
       const result = feed()
@@ -136,7 +142,23 @@ export async function createEngine(options: { wasm?: WasmSource } = {}): Promise
       return result.value
     },
     async *scan(input, options = {}) {
-      yield* run(input, options, true)
+      const signal = taskSignal(options)
+      const task = run(input, options, true, signal)
+      // A suspended yield cannot observe abort until the consumer resumes.
+      // Close the inner task independently to release its reader and WASM state.
+      const stop = () => {
+        void task.return(undefined).catch(() => {})
+      }
+      signal.addEventListener('abort', stop, { once: true })
+      try {
+        for await (const batch of task) {
+          check(signal)
+          yield batch
+        }
+        check(signal)
+      } finally {
+        signal.removeEventListener('abort', stop)
+      }
     },
     dispose() {
       lifetime.abort()

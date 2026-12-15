@@ -1,0 +1,6 @@
+{
+  "A06": { "steps": 1, "total": 150, "freshInput": 100, "visibleOutput": 20, "scope": "session" },
+  "A07": { "steps": 2, "total": 300 },
+  "A08": { "steps": 3, "total": 220, "totalSource": "samples", "diagnostic": "TOKEN_TOTAL_DECREASED" },
+  "A09": { "steps": 1, "total": 500, "unallocatedTokens": 380, "scope": "possibly-inherited" }
+}

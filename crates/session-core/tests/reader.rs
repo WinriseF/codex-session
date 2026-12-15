@@ -102,3 +102,55 @@ fn ignores_long_strings_and_limits_nesting() {
         Some("JSON_DEPTH_LIMIT")
     );
 }
+
+#[test]
+fn lone_final_cr_is_not_a_crlf_terminator() {
+    let data = b"{\"type\":\"a\"}\r\n{\"type\":\"b\"}\r";
+    for width in 1..=data.len() {
+        let (lines, rows) = scan(data, width);
+        assert_eq!(lines, 2);
+        assert_eq!(rows[0].location.byte_end, 12);
+        assert_eq!(rows[1].location.byte_end, data.len() as u64);
+        assert_eq!(rows[1].location.line_end, data.len() as u64);
+    }
+    assert!(scan(b"\r", 1).1.is_empty());
+}
+
+#[test]
+fn projection_limits_are_inclusive_and_recover_at_the_next_line() {
+    let field = |n| format!(r#"{{"type":"a","payload":{{"id":"{}"}}}}"#, "a".repeat(n));
+    let nested = |n| {
+        format!(
+            r#"{{"type":"b","skip":{}0{}}}"#,
+            "[".repeat(n),
+            "]".repeat(n)
+        )
+    };
+    let number = |n: usize| format!(r#"{{"type":"c","skip":0.{}}}"#, "1".repeat(n - 2));
+    let data = [
+        field(16384),
+        field(16385),
+        nested(127),
+        nested(128),
+        number(256),
+        number(257),
+        field(1),
+    ]
+    .join("\n");
+    for width in [1, 7, 16384, data.len()] {
+        let (_, rows) = scan(data.as_bytes(), width);
+        let errors: Vec<_> = rows.iter().map(|r| r.diagnostic).collect();
+        assert_eq!(
+            errors,
+            [
+                None,
+                Some("JSON_FIELD_LIMIT"),
+                None,
+                Some("JSON_DEPTH_LIMIT"),
+                None,
+                Some("JSON_FIELD_LIMIT"),
+                None
+            ]
+        );
+    }
+}

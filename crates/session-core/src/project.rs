@@ -53,7 +53,10 @@ impl Scope {
                     | "thread_token_usage"
             ),
             Self::Git => key == "branch",
-            Self::Thread => matches!(key, "parent_thread_id" | "subagent" | "sub_agent" | "fork"),
+            Self::Thread => matches!(
+                key,
+                "parent_thread_id" | "parent_session_id" | "subagent" | "sub_agent" | "fork"
+            ),
             Self::Origin => matches!(key, "subagent" | "sub_agent" | "fork"),
             Self::Info => matches!(
                 key,

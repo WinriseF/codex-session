@@ -97,14 +97,15 @@ impl Reader {
 
     fn end_line(&mut self, lf: bool, emit: &mut impl FnMut(Record)) {
         let start = self.start;
-        let end = self.offset - u64::from(self.cr);
+        let blank = self.offset - start == u64::from(self.cr);
+        let end = self.offset - u64::from(lf && self.cr);
         self.offset += u64::from(lf);
         self.start = self.offset;
         self.lines += 1;
         self.cr = false;
         let projection = std::mem::take(&mut self.projection);
         let invalid = self.invalid.take();
-        if end == start {
+        if blank {
             return;
         }
         self.records += 1;

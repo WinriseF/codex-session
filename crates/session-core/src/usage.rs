@@ -20,7 +20,9 @@ pub struct Counts {
 }
 
 fn counter(v: &Value) -> Option<u64> {
-    v.as_u64().filter(|&n| n <= MAX_SAFE)
+    // JSON may spell an integer as 1.0 or 1e2. Match Number.isSafeInteger.
+    let n = v.as_f64()?;
+    ((0.0..=MAX_SAFE as f64).contains(&n) && n.fract() == 0.0).then_some(n as u64)
 }
 
 impl Counts {

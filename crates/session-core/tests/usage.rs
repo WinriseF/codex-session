@@ -162,3 +162,52 @@ fn shared_context_is_budgeted_per_output_step() {
     }
     assert_eq!(analyzer.push(row), Err(Error::Limit));
 }
+
+#[test]
+fn parent_session_id_is_retained_inside_thread_source() {
+    let row = br#"{"payload":{"session_id":"child","thread_source":{"parent_session_id":"parent"}},"type":"session_meta"}"#;
+    let summary = parse(row, 1);
+    assert_eq!(summary.meta.id.as_deref(), Some("child"));
+    assert_eq!(summary.meta.forked_from_id.as_deref(), Some("parent"));
+    assert_eq!(summary.token_usage.scope, "possibly-inherited");
+}
+
+#[test]
+fn numeric_forms_match_safe_nonnegative_javascript_integers() {
+    let row = |n: &str| {
+        format!(r#"{{"type":"token_usage_record","payload":{{"usage":{{"total_tokens":{n}}}}}}}"#)
+    };
+    for (n, value) in [
+        ("1.0", 1),
+        ("1.50e2", 150),
+        ("-0", 0),
+        ("9007199254740991", 9007199254740991),
+    ] {
+        let summary = parse(row(n).as_bytes(), 1);
+        assert_eq!(
+            summary.token_usage.total.map(|c| c.total),
+            Some(value),
+            "{n}"
+        );
+    }
+    for n in ["1.2", "-1", "9007199254740992", "null", "true", r#""1""#] {
+        let summary = parse(row(n).as_bytes(), 3);
+        assert!(summary.token_usage.total.is_none(), "{n}");
+        assert!(!summary.token_usage.complete);
+        assert_eq!(
+            summary.diagnostics.samples[0].code,
+            "TOKEN_SAMPLE_MALFORMED"
+        );
+    }
+}
+
+#[test]
+fn invalid_tail_cannot_commit_usage_or_reserve_response_ids() {
+    let row = r#"{"type":"token_usage_record","payload":{"usage":{"total_tokens":1},"response_id":"r1"}}"#;
+    let input = format!("{row}!\n{row}\n{row}");
+    let s = parse(input.as_bytes(), 1);
+    assert_eq!(s.invalid_records, 1);
+    assert!(!s.token_usage.complete);
+    assert_eq!(s.token_usage.steps.len(), 1);
+    assert_eq!(s.token_usage.steps[0].source_ref.line, 2);
+}

@@ -1,0 +1,19 @@
+# Generated Rust, WebAssembly and npm artifacts
+target/
+node_modules/
+dist/
+pkg/
+coverage/
+*.tgz
+
+# Local data. Keep synthetic test fixtures in a dedicated, reviewed directory.
+.codex/
+.local/
+*.jsonl
+*.jsonl.gz
+*.jsonl.zst
+!tests/fixtures/**/*.jsonl
+.env
+.env.*
+!.env.example
+.DS_Store

@@ -1,0 +1,43 @@
+# 从博客迁移到独立 SDK
+
+[路线图](../ROADMAP.md) · [验收矩阵](validation.md)
+
+参考仓库为 [WinriseF/2025-blog-public](https://github.com/WinriseF/2025-blog-public)，固定对照提交 `6e4cc131498edea36d2181e00b0c95b8969329ea`。在包含该提交的检出目录中，用 `git show 6e4cc13:src/lib/codex-session/token-usage.ts` 即可核对当时的用量逻辑。
+
+这里固定的是行为基线。新仓库不通过相对路径导入博客、不把真实历史作为测试数据，也不要求使用者取得博客检出目录。
+
+## 迁移清单
+
+下表源码路径相对 `src/lib/codex-session/`，测试路径相对 `tests/codex-session/`。
+
+| 顺序 | 现有实现 | SDK 交付 | 参考测试 |
+| --- | --- | --- | --- |
+| 1 | `jsonl-reader.ts`、`record-utils.ts` | 分块读取、记录边界、错误恢复 | `jsonl-reader.test.ts` |
+| 2 | `session-metadata.ts`、`summary-parser.ts` | 字段提取、会话身份、分支与模型 | `summary-parser.test.ts` |
+| 3 | `token-usage.ts` | 步骤配对、计数来源、完整性 | `token-usage.test.ts` |
+| 4 | `activity-analysis.ts`、`tool-record.ts`、`process-tracker.ts`、`performance.ts` | 工具关联、并行区间、首响应与回合耗时 | `activity-analysis.test.ts`、`performance.test.ts`、`parser.test.ts` |
+| 5 | `trajectory.ts`、`trajectory-reader.ts`、`file-evidence.ts`、`patch-analysis.ts` | 轨迹、按需下钻、读写证据 | `trajectory.test.ts`、`file-evidence.test.ts`、`patch-analysis.test.ts` |
+| 6 | `archive/`、`session-compression.ts` | 存储诊断、媒体位置、归档校验 | `archive.test.ts`、`archive-audit.test.ts`、`session-compression.test.ts` |
+
+## 不可丢失的行为
+
+**Token 对账。** 旧格式只在累计总数变化时考虑单步样本。响应级记录按有效的 response ID 去重。同一回合内，输入、缓存输入、缓存写入、输出、推理输出和总量六项都相同才可一对一配对。到达顺序允许颠倒，两个数值相同的独立调用不能被合并。推理量属于输出，不能再加到总数上。
+
+**累计回退。** 旧累计下降时用有效单步重建，记录诊断。只有响应流覆盖旧样本、线程总量不小于已知步骤之和且满足已有累计约束时，才采用线程累计。日志可能从中间开始，无法归属的差额单列。不能把未知模型归给最后一个模型。
+
+**执行证据。** 允许结果先于调用到达。区分外层执行批次、内层逻辑工具和续接任务。共享一个结果不足以证明每个子命令成功。并行区间取并集，跨模型步骤时先裁剪。优先采用明确记录的耗时。
+
+**原始位置。** 保留物理顺序和字节范围。消息镜像只在可证实的同一回合内一对一关联。搜索命中不能证明读取过某个文件，失败的补丁不计为成功变更。日志内的代码仅作静态数据处理。
+
+## 留在宿主的内容
+
+`src/app/toolbox/codex-session/` 的页面、筛选、图表、虚拟列表、目录授权、缓存更新、文件下载和价格配置都保留。目录中的每个实际文件只统计一次，存储口径使用导入文件的实际字节数，压缩文件按压缩后的大小计。跨项目文件的唯一主项目归属由宿主决定。
+
+已有的 Tree-sitter 语法和 Acorn 分析先通过适配器复用。除非有实际测量或兼容性需求，不重新实现语法引擎。
+
+## 切换和回退
+
+1. 用新编写的合成样本分别跑旧版和 SDK，比较稳定字段、位置和诊断。不要把本地路径、随机 ID 或中文提示文案当作等价条件。
+2. 先在博客适配层接入单个目录摘要。只有对应结果通过验收，才切换该能力。未迁移字段仍由旧实现负责，避免把缺省值呈现成真实零值。
+3. 更换摘要结构或统计口径时更新缓存版本。对同一输入保留一个明确的解析版本，避免混用新旧计数。
+4. 单文件详情、搜索和归档分别切换。发现差异时可以切回上一版，源文件始终保持只读。

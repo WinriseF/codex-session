@@ -1,10 +1,23 @@
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, mkdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { homedir } from 'node:os'
+import { join, resolve } from 'node:path'
 
 const target = 'wasm32-unknown-unknown'
 const args = ['build', '--locked', '--release', '--target', target, '-p', 'codex-session-wasm']
-execFileSync('cargo', args, { stdio: 'inherit' })
+// Rust panic locations survive symbol stripping. Keep machine-specific paths
+// out of the shipped binary, including Cargo's dependency cache.
+const cargoHome = resolve(process.env.CARGO_HOME || join(homedir(), '.cargo'))
+const flags = [
+  process.env.CARGO_ENCODED_RUSTFLAGS ?? process.env.RUSTFLAGS?.trim().split(/\s+/).join('\x1f'),
+  '--remap-path-prefix=' + homedir() + '=home',
+  '--remap-path-prefix=' + cargoHome + '=cargo',
+  '--remap-path-prefix=' + process.cwd() + '=workspace'
+].filter(Boolean)
+execFileSync('cargo', args, {
+  stdio: 'inherit',
+  env: { ...process.env, CARGO_ENCODED_RUSTFLAGS: flags.join('\x1f') }
+})
 mkdirSync('dist', { recursive: true })
 copyFileSync(
   join(process.env.CARGO_TARGET_DIR || 'target', target, 'release', 'codex_session_wasm.wasm'),

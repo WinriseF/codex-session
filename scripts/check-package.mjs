@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { serveSdk } from './serve-sdk.mjs'
-import { tmpdir } from 'node:os'
+import { tmpdir, homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { chromium } from 'playwright'
 
@@ -75,6 +75,12 @@ try {
     'true'
   )
   const root = join(cwd, 'node_modules', pack.name, 'dist')
+  // The file whitelist cannot catch absolute build paths in panic strings.
+  const wasm = readFileSync(join(root, 'session.wasm'))
+  for (const path of [homedir(), process.cwd(), process.env.CARGO_HOME].filter(Boolean)) {
+    if (path === resolve(path) && path.length > 3)
+      assert.ok(!wasm.includes(path), 'local build path embedded in installed WASM')
+  }
   const workerScript = `
       import {createEngine} from './sdk/index.js'
       self.onmessage = async ({data}) => {

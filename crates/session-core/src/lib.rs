@@ -96,7 +96,7 @@ struct State {
 
 fn assign(target: &mut Option<String>, value: Option<&str>) {
     if let Some(s) = value {
-        *target = Some(s.to_owned());
+        s.clone_into(target.get_or_insert_with(String::new));
     }
 }
 
@@ -155,12 +155,13 @@ impl State {
             row.kind.as_deref(),
             Some("turn_context" | "session_meta" | "token_usage_record")
         ) && let Some(model) = p["model"].as_str().filter(|v| !v.is_empty())
-            && self.models.insert(model.to_owned())
+            && !self.models.contains(model)
         {
-            if self.models.len() > 1024 {
+            if self.models.len() >= 1024 {
                 self.error = Some(Error::Limit);
                 return;
             }
+            self.models.insert(model.to_owned());
             m.models.push(model.to_owned());
         }
         self.error = self

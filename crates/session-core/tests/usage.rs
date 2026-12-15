@@ -211,3 +211,46 @@ fn invalid_tail_cannot_commit_usage_or_reserve_response_ids() {
     assert_eq!(s.token_usage.steps.len(), 1);
     assert_eq!(s.token_usage.steps[0].source_ref.line, 2);
 }
+
+#[test]
+fn duplicate_pairs_keep_source_order_and_do_not_merge_surplus_responses() {
+    let mut rows =
+        vec![json!({"type":"turn_context","payload":{"turn_id":"a","model":"original"}})];
+    for i in 1..=5 {
+        rows.push(json!({"type":"token_usage_record", "payload":{
+            "turn_id":"a", "model":format!("m{i}"), "usage":{"total_tokens":10}
+        }}));
+    }
+    for total in [10, 20, 30, 40] {
+        rows.push(legacy(total, 10));
+    }
+    let input = rows
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let usage = parse(input.as_bytes(), 11).token_usage;
+    assert_eq!(usage.step_totals.total, 50);
+    assert_eq!(usage.steps.len(), 5);
+    let positions: Vec<_> = usage
+        .steps
+        .iter()
+        .map(|s| {
+            (
+                s.source_ref.line,
+                s.response_ref.unwrap().line,
+                s.model.as_deref().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        positions,
+        [
+            (6, 6, "m5"),
+            (7, 2, "m1"),
+            (8, 3, "m2"),
+            (9, 4, "m3"),
+            (10, 5, "m4")
+        ]
+    );
+}

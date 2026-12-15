@@ -6,6 +6,13 @@ use std::sync::Arc;
 
 type Text = Arc<str>;
 
+fn shared(value: &str, current: &Option<Text>) -> Text {
+    match current {
+        Some(text) if text.as_ref() == value => text.clone(),
+        _ => value.into(),
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Counts {
@@ -103,6 +110,27 @@ pub(crate) struct Ledger {
     text_bytes: usize,
 }
 
+// Borrow signatures only while matching. Each entry points to the earliest
+// matching step, with the remaining duplicates linked by source index.
+fn pair_responses(legacy: &[Step], responses: &[Step]) -> Vec<Option<usize>> {
+    let mut heads = HashMap::with_capacity(legacy.len());
+    let mut next = vec![None; legacy.len()];
+    for (i, step) in legacy.iter().enumerate().rev() {
+        next[i] = heads.insert((step.turn_id.as_deref(), &step.usage), i);
+    }
+    responses
+        .iter()
+        .map(|step| {
+            let key = (step.turn_id.as_deref(), &step.usage);
+            let i = heads.remove(&key)?;
+            if let Some(j) = next[i] {
+                heads.insert(key, j);
+            }
+            Some(i)
+        })
+        .collect()
+}
+
 impl Ledger {
     pub fn observe(
         &mut self,
@@ -115,20 +143,20 @@ impl Ledger {
         match (row.kind.as_deref(), p["type"].as_str()) {
             (Some("session_meta" | "turn_context"), _) => {
                 if let Some(s) = p["model"].as_str() {
-                    self.model = Some(s.into());
+                    self.model = Some(shared(s, &self.model));
                 }
                 if let Some(s) = p["cwd"].as_str() {
-                    self.cwd = Some(s.into());
+                    self.cwd = Some(shared(s, &self.cwd));
                 }
                 if row.kind.as_deref() == Some("turn_context")
                     && let Some(s) = p["turn_id"].as_str()
                 {
-                    self.turn = Some(s.into());
+                    self.turn = Some(shared(s, &self.turn));
                 }
             }
             (Some("event_msg"), Some("task_started")) => {
                 if let Some(s) = p["turn_id"].as_str() {
-                    self.turn = Some(s.into());
+                    self.turn = Some(shared(s, &self.turn));
                 }
             }
             (Some("event_msg"), Some("token_count")) => {
@@ -187,7 +215,7 @@ impl Ledger {
                 self.thread = Counts::read(&p["thread_token_usage"]).map(|t| (t, loc));
                 let turn_id = p["turn_id"]
                     .as_str()
-                    .map(Text::from)
+                    .map(|s| shared(s, &self.turn))
                     .or_else(|| self.turn.clone());
                 let cwd = if turn_id == self.turn {
                     self.cwd.clone()
@@ -201,7 +229,7 @@ impl Ledger {
                         response_ref: Some(loc),
                         turn_id,
                         cwd,
-                        model: p["model"].as_str().map(Text::from),
+                        model: p["model"].as_str().map(|s| shared(s, &self.model)),
                         timestamp: row.timestamp().map(String::from),
                         usage,
                     },
@@ -248,16 +276,9 @@ impl Ledger {
             steps = self.responses;
         } else if has_responses {
             let legacy_len = steps.len();
-            let mut positions = HashMap::<_, Vec<usize>>::new();
-            for (i, step) in steps.iter().enumerate().rev() {
-                positions
-                    .entry((step.turn_id.clone(), step.usage))
-                    .or_default()
-                    .push(i);
-            }
-            for response in self.responses {
-                let key = (response.turn_id.clone(), response.usage);
-                if let Some(i) = positions.get_mut(&key).and_then(Vec::pop) {
+            let targets = pair_responses(&steps, &self.responses);
+            for (response, target) in self.responses.into_iter().zip(targets) {
+                if let Some(i) = target {
                     let mirror = &mut steps[i];
                     if response.model.is_some() {
                         mirror.model = response.model;

@@ -18,6 +18,8 @@ cargo run --locked --quiet --example summary < tests/fixtures/usage.jsonl
 
 多文件可使用顶层异步生成器 `summarizeMany(files)`，默认同时处理两个输入，按完成顺序返回原下标和结果。需要串行处理时可设 `concurrency: 1`。参见[批量示例](docs/api.md#多文件处理)。
 
+对宿主能够确认只追加的单个会话，可用 `createSessionTail()` 保留解析状态，再用 `tail.append(offset, suffix)` 传入新增字节。旧内容可能发生变化时须重建。参见[只追加会话接口](docs/api.md#只追加的活跃会话)。仓库中的 `examples/refresh.mjs` 演示如何由宿主按可靠的内容版本复用历史摘要。
+
 默认 WASM 产物使用 SIMD128。面向不支持该特性的运行环境，可用 `CODEX_SESSION_SIMD=0 npm run build` 构建同接口的标量版本。
 
 构建后，在仓库根目录下用 Node.js 的 ESM 模式运行下面的示例。包名会解析到本地构建产物。

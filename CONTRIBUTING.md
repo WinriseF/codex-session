@@ -11,6 +11,7 @@ npm ci
 npm run verify
 npm run bench
 npm run bench:profile
+npm run bench:append
 ```
 
 `npm run verify` runs `npm test`, `npm run test:large` and `npm run test:package` in order. The first step builds the release WASM and TypeScript declarations. The large test generates chunks in memory. The package check installs a tarball in a temporary project with npm offline, serves the installed files on loopback and compares results to the native Rust example. `npm run bench` separately times native Rust, Node, desktop Chrome and a module Worker. The profile command times copying, parsing, finalization and decoding separately on synthetic inputs. No command publishes anything. For an incremental rebuild use `npm run build`.

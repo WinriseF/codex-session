@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { performance } from 'node:perf_hooks'
-import { createEngine } from '../dist/index.js'
+import { createEngine, createSessionTail } from '../dist/index.js'
 
 const wasm = await WebAssembly.compile(await readFile(new URL('../dist/session.wasm', import.meta.url)))
 const mib = 1024 ** 2
@@ -99,6 +99,24 @@ assert.deepEqual(rows, [
 ])
 assert.equal(progress, next + marker.length)
 console.log({ mode: 'SDK single field', bytes: progress, ms: Math.round(performance.now() - start) })
+
+// Take a provisional snapshot inside a skipped string past 4 GiB, then
+// finish the same record. No prefix replay or stale invalid-line count.
+const live = await createSessionTail({ wasm })
+async function* unfinished() {
+  yield marker
+  yield header
+  for (let i = 0; i < 65536; i++) yield pad
+}
+const partial = await live.append(0, unfinished())
+assert.equal(partial.invalidRecords, 1)
+assert.equal(live.bytesRead, marker.length + header.length + 2 ** 32)
+const complete = await live.append(live.bytesRead, tail)
+assert.equal(complete.invalidRecords, 0)
+assert.equal(complete.diagnostics.count, 0)
+assert.equal(complete.recognizedRecords, 2)
+assert.equal(complete.bytesRead, next + marker.length)
+live.dispose()
 
 const step = '{"type":"token_usage_record","payload":{"usage":{"total_tokens":1}}}\n'
 const block = enc.encode(step.repeat(1000))

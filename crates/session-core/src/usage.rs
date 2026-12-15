@@ -13,6 +13,12 @@ fn shared(value: &str, current: &Option<Text>) -> Text {
     }
 }
 
+fn update_text(current: &mut Option<Text>, value: &Value) {
+    if let Some(text) = value.as_str() {
+        *current = Some(shared(text, current));
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Counts {
@@ -132,6 +138,37 @@ fn pair_responses(legacy: &[Step], responses: &[Step]) -> Vec<Option<usize>> {
         .collect()
 }
 
+// Preserve legacy locations and count the steps without a response mirror.
+// Only a fully matched legacy stream can use the thread total.
+fn merge_steps(mut steps: Vec<Step>, responses: Vec<Step>) -> (Vec<Step>, usize) {
+    let legacy_len = steps.len();
+    if steps.is_empty() {
+        return (responses, 0);
+    }
+    if responses.is_empty() {
+        return (steps, legacy_len);
+    }
+
+    let mut unmatched = legacy_len;
+    let targets = pair_responses(&steps, &responses);
+    for (response, target) in responses.into_iter().zip(targets) {
+        if let Some(i) = target {
+            let mirror = &mut steps[i];
+            if response.model.is_some() {
+                mirror.model = response.model;
+            }
+            mirror.response_ref = response.response_ref;
+            unmatched -= 1;
+        } else {
+            steps.push(response);
+        }
+    }
+    if steps.len() > legacy_len {
+        steps.sort_unstable_by_key(|step| step.source_ref.sequence);
+    }
+    (steps, unmatched)
+}
+
 impl Ledger {
     pub fn observe(
         &mut self,
@@ -140,105 +177,102 @@ impl Ledger {
         max_steps: usize,
     ) -> Result<(), Error> {
         let p = row.payload();
-        let loc = row.location;
-        match (row.kind.as_deref(), p["type"].as_str()) {
+        let step = match (row.kind.as_deref(), p["type"].as_str()) {
             (Some("session_meta" | "turn_context"), _) => {
-                if let Some(s) = p["model"].as_str() {
-                    self.model = Some(shared(s, &self.model));
+                update_text(&mut self.model, &p["model"]);
+                update_text(&mut self.cwd, &p["cwd"]);
+                if row.kind.as_deref() == Some("turn_context") {
+                    update_text(&mut self.turn, &p["turn_id"]);
                 }
-                if let Some(s) = p["cwd"].as_str() {
-                    self.cwd = Some(shared(s, &self.cwd));
-                }
-                if row.kind.as_deref() == Some("turn_context")
-                    && let Some(s) = p["turn_id"].as_str()
-                {
-                    self.turn = Some(shared(s, &self.turn));
-                }
+                None
             }
             (Some("event_msg"), Some("task_started")) => {
-                if let Some(s) = p["turn_id"].as_str() {
-                    self.turn = Some(shared(s, &self.turn));
-                }
+                update_text(&mut self.turn, &p["turn_id"]);
+                None
             }
-            (Some("event_msg"), Some("token_count")) => {
-                let info = &p["info"];
-                if !info.is_object() {
-                    return Ok(());
-                }
-                self.context = counter(&info["model_context_window"]).or(self.context);
-                let Some(total) = Counts::read(&info["total_token_usage"]) else {
-                    self.incomplete = true;
-                    diagnostics.add("TOKEN_USAGE_MALFORMED", loc);
-                    return Ok(());
-                };
-                let previous = self.latest.replace((total, loc));
-                if let Some((old, _)) = previous {
-                    if old.total == total.total {
-                        return Ok(());
-                    }
-                    if old.total > total.total {
-                        self.decreased = true;
-                        diagnostics.add("TOKEN_TOTAL_DECREASED", loc);
-                    }
-                }
-                let Some(usage) = Counts::read(&info["last_token_usage"]) else {
-                    self.incomplete = true;
-                    if !info["last_token_usage"].is_null() {
-                        diagnostics.add("TOKEN_SAMPLE_MALFORMED", loc);
-                    }
-                    return Ok(());
-                };
-                self.append(
-                    max_steps,
-                    Step {
-                        source_ref: loc,
-                        response_ref: None,
-                        turn_id: self.turn.clone(),
-                        model: self.model.clone(),
-                        cwd: self.cwd.clone(),
-                        timestamp: row.timestamp().map(String::from),
-                        usage,
-                    },
-                )?;
-            }
-            (Some("token_usage_record"), _) => {
-                let Some(usage) = Counts::read(&p["usage"]) else {
-                    self.incomplete = true;
-                    diagnostics.add("TOKEN_SAMPLE_MALFORMED", loc);
-                    return Ok(());
-                };
-                if let Some(id) = p["response_id"].as_str().filter(|id| !id.is_empty()) {
-                    if !Arc::make_mut(&mut self.ids).insert(id.to_owned()) {
-                        return Ok(());
-                    }
-                    self.text_bytes += id.len();
-                }
-                self.thread = Counts::read(&p["thread_token_usage"]).map(|t| (t, loc));
-                let turn_id = p["turn_id"]
-                    .as_str()
-                    .map(|s| shared(s, &self.turn))
-                    .or_else(|| self.turn.clone());
-                let cwd = if turn_id == self.turn {
-                    self.cwd.clone()
-                } else {
-                    None
-                };
-                self.append(
-                    max_steps,
-                    Step {
-                        source_ref: loc,
-                        response_ref: Some(loc),
-                        turn_id,
-                        cwd,
-                        model: p["model"].as_str().map(|s| shared(s, &self.model)),
-                        timestamp: row.timestamp().map(String::from),
-                        usage,
-                    },
-                )?;
-            }
-            _ => {}
+            (Some("event_msg"), Some("token_count")) => self.legacy_step(row, diagnostics),
+            (Some("token_usage_record"), _) => self.response_step(row, diagnostics),
+            _ => None,
+        };
+        if let Some(step) = step {
+            self.append(max_steps, step)?;
         }
         Ok(())
+    }
+
+    fn legacy_step(&mut self, row: &Record, diagnostics: &mut Diagnostics) -> Option<Step> {
+        let loc = row.location;
+        let info = &row.payload()["info"];
+        if !info.is_object() {
+            return None;
+        }
+        self.context = counter(&info["model_context_window"]).or(self.context);
+        let Some(total) = Counts::read(&info["total_token_usage"]) else {
+            self.incomplete = true;
+            diagnostics.add("TOKEN_USAGE_MALFORMED", loc);
+            return None;
+        };
+        let previous = self.latest.replace((total, loc));
+        if let Some((old, _)) = previous {
+            if old.total == total.total {
+                return None;
+            }
+            if old.total > total.total {
+                self.decreased = true;
+                diagnostics.add("TOKEN_TOTAL_DECREASED", loc);
+            }
+        }
+        let Some(usage) = Counts::read(&info["last_token_usage"]) else {
+            self.incomplete = true;
+            if !info["last_token_usage"].is_null() {
+                diagnostics.add("TOKEN_SAMPLE_MALFORMED", loc);
+            }
+            return None;
+        };
+        Some(Step {
+            source_ref: loc,
+            response_ref: None,
+            turn_id: self.turn.clone(),
+            model: self.model.clone(),
+            cwd: self.cwd.clone(),
+            timestamp: row.timestamp().map(String::from),
+            usage,
+        })
+    }
+
+    fn response_step(&mut self, row: &Record, diagnostics: &mut Diagnostics) -> Option<Step> {
+        let loc = row.location;
+        let p = row.payload();
+        let Some(usage) = Counts::read(&p["usage"]) else {
+            self.incomplete = true;
+            diagnostics.add("TOKEN_SAMPLE_MALFORMED", loc);
+            return None;
+        };
+        if let Some(id) = p["response_id"].as_str().filter(|id| !id.is_empty()) {
+            if !Arc::make_mut(&mut self.ids).insert(id.to_owned()) {
+                return None;
+            }
+            self.text_bytes += id.len();
+        }
+        self.thread = Counts::read(&p["thread_token_usage"]).map(|t| (t, loc));
+        let turn_id = p["turn_id"]
+            .as_str()
+            .map(|s| shared(s, &self.turn))
+            .or_else(|| self.turn.clone());
+        let cwd = if turn_id == self.turn {
+            self.cwd.clone()
+        } else {
+            None
+        };
+        Some(Step {
+            source_ref: loc,
+            response_ref: Some(loc),
+            turn_id,
+            cwd,
+            model: p["model"].as_str().map(|s| shared(s, &self.model)),
+            timestamp: row.timestamp().map(String::from),
+            usage,
+        })
     }
 
     fn append(&mut self, max_steps: usize, step: Step) -> Result<(), Error> {
@@ -269,31 +303,7 @@ impl Ledger {
     pub fn finish(self, inherited: bool, damaged: bool) -> Result<TokenUsage, Error> {
         drop(self.ids);
         let has_responses = !self.responses.is_empty();
-        let mut steps = self.legacy;
-        let mut unmatched = steps.len();
-        // Pair in source order even if the response stream arrived first.
-        if steps.is_empty() {
-            // Reuse the original allocation for response-only sessions.
-            steps = self.responses;
-        } else if has_responses {
-            let legacy_len = steps.len();
-            let targets = pair_responses(&steps, &self.responses);
-            for (response, target) in self.responses.into_iter().zip(targets) {
-                if let Some(i) = target {
-                    let mirror = &mut steps[i];
-                    if response.model.is_some() {
-                        mirror.model = response.model;
-                    }
-                    mirror.response_ref = response.response_ref;
-                    unmatched -= 1;
-                } else {
-                    steps.push(response);
-                }
-            }
-            if steps.len() > legacy_len {
-                steps.sort_unstable_by_key(|step| step.source_ref.sequence);
-            }
-        }
+        let (steps, unmatched) = merge_steps(self.legacy, self.responses);
         let mut sum = Counts::default();
         for step in &steps {
             sum.add(step.usage)?;

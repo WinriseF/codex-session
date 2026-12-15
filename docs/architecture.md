@@ -22,6 +22,15 @@
 
 当前 Workspace 包含两个 crate。原生 Rust 测试直接调用 `session-core`，它不依赖浏览器、文件路径、系统时钟或网络。`session-wasm` 负责生命周期、输入缓冲区、整数表示和错误转换。TypeScript 层负责调度、包装流和选择 WASM 资源位置。默认建议在桌面浏览器的独立 Worker 中执行。
 
+### 源码导航
+
+| 处理阶段 | 文件 | 职责 |
+| --- | --- | --- |
+| 任务调度 | `src/index.ts`、`src/input.ts` | 公开接口、输入分块、进度、取消和并发 |
+| WASM 通信 | `src/wasm.ts`、`crates/session-wasm/src/{lib,index}.rs` | 加载、实例管理、步骤分页和索引编解码。变更索引格式时须同步检查两端 |
+| JSONL 解析 | `crates/session-core/src/{reader,project,ascii}.rs` | 分行、字段提取、字符串校验和普通 ASCII 扫描 |
+| Token 对账 | `crates/session-core/src/usage.rs` | 分别读取两类用量记录，按出现顺序配对，再选择累计值 |
+
 ## 超大文件路径
 
 1. 宿主按需读取下一块数据，经 TypeScript 分成最多 64 KiB 的片段送入 WASM。上一块处理和结果消费完成后再继续，避免无限排队。

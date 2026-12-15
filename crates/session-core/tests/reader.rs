@@ -166,3 +166,26 @@ fn field_limit_precedes_a_later_syntax_error_for_every_chunking() {
         assert_eq!(rows[0].diagnostic, Some("JSON_FIELD_LIMIT"));
     }
 }
+
+#[test]
+fn escaped_keys_and_duplicates_do_not_leak_across_lines() {
+    let input = concat!(
+        r#"{"type":"stale","payload":{"id":"x"},"timestamp":"stale","a":"incomplete"#,
+        "\n",
+        r#"{"type":null,"t\u0079pe":"session_meta","timestamp":1,"timestamp":"ok","payload":{"i\u0064":"a","id":"b"}}"#,
+        "\n",
+        r#"{"type":"event_msg","timestamp":null}"#,
+        "\n",
+        r#"{"type":"event_msg"}"#,
+    );
+    for chunk in [1, 8, 16, input.len()] {
+        let (_, rows) = scan(input.as_bytes(), chunk);
+        assert!(rows[0].diagnostic.is_some());
+        assert_eq!(rows[1].kind.as_deref(), Some("session_meta"));
+        assert_eq!(rows[1].payload()["id"], "b");
+        assert_eq!(rows[1].timestamp(), Some("ok"));
+        assert!(rows[2].diagnostic.is_some());
+        assert_eq!(rows[3].timestamp(), None);
+        assert!(rows[3].payload().is_null());
+    }
+}

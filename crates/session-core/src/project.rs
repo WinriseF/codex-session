@@ -29,11 +29,16 @@ enum Scope {
 }
 
 impl Scope {
-    fn accepts(self, key: &str) -> bool {
+    fn select(self, key: &str) -> Option<&'static str> {
+        // Intern only the bounded set of known keys. Input strings never escape.
+        macro_rules! keys {
+            ($($k:literal)|+) => {
+                match key { $($k => Some($k),)+ _ => None }
+            }
+        }
         match self {
-            Self::Root => matches!(key, "type" | "timestamp" | "payload"),
-            Self::Payload => matches!(
-                key,
+            Self::Root => keys!("type" | "timestamp" | "payload"),
+            Self::Payload => keys!(
                 "id" | "session_id"
                     | "type"
                     | "timestamp"
@@ -52,18 +57,13 @@ impl Scope {
                     | "response_id"
                     | "thread_token_usage"
             ),
-            Self::Git => key == "branch",
-            Self::Thread => matches!(
-                key,
-                "parent_thread_id" | "parent_session_id" | "subagent" | "sub_agent" | "fork"
-            ),
-            Self::Origin => matches!(key, "subagent" | "sub_agent" | "fork"),
-            Self::Info => matches!(
-                key,
-                "total_token_usage" | "last_token_usage" | "model_context_window"
-            ),
-            Self::Counters => matches!(
-                key,
+            Self::Git => keys!("branch"),
+            Self::Thread => {
+                keys!("parent_thread_id" | "parent_session_id" | "subagent" | "sub_agent" | "fork")
+            }
+            Self::Origin => keys!("subagent" | "sub_agent" | "fork"),
+            Self::Info => keys!("total_token_usage" | "last_token_usage" | "model_context_window"),
+            Self::Counters => keys!(
                 "input_tokens"
                     | "cached_input_tokens"
                     | "cache_write_input_tokens"
@@ -71,7 +71,7 @@ impl Scope {
                     | "reasoning_output_tokens"
                     | "total_tokens"
             ),
-            Self::Skip => false,
+            Self::Skip => None,
         }
     }
 
@@ -103,7 +103,7 @@ struct Frame {
     scope: Scope,
     array: bool,
     phase: Phase,
-    key: Option<String>,
+    key: Option<&'static str>,
     fields: Map<String, Value>,
 }
 
@@ -121,7 +121,10 @@ enum Token {
 #[derive(Default)]
 pub struct Projection {
     stack: Vec<Frame>,
-    root: Option<Value>,
+    done: bool,
+    kind: Value,
+    timestamp: Option<Value>,
+    payload: Value,
     token: Token,
     bytes: Vec<u8>,
     escape: bool,
@@ -129,15 +132,35 @@ pub struct Projection {
     utf8: Vec<u8>,
 }
 
+// Test eight bytes at a time. A set high bit rejects non-ASCII, subtraction
+// detects controls, and XOR turns a quote or backslash into a zero byte.
+// Borrow across lanes can only reject a block that already needs inspection.
+#[inline]
+fn plain_ascii(word: u64) -> bool {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    let flags = word
+        | word.wrapping_sub(0x20 * ONES)
+        | (word ^ (b'"' as u64 * ONES)).wrapping_sub(ONES)
+        | (word ^ (b'\\' as u64 * ONES)).wrapping_sub(ONES);
+    flags & (0x80 * ONES) == 0
+}
+
 impl Projection {
     fn accept(&mut self, value: Value) {
         if let Some(parent) = self.stack.last_mut() {
             if let Some(key) = parent.key.take() {
-                parent.fields.insert(key, value);
+                match (parent.scope, key) {
+                    (Scope::Root, "type") => self.kind = value,
+                    (Scope::Root, "timestamp") => self.timestamp = Some(value),
+                    (Scope::Root, "payload") => self.payload = value,
+                    _ => {
+                        parent.fields.insert(key.to_owned(), value);
+                    }
+                }
             }
             parent.phase = Phase::AfterValue;
         } else {
-            self.root = Some(value);
+            self.done = true;
         }
     }
 
@@ -200,6 +223,17 @@ impl Projection {
                 }
                 self.escape = true;
             } else {
+                if self.utf8.is_empty() {
+                    while let Some(word) = input[i..].first_chunk::<8>() {
+                        if !plain_ascii(u64::from_ne_bytes(*word)) {
+                            break;
+                        }
+                        i += 8;
+                    }
+                    if i == input.len() || matches!(input[i], b'"' | b'\\') {
+                        continue;
+                    }
+                }
                 let start = i;
                 while i < input.len() && !matches!(input[i], 0..=31 | b'"' | b'\\') {
                     i += 1;
@@ -227,18 +261,26 @@ impl Projection {
         if i == input.len() {
             return Ok(i);
         }
-        let decoded = if keep {
-            self.bytes.push(b'"');
-            Some(serde_json::from_slice::<String>(&self.bytes).map_err(|_| Syntax)?)
-        } else {
-            None
-        };
         if key {
             let frame = self.stack.last_mut().ok_or(Syntax)?;
-            frame.key = decoded.filter(|k| frame.scope.accepts(k));
+            frame.key = if !keep {
+                None
+            } else if self.bytes.contains(&b'\\') {
+                self.bytes.push(b'"');
+                let name: String = serde_json::from_slice(&self.bytes).map_err(|_| Syntax)?;
+                frame.scope.select(&name)
+            } else {
+                frame
+                    .scope
+                    .select(str::from_utf8(&self.bytes[1..]).map_err(|_| Syntax)?)
+            };
             frame.phase = Phase::Colon;
+        } else if keep {
+            self.bytes.push(b'"');
+            let decoded = serde_json::from_slice(&self.bytes).map_err(|_| Syntax)?;
+            self.accept(Value::String(decoded));
         } else {
-            self.accept(decoded.map_or(Value::Null, Value::String));
+            self.accept(Value::Null);
         }
         self.token = Token::Idle;
         Ok(i + 1)
@@ -271,7 +313,7 @@ impl Projection {
             if matches!(ch, b' ' | b'\t' | b'\r') {
                 continue;
             }
-            if self.root.is_some() {
+            if self.done {
                 return Err(Syntax);
             }
             let frame = self.stack.last_mut();
@@ -310,9 +352,7 @@ impl Projection {
                     let scope = if ch == b'[' {
                         Scope::Skip
                     } else {
-                        frame.map_or(Scope::Root, |f| {
-                            f.scope.child(f.key.as_deref().unwrap_or(""))
-                        })
+                        frame.map_or(Scope::Root, |f| f.scope.child(f.key.unwrap_or("")))
                     };
                     if self.stack.len() >= MAX_DEPTH {
                         return Err(Invalid::Depth);
@@ -337,15 +377,51 @@ impl Projection {
         Ok(())
     }
 
-    pub fn finish(mut self) -> Result<Value> {
-        if matches!(self.token, Token::Literal) {
-            self.literal()?;
-        }
-        let record = self.root.ok_or(Syntax)?;
-        if !record["type"].is_string() || record.get("timestamp").is_some_and(|ts| !ts.is_string())
-        {
+    pub fn finish(&mut self) -> Result<(String, Option<String>, Value)> {
+        if !self.done {
             return Err(Syntax);
         }
-        Ok(record)
+        let Value::String(kind) = self.kind.take() else {
+            return Err(Syntax);
+        };
+        let timestamp = match self.timestamp.take() {
+            Some(Value::String(text)) => Some(text),
+            None => None,
+            _ => return Err(Syntax),
+        };
+        Ok((kind, timestamp, self.payload.take()))
+    }
+
+    // Keep bounded scratch allocations, including after an invalid line.
+    pub fn reset(&mut self) {
+        self.stack.clear();
+        self.bytes.clear();
+        self.utf8.clear();
+        self.done = false;
+        self.kind = Value::Null;
+        self.timestamp = None;
+        self.payload = Value::Null;
+        self.token = Token::Idle;
+        self.escape = false;
+        self.hex = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn ascii_blocks_check_all_bytes_in_every_lane() {
+        for lane in 0..8 {
+            for byte in 0..=u8::MAX {
+                let mut bytes = *b"A0?~xy !";
+                bytes[lane] = byte;
+                assert_eq!(
+                    plain_ascii(u64::from_ne_bytes(bytes)),
+                    (32..128).contains(&byte) && !matches!(byte, b'"' | b'\\'),
+                    "byte {byte} in lane {lane}"
+                );
+            }
+        }
     }
 }

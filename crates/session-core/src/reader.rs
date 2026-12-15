@@ -23,16 +23,18 @@ pub struct Record {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diagnostic: Option<&'static str>,
     #[serde(skip)]
-    pub(crate) fields: Value,
+    timestamp: Option<String>,
+    #[serde(skip)]
+    payload: Value,
 }
 
 impl Record {
     pub fn timestamp(&self) -> Option<&str> {
-        self.fields["timestamp"].as_str()
+        self.timestamp.as_deref()
     }
     /// Selected metadata and usage fields only, never the original message body.
     pub fn payload(&self) -> &Value {
-        &self.fields["payload"]
+        &self.payload
     }
 }
 
@@ -103,9 +105,9 @@ impl Reader {
         self.start = self.offset;
         self.lines += 1;
         self.cr = false;
-        let projection = std::mem::take(&mut self.projection);
         let invalid = self.invalid.take();
         if blank {
+            self.projection.reset();
             return;
         }
         self.records += 1;
@@ -117,19 +119,16 @@ impl Reader {
             line_end: self.offset,
         };
         // Commit the line only after validating its tail, including skipped fields.
-        match invalid.map_or_else(|| projection.finish(), Err) {
-            Ok(mut fields) => {
-                let kind = fields.get_mut("type").and_then(|v| match v.take() {
-                    Value::String(s) => Some(s),
-                    _ => None,
-                });
-                emit(Record {
-                    location,
-                    kind,
-                    fields,
-                    diagnostic: None,
-                });
-            }
+        let fields = invalid.map_or_else(|| self.projection.finish(), Err);
+        self.projection.reset();
+        match fields {
+            Ok((kind, timestamp, payload)) => emit(Record {
+                location,
+                kind: Some(kind),
+                timestamp,
+                payload,
+                diagnostic: None,
+            }),
             Err(reason) => {
                 let code = match reason {
                     Invalid::Syntax => "JSONL_LINE_INVALID",
@@ -139,7 +138,8 @@ impl Reader {
                 emit(Record {
                     location,
                     kind: None,
-                    fields: Value::Null,
+                    timestamp: None,
+                    payload: Value::Null,
                     diagnostic: Some(code),
                 });
             }

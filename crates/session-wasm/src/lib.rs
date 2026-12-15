@@ -6,7 +6,7 @@ use std::cell::RefCell;
 const CAPACITY: usize = 64 * 1024;
 enum Mode {
     Summary(Box<Analyzer>),
-    Index(Reader),
+    Index(Box<Reader>),
 }
 struct Bridge {
     input: Vec<u8>,
@@ -41,7 +41,7 @@ fn start(index: bool, samples: u32, diagnostics: u32, paged: bool) -> *const u8 
         b.paged = paged;
         b.steps = Default::default();
         b.task = Some(if index {
-            Mode::Index(Reader::default())
+            Mode::Index(Box::default())
         } else {
             Mode::Summary(Box::new(Analyzer::new(
                 samples as usize,
@@ -58,7 +58,7 @@ pub extern "C" fn capacity() -> usize {
 }
 
 fn batch(
-    reader: Reader,
+    reader: Box<Reader>,
     bytes: &[u8],
     last: bool,
     output: &mut Vec<u8>,

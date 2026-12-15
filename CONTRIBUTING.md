@@ -8,12 +8,11 @@ Run these commands at the repository root. The package check launches an install
 
 ```sh
 npm ci
-npm test
-npm run test:large
-npm run test:package
+npm run verify
+npm run bench
 ```
 
-The first test builds the release WASM and TypeScript declarations. The large test generates chunks in memory. The package check installs a tarball in a temporary project with npm offline, serves the installed files on loopback and compares results to the native Rust example. Neither command publishes anything. For an incremental rebuild use `npm run build`.
+`npm run verify` runs `npm test`, `npm run test:large` and `npm run test:package` in order. The first step builds the release WASM and TypeScript declarations. The large test generates chunks in memory. The package check installs a tarball in a temporary project with npm offline, serves the installed files on loopback and compares results to the native Rust example. `npm run bench` separately times native Rust, Node, desktop Chrome and a module Worker. No command publishes anything. For an incremental rebuild use `npm run build`.
 
 For style and lints use `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `npx --no-install prettier --check src scripts tests/*.mjs`. The minimal Rust profile may need the rustfmt and clippy components.
 
@@ -31,9 +30,9 @@ For style and lints use `cargo fmt --all --check`, `cargo clippy --workspace --a
 ## 首次公开发布前
 
 - [ ] 确认 npm 作用域权限、包名、仓库地址、维护者和许可证，补充第三方声明。
-- [ ] 固定工具链和依赖，验证从干净检出可重建 WASM、ESM 和 TypeScript 声明。
+- [x] 固定工具链和依赖，验证从干净检出可重建 WASM、ESM 和 TypeScript 声明。
 - [ ] 明确支持的 Node.js、桌面浏览器、Worker 和打包器版本，公布通过的组合及限制。
-- [ ] 检查本地 npm tarball 的内容白名单，排除私有样本、凭据、调试路径和未使用的大资源。
-- [ ] 在空白应用中安装本地 tarball，验证默认及自定义 WASM 位置、离线加载、取消、释放与初始化失败。
+- [x] 检查本地 npm tarball 的内容白名单，排除私有样本、凭据、调试路径和未使用的大资源。
+- [x] 在空白应用中安装本地 tarball，验证默认及自定义 WASM 位置、离线加载、取消、释放与初始化失败。
 - [ ] 完成首版用量对账和超大流验收，更新中英文 README、实际安装方法、示例和变更记录。
 - [ ] 区分本地打包、远程推送和 npm 发布。只在维护者明确决定发布后执行外部发布。

@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { performance } from 'node:perf_hooks'
+import { createEngine } from '../dist/index.js'
 
 const wasm = await WebAssembly.compile(await readFile(new URL('../dist/session.wasm', import.meta.url)))
 const mib = 1024 ** 2
@@ -64,3 +65,51 @@ function measure(size, count, index) {
 const peaks = [1, 16, 64, 200].map((n) => measure(n * mib, 1, false))
 assert.ok(Math.max(...peaks) - Math.min(...peaks) < mib)
 measure(16 * mib, 321, true)
+
+// Exercise the public iterator, with a single field longer than a u32.
+const engine = await createEngine({ wasm })
+const pad = new Uint8Array(65536).fill(65)
+async function* giantLine() {
+  yield header
+  for (let i = 0; i < 65536; i++) yield pad
+  yield tail
+  yield marker
+}
+const rows = []
+let progress = 0
+const start = performance.now()
+for await (const batch of engine.scan(giantLine(), {
+  onProgress(n) {
+    assert.ok(n >= progress)
+    progress = n
+  }
+}))
+  rows.push(...batch.records)
+const next = header.length + 2 ** 32 + tail.length
+assert.deepEqual(rows, [
+  { line: 1, sequence: 1, type: 'compacted', byteStart: 0, byteEnd: next - 1, lineEnd: next },
+  {
+    line: 2,
+    sequence: 2,
+    type: 'event_msg',
+    byteStart: next,
+    byteEnd: next + marker.length - 1,
+    lineEnd: next + marker.length
+  }
+])
+assert.equal(progress, next + marker.length)
+console.log({ mode: 'SDK single field', bytes: progress, ms: Math.round(performance.now() - start) })
+
+const step = '{"type":"token_usage_record","payload":{"usage":{"total_tokens":1}}}\n'
+const block = enc.encode(step.repeat(1000))
+async function* dense(extra) {
+  for (let i = 0; i < 100; i++) yield block
+  if (extra) yield enc.encode(step)
+}
+await assert.rejects(engine.summarize(dense(true)), { code: 'RESOURCE_LIMIT' })
+const summary = await engine.summarize(dense(false))
+assert.equal(summary.tokenUsage.steps.length, 100000)
+assert.equal(summary.tokenUsage.total.total, 100000)
+assert.equal(summary.tokenUsage.steps.at(-1).sourceRef.lineEnd, 100 * block.length)
+console.log('SDK accepted 100000 samples and rejected 100001')
+engine.dispose()

@@ -3,8 +3,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { createServer } from 'node:http'
-import { once } from 'node:events'
+import { serveSdk } from './serve-sdk.mjs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { chromium } from 'playwright'
@@ -76,13 +75,7 @@ try {
     'true'
   )
   const root = join(cwd, 'node_modules', pack.name, 'dist')
-  const routes = new Map([
-    ['/', ['text/html', '<!doctype html><title>Local SDK check</title>']],
-    [
-      '/worker.js',
-      [
-        'text/javascript',
-        `
+  const workerScript = `
       import {createEngine} from './sdk/index.js'
       self.onmessage = async ({data}) => {
         try {
@@ -98,30 +91,11 @@ try {
           self.postMessage({summary,rows,other})
         } catch(e) { self.postMessage({error:String(e)}) }
       }`
-      ]
-    ]
-  ])
-  for (const file of ['index.js', 'input.js', 'types.js', 'session.wasm']) {
-    routes.set('/sdk/' + file, [
-      file.endsWith('.wasm') ? 'application/wasm' : 'text/javascript',
-      readFileSync(join(root, file))
-    ])
-  }
-  routes.set('/custom.wasm', routes.get('/sdk/session.wasm'))
-  server = createServer((req, res) => {
-    const entry = routes.get(req.url)
-    if (!entry) {
-      res.writeHead(404).end()
-      return
-    }
-    res.writeHead(200, { 'content-type': entry[0] }).end(entry[1])
-  })
-  server.listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  const origin = 'http://127.0.0.1:' + server.address().port
+  const local = await serveSdk(root, workerScript)
+  server = local.server
   browser = await chromium.launch({ channel: process.env.CHROME_CHANNEL || 'chrome' })
   const page = await browser.newPage()
-  await page.goto(origin)
+  await page.goto(local.origin)
   const main = await page.evaluate(
     async (data) => {
       const { createEngine } = await import('/sdk/index.js')

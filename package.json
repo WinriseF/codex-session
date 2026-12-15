@@ -24,7 +24,9 @@
     "build": "node scripts/build.mjs && tsc",
     "test": "cargo test --locked && npm run build && node --test tests/*.test.mjs",
     "test:large": "node scripts/check-large.mjs",
-    "test:package": "node scripts/check-package.mjs"
+    "test:package": "node scripts/check-package.mjs",
+    "bench": "node scripts/benchmark.mjs",
+    "verify": "npm test && npm run test:large && npm run test:package"
   },
   "devDependencies": {
     "@types/node": "24.10.1",

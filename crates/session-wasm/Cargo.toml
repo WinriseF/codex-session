@@ -1,0 +1,12 @@
+[package]
+name = "codex-session-wasm"
+version = "0.1.0-alpha.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+codex-session-core = { path = "../session-core" }
+serde_json.workspace = true

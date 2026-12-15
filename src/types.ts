@@ -1,0 +1,100 @@
+export type Input = Uint8Array | Blob | ReadableStream<Uint8Array> | AsyncIterable<Uint8Array>
+export type WasmSource = URL | Uint8Array<ArrayBuffer> | ArrayBuffer | WebAssembly.Module
+
+export interface Options {
+  sourceId?: string
+  signal?: AbortSignal
+  onProgress?: (bytesRead: number) => void
+  maxSamples?: number
+  maxDiagnostics?: number
+}
+
+export interface Location {
+  line: number
+  sequence: number
+  byteStart: number
+  byteEnd: number
+  lineEnd: number
+}
+
+export interface IndexRecord extends Location {
+  type: string | null
+  diagnostic?: 'JSONL_LINE_INVALID' | 'JSON_DEPTH_LIMIT' | 'JSON_FIELD_LIMIT'
+}
+
+export interface Batch {
+  sourceId?: string
+  records: IndexRecord[]
+}
+
+export interface Counts {
+  input: number
+  freshInput: number
+  cachedInput: number
+  cacheWriteInput: number
+  output: number
+  reasoningOutput: number
+  visibleOutput: number
+  total: number
+}
+
+export interface Step {
+  sourceRef: Location
+  responseRef: Location | null
+  turnId: string | null
+  model: string | null
+  cwd: string | null
+  timestamp: string | null
+  usage: Counts
+}
+
+export interface Summary {
+  sourceId?: string
+  bytesRead: number
+  lineCount: number
+  recordCount: number
+  recognizedRecords: number
+  invalidRecords: number
+  meta: {
+    id: string | null
+    cwd: string | null
+    startedAt: string | null
+    endedAt: string | null
+    cliVersion: string | null
+    gitBranch: string | null
+    forkedFromId: string | null
+    isSubagent: boolean
+    models: string[]
+  }
+  diagnostics: {
+    count: number
+    samples: { code: string; sourceRef: Location }[]
+  }
+  tokenUsage: {
+    status: 'available' | 'missing' | 'invalid'
+    scope: 'session' | 'possibly-inherited'
+    complete: boolean
+    total: Counts | null
+    totalSource: 'cumulative' | 'samples' | null
+    totalRef: Location | null
+    unallocatedTokens: number | null
+    contextWindow: number | null
+    steps: Step[]
+  }
+}
+
+export type ErrorCode = 'WASM_INIT' | 'WASM_RUNTIME' | 'INPUT_READ' | 'ABORTED' | 'ENGINE_BUSY'
+  | 'DISPOSED' | 'RESOURCE_LIMIT' | 'UNSAFE_INTEGER' | 'NO_CODEX_RECORDS'
+
+export class SessionError extends Error {
+  constructor(readonly code: ErrorCode) {
+    super(code)
+    this.name = 'SessionError'
+  }
+}
+
+export interface Engine {
+  summarize(input: Input, options?: Options): Promise<Summary>
+  scan(input: Input, options?: Options): AsyncGenerator<Batch>
+  dispose(): void
+}

@@ -1,0 +1,23 @@
+{
+  "name": "@winrisef/codex-session",
+  "version": "0.1.0-alpha.0",
+  "description": "Local streaming Codex rollout analysis for browsers, Web Workers and Node.js, powered by Rust and WebAssembly",
+  "private": true,
+  "type": "module",
+  "packageManager": "npm@11.19.1",
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+    "./session.wasm": "./dist/session.wasm"
+  },
+  "files": ["dist", "README.zh-CN.md", "docs/api.md"],
+  "scripts": {
+    "build": "node scripts/build.mjs && tsc",
+    "test": "cargo test --locked && npm run build && node --test tests/*.test.mjs",
+    "test:large": "node scripts/check-large.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "playwright": "1.63.0",
+    "typescript": "5.9.3"
+  }
+}

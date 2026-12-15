@@ -1,0 +1,108 @@
+//! One WebAssembly instance per task, no host imports or JS-managed allocations.
+//! Only the designated input slice is writable. Output lives until the next call.
+use codex_session_core::{Analyzer, Error, MAX_SAFE, Reader, Record};
+use std::cell::RefCell;
+
+const CAPACITY: usize = 64 * 1024;
+enum Mode {
+    Summary(Box<Analyzer>),
+    Index(Reader),
+}
+struct Bridge {
+    input: Vec<u8>,
+    output: Vec<u8>,
+    task: Option<Mode>,
+}
+thread_local! {
+    static BRIDGE: RefCell<Bridge> = RefCell::new(Bridge {
+        input: vec![0; CAPACITY],
+        output: Vec::new(),
+        task: None,
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn begin(index: bool, samples: u32, diagnostics: u32) -> *const u8 {
+    BRIDGE.with_borrow_mut(|b| {
+        b.task = Some(if index {
+            Mode::Index(Reader::default())
+        } else {
+            Mode::Summary(Box::new(Analyzer::new(
+                samples as usize,
+                diagnostics as usize,
+            )))
+        });
+        b.input.as_ptr()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn capacity() -> usize {
+    CAPACITY
+}
+
+fn batch(
+    reader: Reader,
+    bytes: &[u8],
+    last: bool,
+    output: &mut Vec<u8>,
+) -> Result<Option<Mode>, Error> {
+    let mut reader = reader;
+    if reader.bytes_read() + bytes.len() as u64 > MAX_SAFE {
+        return Err(Error::Overflow);
+    }
+    let mut emit = |row: Record| {
+        output.push(if output.is_empty() { b'[' } else { b',' });
+        serde_json::to_writer(&mut *output, &row).expect("serializable index");
+    };
+    reader.push(bytes, &mut emit);
+    let next = if last {
+        reader.finish(emit);
+        None
+    } else {
+        Some(Mode::Index(reader))
+    };
+    if !output.is_empty() {
+        output.push(b']');
+    }
+    Ok(next)
+}
+
+impl Bridge {
+    fn process(&mut self, len: usize, last: bool) -> Result<(), Error> {
+        let bytes = self.input.get(..len).ok_or(Error::Limit)?;
+        self.output.clear();
+        self.task = match self.task.take().ok_or(Error::Limit)? {
+            Mode::Index(reader) => batch(reader, bytes, last, &mut self.output)?,
+            Mode::Summary(mut analyzer) => {
+                analyzer.push(bytes)?;
+                if last {
+                    let summary = analyzer.finish()?;
+                    serde_json::to_writer(&mut self.output, &summary)
+                        .expect("serializable summary");
+                    None
+                } else {
+                    Some(Mode::Summary(analyzer))
+                }
+            }
+        };
+        Ok(())
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn feed(len: usize, last: bool) -> i32 {
+    BRIDGE.with_borrow_mut(|b| match b.process(len, last) {
+        Ok(()) => b.output.len() as i32,
+        Err(e) => {
+            b.output.clear();
+            b.output.extend_from_slice(e.code().as_bytes());
+            -(b.output.len() as i32)
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn output() -> *const u8 {
+    BRIDGE.with_borrow(|b| b.output.as_ptr())
+}

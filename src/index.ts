@@ -1,0 +1,117 @@
+import { chunks } from './input.js'
+import { SessionError, type Batch, type Engine, type ErrorCode, type IndexRecord,
+  type Input, type Options, type Summary, type WasmSource } from './types.js'
+export * from './types.js'
+
+interface Binding {
+  memory: WebAssembly.Memory
+  capacity(): number
+  begin(index: number, samples: number, diagnostics: number): number
+  feed(len: number, last: number): number
+  output(): number
+}
+
+async function compile(source: WasmSource): Promise<WebAssembly.Module> {
+  if (source instanceof WebAssembly.Module) return source
+  if (!(source instanceof URL)) return WebAssembly.compile(source)
+  if (source.protocol === 'file:' && typeof process !== 'undefined' && process.versions?.node) {
+    const fs = await import('node:fs/promises')
+    return WebAssembly.compile(await fs.readFile(source))
+  }
+  const response = await fetch(source)
+  if (!response.ok) throw new SessionError('WASM_INIT')
+  return WebAssembly.compile(await response.arrayBuffer())
+}
+
+function limit(value: number, max: number) {
+  if (!Number.isSafeInteger(value) || value < 0 || value > max) throw new SessionError('RESOURCE_LIMIT')
+  return value
+}
+
+function check(signal: AbortSignal) {
+  if (signal.aborted) throw new SessionError('ABORTED')
+}
+
+let defaultModule: Promise<WebAssembly.Module> | undefined
+
+export async function createEngine(options: { wasm?: WasmSource } = {}): Promise<Engine> {
+  let module: WebAssembly.Module
+  try {
+    module = options.wasm ? await compile(options.wasm) : await (defaultModule ??=
+      compile(new URL('./session.wasm', import.meta.url)).catch(error => {
+        defaultModule = undefined
+        throw error
+      }))
+    const names = new Set(WebAssembly.Module.exports(module).map(entry => entry.name))
+    if (!['memory','begin','capacity','feed','output'].every(name => names.has(name))) throw new SessionError('WASM_INIT')
+  } catch {
+    throw new SessionError('WASM_INIT')
+  }
+
+  let active = false
+  const lifetime = new AbortController()
+
+  // Reuse compiled code, never session state. Dropping the instance also
+  // releases a previous task's high-water memory instead of pinning it.
+  async function* run(input: Input, options: Options, index: boolean): AsyncGenerator<Batch, Summary | undefined> {
+    if (lifetime.signal.aborted) throw new SessionError('DISPOSED')
+    if (active) throw new SessionError('ENGINE_BUSY')
+    const signal = options.signal ? AbortSignal.any([lifetime.signal, options.signal]) : lifetime.signal
+    check(signal)
+    active = true
+    try {
+      const wasm = new WebAssembly.Instance(module).exports as unknown as Binding
+      const capacity = wasm.capacity()
+      if (capacity <= 0) throw new SessionError('WASM_INIT')
+      const ptr = wasm.begin(Number(index), limit(options.maxSamples ?? 100_000, 100_000), limit(options.maxDiagnostics ?? 32, 1024))
+      const decoder = new TextDecoder()
+      function feed(data?: Uint8Array) {
+        if (data) new Uint8Array(wasm.memory.buffer, ptr, data.length).set(data)
+        const length = wasm.feed(data?.length ?? 0, Number(!data))
+        if (!length) return
+        // Rust allocations may have grown memory and detached the previous view.
+        const text = decoder.decode(new Uint8Array(wasm.memory.buffer, wasm.output(), Math.abs(length)))
+        if (length < 0) throw new SessionError(text as ErrorCode)
+        return JSON.parse(text) as Summary | IndexRecord[]
+      }
+      let bytesRead = 0
+      let lastYield = performance.now()
+      for await (const chunk of chunks(input, signal)) {
+        for (let pos = 0; pos < chunk.length; pos += capacity) {
+          check(signal)
+          const part = chunk.subarray(pos, pos + capacity)
+          const output = feed(part)
+          bytesRead += part.length
+          if (Array.isArray(output)) yield { sourceId: options.sourceId, records: output }
+          if (performance.now() - lastYield >= 32) {
+            options.onProgress?.(bytesRead)
+            await new Promise(resolve => setTimeout(resolve, 0))
+            lastYield = performance.now()
+          }
+        }
+      }
+      check(signal)
+      const result = feed()
+      options.onProgress?.(bytesRead)
+      check(signal)
+      if (Array.isArray(result)) yield { sourceId: options.sourceId, records: result }
+      else if (result) return { ...result, sourceId: options.sourceId }
+      return undefined
+    } catch (error) {
+      if (error instanceof SessionError) throw error
+      throw new SessionError(error instanceof WebAssembly.RuntimeError ? 'WASM_RUNTIME' : 'INPUT_READ')
+    } finally {
+      active = false
+    }
+  }
+
+  return {
+    async summarize(input, options = {}) {
+      const result = await run(input, options, false).next()
+      if (!result.done || !result.value) throw new SessionError('WASM_RUNTIME')
+      return result.value
+    },
+    async *scan(input, options = {}) { yield* run(input, options, true) },
+    dispose() { lifetime.abort() }
+  }
+}

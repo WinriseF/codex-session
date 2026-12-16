@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { checkDocs } from './check-docs.mjs'
 import { serveSdk } from './serve-sdk.mjs'
 import { tmpdir, homedir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -33,7 +34,7 @@ try {
   for (const { path } of pack.files) {
     assert.match(
       path,
-      /^(dist\/(index|types|input|database|wasm)\.(js|d\.ts)|dist\/session\.wasm|examples\/worker\/(index\.html|worker\.js)|README(\.zh-CN)?\.md|(GOALS|ROADMAP|CONTRIBUTING|CHANGELOG)\.md|docs\/(api|architecture|validation|migration)\.md|package\.json|LICENSE|THIRD_PARTY_NOTICES\.txt)$/
+      /^(dist\/(index|types|input|database|wasm)\.(js|d\.ts)|dist\/session\.wasm|examples\/worker\/(index\.html|worker\.js)|README(\.zh-CN)?\.md|(GOALS|ROADMAP|CONTRIBUTING|CHANGELOG)\.md|docs\/(api|architecture|validation|migration|guide\.en)\.md|package\.json|LICENSE|THIRD_PARTY_NOTICES\.txt)$/
     )
   }
   writeFileSync(join(cwd, 'package.json'), '{"type":"module","private":true}')
@@ -98,6 +99,7 @@ try {
     'true'
   )
   const root = join(cwd, 'node_modules', pack.name, 'dist')
+  checkDocs(join(cwd, 'node_modules', pack.name), cwd, paths, fixture)
   // The file whitelist cannot catch absolute build paths in panic strings.
   const wasm = readFileSync(join(root, 'session.wasm'))
   for (const path of [homedir(), process.cwd(), process.env.CARGO_HOME].filter(Boolean)) {

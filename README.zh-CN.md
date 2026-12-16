@@ -1,47 +1,88 @@
 # Codex Session
 
-[English](README.md) · [接口](docs/api.md) · [项目目标](GOALS.md) · [架构](docs/architecture.md) · [路线图](ROADMAP.md)
+[![SDK checks](https://github.com/WinriseF/codex-session/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/WinriseF/codex-session/actions/workflows/ci.yml) · [English](README.md) · [接口](docs/api.md) · [架构](docs/architecture.md) · [更新记录](CHANGELOG.md) · [MIT](LICENSE)
 
-用 Rust 和 WebAssembly 在本地分析 Codex 会话。支持 Node.js 和桌面浏览器的模块 Worker。读取时跳过大段截图正文，按原始字节定位记录，并对新旧格式的 Token 用量进行配对。
+在 Node.js 或桌面浏览器 Worker 中本地分析 Codex 会话。按字节定位记录，核对新旧格式的 Token 用量，导入一次后反复筛选多份会话。Rust 负责计算，一个 ESM 包提供 WASM 和 TypeScript 声明，没有 npm 运行时依赖。
 
-**当前是本地预览版。** npm 包仍为私有配置，尚未发布。本项目由社区独立维护，与 OpenAI 无隶属关系。输入为调用方提供的、已解压的 UTF-8 JSONL。SDK 不枚举目录、不访问日志里的路径、不执行记录中的命令。
+**当前为本地预览版 0.1.0-alpha.0，尚未发布到 npm。** 调用方传入已解压的 UTF-8 JSONL。SDK 跳过图片正文，不执行日志内命令，也不上传输入。摘要可能包含私有路径。本项目由社区独立维护，与 OpenAI 无隶属关系。
 
-## 从源码运行
+## 三步体验
 
-准备 rustup、Node.js 24、npm 11。仓库已指定 Rust 工具链和 WASM 编译目标，无需额外的绑定生成器。
+准备 rustup、Node.js 24 和 npm 11，在仓库根目录运行
 
 ```sh
 npm ci
-npm test
-cargo run --locked --quiet --example summary < tests/fixtures/usage.jsonl
+npm run build
+npm run demo
 ```
 
-多文件可使用顶层异步生成器 `summarizeMany(files)`，默认同时处理两个输入，按完成顺序返回原下标和结果。需要串行处理时可设 `concurrency: 1`。参见[批量示例](docs/api.md#多文件处理)。
+用桌面 Chrome 打开终端输出的本地地址。点击 **Load sample**，两份合成会话合计 400 Token。输入 `model-a` 后点击 **Query**，应显示 150。点击 **Clear** 可清空，按 Ctrl+C 停止服务。安装包包含完整的[页面](examples/worker/index.html)和 [Worker](examples/worker/worker.js)。
 
-反复筛选同一批文件时，用 [`createSessionDatabase()`](docs/api.md#常驻多会话查询) 在 Worker 中保留摘要。按模型、工作目录或大小查询 Token 和存储分布，按页获取文件排名或步骤。清空、关闭 Worker 或刷新页面后需重新导入。
+## 如何选择接口
 
-对宿主能够确认只追加的单个会话，可用 `createSessionTail()` 保留解析状态，再用 `tail.append(offset, suffix)` 传入新增字节。旧内容可能发生变化时须重建。参见[只追加会话接口](docs/api.md#只追加的活跃会话)。仓库中的 `examples/refresh.mjs` 演示如何由宿主按可靠的内容版本复用历史摘要。
+| 需求 | 入口 | 数据保留方式 |
+| --- | --- | --- |
+| 单文件元数据与用量对账 | `createEngine()` → `summarize(input)` | JS 收到包含全部步骤的摘要 |
+| 按字节定位记录 | `engine.scan(input)` | 分批消费索引，按需读取正文 |
+| 一次处理多个文件 | [`summarizeMany(inputs)`](docs/api.md#多文件处理) | 最多两个任务，按完成顺序返回 |
+| 反复筛选、排行和查看明细 | [`createSessionDatabase()`](docs/api.md#常驻多会话查询) | 摘要与步骤保留在 WASM 内存中 |
+| 跟踪只追加的单个文件 | [`createSessionTail()`](docs/api.md#只追加的活跃会话) | 保留解析状态，宿主保证前缀不变 |
 
-默认 WASM 产物使用 SIMD128。面向不支持该特性的运行环境，可用 `CODEX_SESSION_SIMD=0 npm run build` 构建同接口的标量版本。
+## 在其他项目安装
 
-构建后，在仓库根目录下用 Node.js 的 ESM 模式运行下面的示例。包名会解析到本地构建产物。
+构建完成后，在仓库根目录生成本地安装包。
+
+```sh
+npm pack
+```
+
+在目标项目中执行 `npm install /实际目录/winrisef-codex-session-0.1.0-alpha.0.tgz`。使用安装包无需 Rust。下面的 ESM 示例使用仓库内置合成样本，可在已构建的仓库根目录直接运行。
 
 ```js
 import { createReadStream } from 'node:fs'
-import { createEngine } from '@winrisef/codex-session'
+import { createSessionDatabase } from '@winrisef/codex-session'
 
-const engine = await createEngine()
+const db = await createSessionDatabase()
 try {
-  const { tokenUsage } = await engine.summarize(createReadStream('tests/fixtures/usage.jsonl'))
-  console.log(tokenUsage.steps.length, tokenUsage.total?.total) // 1 150
-  console.log(tokenUsage.stepTotals.freshInput, tokenUsage.stepTotals.visibleOutput) // 100 20
+  await db.import([{
+    sourceId: 'demo',
+    input: () => createReadStream('tests/fixtures/usage.jsonl')
+  }])
+  console.log(db.query({ model: 'model-a' }).totalTokens) // 150
+  console.log(db.sessionDetail('demo', { limit: 1 }).steps.length) // 1
 } finally {
-  engine.dispose()
+  db.dispose()
 }
 ```
 
-浏览器模块 Worker 可直接使用同一入口，传入 File 或 Blob。手动部署时请将 `dist/` 中的所有 JS 模块放在同一目录，包括 `wasm.js` 和 `database.js`。默认从该目录加载 `session.wasm`，也可通过 `createEngine({ wasm })` 指定 URL、字节或已编译模块。
+每个文件使用独立且稳定的 `sourceId`。同一标识导入成功后整份替换。每个库最多 10,000 个来源，摘要逻辑预算为 128 MiB。页面重载、Worker 终止或清空后需重新导入。详见[使用限制](docs/api.md#导入与生命周期)和[桌面部署](docs/api.md#桌面部署)。
 
-通过 `engine.scan(file)` 按批访问记录索引。每条记录的 `byteStart` 和 `byteEnd` 可直接用于原始文件切片。扫描与摘要各消费一次输入流。摘要保留步骤明细，受[资源限制](docs/api.md)约束。
+## 数据流
 
-当前还未接入博客页面，工具耗时、搜索、图片去重和归档写入都在后续计划中。详见[验收结果](docs/validation.md)、[迁移对照](docs/migration.md)和[贡献指南](CONTRIBUTING.md)。反馈问题时请仅使用合成样本。
+```text
+File / Blob / Node stream
+            │
+   TypeScript SDK  ──  64 KiB  ──▶  session-wasm  ──▶  session-core
+            ▲                                               │
+            └────  metrics / pages / byte ranges  ◀─────────┘
+```
+
+宿主负责文件授权、解压、任务调度和展示。需要重复查询时，在长期运行的 Worker 中创建一个数据库，向页面只返回指标或指定页的结果。需要查看原文时由宿主保留原文件，按字节区间切片。
+
+## 性能实测
+
+Apple M6，桌面 Chrome 158 Worker，使用合成内存文件。下表为 12 轮索引耗时中位数，已核对两种实现返回的记录位置。构建后可运行 `npm run bench:js` 复测。
+
+| 输入大小 · 记录数 | 流式 JS | WASM SDK |
+| --- | ---: | ---: |
+| 64 KiB · 16 | 0.083 ms | 0.113 ms |
+| 10 MiB · 81,920 | 18.95 ms | 12.40 ms |
+| 100 MiB · 25,600 | 47.85 ms | 16.50 ms |
+
+另一次测试将 100 个文件、10 万步导入常驻库，按模型查询的中位耗时为 0.2 毫秒。以上耗时不含磁盘读取和页面渲染。详见[测试方法与结果](docs/validation.md)。
+
+## 验收与范围
+
+运行 `npm run verify` 验证 Rust、JS、超大流、离线安装包、Chrome 页面与 Worker。参见[贡献指南](CONTRIBUTING.md)和[第三方声明](THIRD_PARTY_NOTICES.txt)。
+
+工具耗时、回合性能、搜索、图片去重和归档仍在[路线图](ROADMAP.md)中。博客尚未切换，兼容要求见[迁移说明](docs/migration.md)。请仅用合成样本反馈问题。

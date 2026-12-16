@@ -1,60 +1,88 @@
 # Codex Session
 
-[简体中文](README.zh-CN.md) · [API](docs/api.md) · [Goals](GOALS.md) · [Architecture](docs/architecture.md) · [Roadmap](ROADMAP.md)
+[![SDK checks](https://github.com/WinriseF/codex-session/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/WinriseF/codex-session/actions/workflows/ci.yml) · [简体中文](README.zh-CN.md) · [Developer guide](docs/guide.en.md) · [Changelog](CHANGELOG.md) · [MIT](LICENSE)
 
-A local Rust and WebAssembly SDK for inspecting Codex rollout JSONL in Node.js or a desktop browser Worker. Find a record by its original byte range, reconcile overlapping token counters, and skip large screenshot strings without building an object for each image.
+Read Codex rollout JSONL locally in Node.js or a desktop browser Worker. Reconcile token counters, locate records by byte range and query many sessions without reopening files. Rust handles the computation. One ESM package ships the WASM binary and TypeScript declarations with no npm runtime dependencies.
 
-**Local alpha.** The npm package is private and unpublished. This independent project is unaffiliated with OpenAI. The current engine reads uncompressed UTF-8 JSONL supplied by the caller. It never discovers sessions, follows paths in a log or executes recorded commands.
+**Local alpha · 0.1.0-alpha.0** is unpublished. Supply uncompressed UTF-8 bytes. The SDK skips image bodies, never runs logged commands and never uploads input. Results can contain private paths. This community project is independent of OpenAI.
 
-## Try it from a checkout
+## Run the demo
 
-Use rustup, Node.js 24 and npm 11. The Rust toolchain file declares the Wasm target. No binding generator is required.
+From a checkout with rustup, Node.js 24 and npm 11, run
 
 ```sh
 npm ci
-npm test
-cargo run --locked --quiet --example summary < tests/fixtures/usage.jsonl
+npm run build
+npm run demo
 ```
 
-Use the top-level `summarizeMany(files)` async iterator for multiple inputs. Results arrive in completion order with an input index. Set `concurrency: 1` for serial processing. See the [batch example](docs/api.md).
+Open the printed loopback URL in desktop Chrome. Choose **Load sample** to see 400 tokens across two files. Enter `model-a` and choose **Query** to see 150. **Clear** removes the summaries. Stop the server with Ctrl+C. The [page](examples/worker/index.html) and [Worker](examples/worker/worker.js) are included in the package.
 
-For repeated queries, keep a [`createSessionDatabase()` instance](docs/api.md#常驻多会话查询) in a Worker. Import each source once, filter token and storage metrics by model, working directory or size, and page through rankings and steps. Reimport after clearing the database, terminating the Worker or reloading the page.
+## Choose an API
 
-When the host can guarantee an unchanged prefix, call `createSessionTail()` once per active session and pass only new bytes to `tail.append(offset, suffix)`. Dispose and rebuild on replacement or truncation. See `examples/refresh.mjs` in the checkout for host-side reuse of versioned historical summaries.
+| Task | Entry point | What stays in memory |
+| --- | --- | --- |
+| Get metadata and token evidence | `createEngine()` → `summarize(input)` | JS summary with steps |
+| Locate records without loading bodies | `engine.scan(input)` | Batches as consumed |
+| Process independent files once | `summarizeMany(inputs)` | Up to two outstanding tasks |
+| Repeatedly filter and rank files | `createSessionDatabase()` | Per-file summaries and steps in WASM |
+| Follow a verified append-only stream | `createSessionTail()` | Parser state for one source |
 
-The default WASM build uses SIMD128. For a runtime without SIMD128, use `CODEX_SESSION_SIMD=0 npm run build` to produce a scalar binary with the same interface.
+## Install locally
 
-After building, run this from the repository root as a Node ES module. The package name resolves to the local build.
+After building, create a tarball at the repository root.
+
+```sh
+npm pack
+```
+
+In a separate project, install that file using `npm install /path/to/winrisef-codex-session-0.1.0-alpha.0.tgz`. Consumers need no Rust toolchain. For a self-contained check, run this ESM example from the built checkout root.
 
 ```js
 import { createReadStream } from 'node:fs'
-import { createEngine } from '@winrisef/codex-session'
+import { createSessionDatabase } from '@winrisef/codex-session'
 
-const engine = await createEngine()
+const db = await createSessionDatabase()
 try {
-  const summary = await engine.summarize(createReadStream('tests/fixtures/usage.jsonl'))
-  console.log(summary.tokenUsage.steps.length, summary.tokenUsage.total?.total) // 1 150
+  await db.import([{
+    sourceId: 'demo',
+    input: () => createReadStream('tests/fixtures/usage.jsonl')
+  }])
+  console.log(db.query({ model: 'model-a' }).totalTokens) // 150
+  console.log(db.sessionDetail('demo', { limit: 1 }).steps.length) // 1
 } finally {
-  engine.dispose()
+  db.dispose()
 }
 ```
 
-For a browser, import the same entry in a module Worker and pass a File or Blob. When self-hosting, keep the JavaScript modules in `dist/` together, including `wasm.js` and `database.js`. Serve `session.wasm` beside them or pass a custom URL, bytes or compiled module to `createEngine({ wasm })`. To work offline, supply the module or bytes locally.
+Use stable unique file IDs. A successful reimport replaces that whole file. A database holds up to 10,000 sources within a 128 MiB logical summary budget. Reloading the page or stopping the Worker loses its state. See [limits, errors and deployment](docs/guide.en.md).
 
-## Inspect records on demand
+## Data flow
 
-```js
-// Inside a Worker, given a fresh engine and a File selected by the caller.
-for await (const { records } of engine.scan(file)) {
-  const hit = records.find(row => row.type === 'token_usage_record')
-  if (hit) {
-    const raw = await file.slice(hit.byteStart, hit.byteEnd).text()
-    console.log(hit.line, raw.length)
-    break
-  }
-}
+```text
+File / Blob / Node stream
+            │
+   TypeScript SDK  ──  64 KiB  ──▶  session-wasm  ──▶  session-core
+            ▲                                               │
+            └────  metrics / pages / byte ranges  ◀─────────┘
 ```
 
-Scanning and summarizing each consume one input stream. Summaries keep model steps in memory up to the [documented limits](docs/api.md). Tool timing, search, media deduplication and archive writing are future work.
+The host owns file access, decompression, scheduling and presentation. For repeated queries, create one database inside a long-lived Worker. Each query returns metrics or a page of results. Keep the original file if you need to retrieve text later.
 
-See [validation results](docs/validation.md), [migration notes](docs/migration.md) and [contributing](CONTRIBUTING.md). Use synthetic examples for bug reports. Never attach a personal rollout.
+## Measured performance
+
+Desktop Chrome 158 Worker on Apple M6, synthetic in-memory files, median index time over 12 measured rounds. Both readers returned matching record positions. Run `npm run bench:js` after building.
+
+| Input · records | Streaming JS | WASM SDK |
+| --- | ---: | ---: |
+| 64 KiB · 16 | 0.083 ms | 0.113 ms |
+| 10 MiB · 81,920 | 18.95 ms | 12.40 ms |
+| 100 MiB · 25,600 | 47.85 ms | 16.50 ms |
+
+With 100 synthetic files and 100,000 steps, median model filtering took 0.2 ms after import. These measurements exclude disk and rendering. See [methodology](docs/guide.en.md#measurements) and [full results in Chinese](docs/validation.md).
+
+## Scope and verification
+
+Run `npm run verify` for Rust and JS tests, large streams, an offline tarball install and Chrome page and Worker checks. See [contributing](CONTRIBUTING.md) and [third-party notices](THIRD_PARTY_NOTICES.txt).
+
+The [roadmap](ROADMAP.md) tracks tool timing, turn latency, search and media archives. The blog still uses its existing parser. Include only synthetic fixtures in issue reports.

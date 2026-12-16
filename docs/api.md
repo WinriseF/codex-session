@@ -1,6 +1,6 @@
 # SDK 接口 · 0.1.0-alpha.0
 
-[架构](architecture.md) · [迁移](migration.md) · [验收](validation.md)
+[English guide](guide.en.md) · [架构](architecture.md) · [迁移](migration.md) · [验收](validation.md)
 
 当前为本地 ESM 预览包，包含类型声明和预编译 WASM。可在桌面浏览器模块 Worker 内直接导入根入口。原生 Rust 的内部结构不直接成为 npm 公共接口。
 
@@ -20,6 +20,20 @@
 输入支持 `Uint8Array`、`Blob` / `File`、`ReadableStream<Uint8Array>` 和 `AsyncIterable<Uint8Array>`。不接受会自动打开的路径、目录或远程 URL。调用方负责把 Node.js 文件和网络数据变成字节流。
 
 一项任务可提供 `sourceId`、`signal`、`onProgress(bytesRead)`、`maxSamples` 和 `maxDiagnostics`。相同引擎首版按顺序运行，重入请求返回忙状态。取消后仍可开始新任务。一次性流不保证能重读。
+
+## 桌面部署
+
+从已安装本地包的应用根目录运行以下 Bash 或 Zsh 命令。示例页面、Worker 与 SDK 放入同一静态目录，部署时保留相对位置。
+
+```sh
+mkdir -p public/session/sdk
+cp node_modules/@winrisef/codex-session/examples/worker/{index.html,worker.js} public/session/
+cp node_modules/@winrisef/codex-session/dist/*.js node_modules/@winrisef/codex-session/dist/session.wasm public/session/sdk/
+```
+
+构建并启动站点后访问 `/session/index.html`。部署在子路径时加上对应前缀。用合成样本验证过 Next.js 16.4.6（Pages Router、webpack）和 Vite 8.2.1 的生产静态目录。此测试未覆盖打包器自动转换 WASM 导入。检查 Worker 网络请求时，确认模块路径正确、WASM 返回真实二进制和 `application/wasm`，避免站点把缺失文件回退到 HTML 页面。
+
+[示例页面](../examples/worker/index.html)启动一个[模块 Worker](../examples/worker/worker.js)，每次替换选区都重新导入，筛选只发查询参数。示例在导入失败时清空整个选区，SDK 自身按文件提交。处理私有数据时请自行托管资源，使用离线字节可避免额外的 WASM 下载。
 
 ## 只追加的活跃会话
 

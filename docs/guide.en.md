@@ -1,0 +1,143 @@
+# Developer guide
+
+[Home](../README.md) · [Chinese API reference](api.md) · [Validation data](validation.md) · [Changes](../CHANGELOG.md)
+
+## Local execution and trust
+
+The caller supplies uncompressed UTF-8 JSONL as a `Uint8Array`, `Blob`, `File`, `ReadableStream<Uint8Array>` or `AsyncIterable<Uint8Array>`. A Node read stream implements the last interface. Each operation consumes its input. Open a fresh stream for a second operation. No API interprets a string as a file path or fetches references found inside a log.
+
+The SDK loads its own `session.wasm` relative to the JS modules. Use the `wasm` option with a trusted URL, bytes, ArrayBuffer or compiled WebAssembly.Module to override the location. Supply bytes for offline use. The default build uses SIMD128. A checkout can produce a scalar variant with `CODEX_SESSION_SIMD=0 npm run build`. Replace all JS and WASM assets together.
+
+Only share synthetic fixtures. Even a summary can contain working directories, repository branches and session identifiers.
+
+## One source
+
+Run the Node examples in this guide from the built checkout. The synthetic fixture contains a legacy sample and a matching response. The SDK counts the pair once.
+
+```js
+import { createEngine } from '@winrisef/codex-session'
+import { readFile } from 'node:fs/promises'
+
+const file = new Blob([await readFile('tests/fixtures/usage.jsonl')])
+const engine = await createEngine()
+try {
+  const { tokenUsage, diagnostics } = await engine.summarize(file)
+  console.log(tokenUsage.total?.total, diagnostics.warningCount) // 150 0
+  for await (const batch of engine.scan(file)) {
+    for (const row of batch.records) {
+      if (row.type !== 'token_usage_record') continue
+      const bytes = file.slice(row.byteStart, row.byteEnd)
+      console.log(row.line, bytes.size)
+    }
+  }
+} finally {
+  engine.dispose()
+}
+```
+
+`summarize` returns metadata, byte and line counts, diagnostics and token usage. `scan` streams batches of record locations. Stop iteration with `break` or explicitly close the iterator. A single engine runs one operation at a time. Use `signal` to cancel and `onProgress(bytesRead)` for occasional progress updates. Release the engine when done.
+
+Physical line and nonempty record sequence start at one. `byteStart` and `byteEnd` form a zero-based half-open range excluding a leading BOM and the line terminator. `lineEnd` includes the terminator. Positions refer to the decoded byte stream if a host decompresses a source. Invalid nonempty lines receive positions and a diagnostic. Empty lines have no index entry. A summary with no recognized events fails with `NO_CODEX_RECORDS`.
+
+### Read the counters
+
+- `tokenUsage.status` is `available`, `missing` or `invalid`. Check `complete` for damaged or incomplete evidence. A fork or subagent may have `scope` set to `possibly-inherited`.
+- `total` is the selected cumulative count or a reconstruction from samples. `totalSource` and `totalRef` distinguish them. `stepTotals` sums reconciled steps. Cumulative records can omit category breakdowns. `unallocatedTokens` is the positive gap between the selected total and the step sum, or null when no total exists.
+- Valid response IDs deduplicate repeated responses. A legacy sample pairs once with a response in the same turn when all six recorded counters match. `sourceRef` and `responseRef` preserve their locations. Cached input is part of input. Reasoning output is part of output. Both derived differences clamp at zero.
+- `meta.models` includes metadata, context and response models. Map `meta.turnModelIndices` into that list for distinct context models in first-seen order. Never infer a missing response model from a later step.
+- `diagnostics.count` includes informational resets. `warningCount` excludes them even when `maxDiagnostics` is zero. Earlier custom WASM binaries may omit the warning count, severity or turn indices. Upgrade the binary before relying on those fields.
+
+## Batch or resident queries
+
+Use `summarizeMany` for independent summaries in completion order. Supply an array of inputs or synchronous factories receiving an abort signal. The result includes the original `index` and either `summary` or `error`. Concurrency may be 1 or 2, default 2. Reading overlaps while waiting on input. No extra thread is created. For large outputs, consume and release each summary promptly.
+
+Use `createSessionDatabase` when users change filters repeatedly. Import serially, then query synchronously on the same instance. Run the database on a dedicated Worker for responsive desktop interaction.
+
+```js
+import { createSessionDatabase } from '@winrisef/codex-session'
+import { createReadStream } from 'node:fs'
+
+const db = await createSessionDatabase()
+try {
+  const input = () => createReadStream('tests/fixtures/usage.jsonl')
+  await db.import([{ sourceId: 'one', input }, { sourceId: 'two', input }])
+  console.log(db.query({ project: '/work/demo' }).totalTokens) // 300
+  console.log(db.storageRanking({ limit: 1 })[0].sourceId) // one
+  console.log(db.sessionDetail('two', { offset: 0, limit: 5 }).stepCount) // 1
+  db.remove('one')
+  db.clear()
+} finally {
+  db.dispose()
+}
+```
+
+| Method | Behavior |
+| --- | --- |
+| `import(sources, options)` | Each source has a stable `sourceId`, `input` or input factory and optional `sizeBytes`. Use original storage size for a compressed file. Default size is consumed bytes. Progress receives file index and bytes. The first failure stops the batch. Previous commits survive and the failed source retains its prior version. |
+| `query(filter)` | Returns counts of files, missing or incomplete usage and steps, plus `stepTotals`, `unallocatedTokens`, `totalTokens` and `storage`. No file reads occur during a query. |
+| `storageRanking(options)` | Returns IDs and sizes in descending size order, then ascending UTF-8 ID order. Default page size is 10. |
+| `sessionDetail(id, options)` | Returns the summary header, file size, step count and a separate page of steps. Default page size is 100. Missing IDs return null. Both paging methods use a zero-based `offset` and a `limit` up to 1,000. |
+| `remove(id)`, `clear()`, `dispose()` | Remove a key, drop the current instance for reuse with a fresh empty database, or permanently close and cancel outstanding work. Reloading a page or terminating the Worker loses the data. |
+
+`minBytes` is inclusive and `maxBytes` exclusive. `project` matches a working directory exactly. `model` matches an exact model name. File membership considers the metadata and all steps, with each condition evaluated at file scope. Each file contributes its storage once. A token step must satisfy all filters together. Missing directories fall back to the file directory. Unallocated tokens only contribute without a project or model filter. No matching token evidence gives a null total.
+
+Storage includes total, average, median, nearest-rank P95, maximum and counts and bytes for files at least 100 MiB. Histogram upper bounds are 1, 10, 50, 100, 500 and 1,024 MiB, then infinity. Each interval includes the lower bound only. An empty selection has null average, median, P95 and maximum.
+
+## Append-only input
+
+Use `createSessionTail` for one live source. The offset must equal `tail.bytesRead` before each call. The caller must guarantee that every byte before it is unchanged. A filename, size or timestamp alone cannot prove this. Rebuild on truncation, replacement or uncertain identity.
+
+```js
+import { createSessionTail } from '@winrisef/codex-session'
+import { readFile } from 'node:fs/promises'
+
+const bytes = await readFile('tests/fixtures/usage.jsonl')
+const tail = await createSessionTail()
+try {
+  await tail.append(0, bytes.subarray(0, 17))
+  const snapshot = await tail.append(tail.bytesRead, bytes.subarray(17))
+  console.log(snapshot.tokenUsage.steps.length) // 1
+} finally {
+  tail.dispose()
+}
+```
+
+Each snapshot provisionally ends the last line and returns a full summary, or null before a recognized record. Only new bytes are parsed. Snapshot work still grows with prior steps. An offset mismatch consumes nothing. Failure after reading starts invalidates the tail. Replay into a new tail. Tail and database instances do not automatically synchronize.
+
+## Browser deployment
+
+The packaged [HTML page](../examples/worker/index.html) starts the [module Worker](../examples/worker/worker.js). The Worker holds one database and posts aggregate results. This demo clears its selection on a failed load. The SDK itself commits one file at a time.
+
+From an application with the local tarball installed, copy into a dedicated static directory before building.
+
+```sh
+mkdir -p public/session/sdk
+cp node_modules/@winrisef/codex-session/examples/worker/{index.html,worker.js} public/session/
+cp node_modules/@winrisef/codex-session/dist/*.js node_modules/@winrisef/codex-session/dist/session.wasm public/session/sdk/
+```
+
+Use Bash or Zsh for these commands. Serve the application over HTTP and open `/session/index.html`. This layout worked with Next.js 16.4.6 (Pages Router, webpack) and Vite 8.2.1 production builds on desktop Chrome 158. These checks used static files, with no automatic bundler rewriting of WASM imports. When hosting below a prefix, adjust the page URL accordingly. A missing module, HTML fallback or stale WASM can cause initialization failure. Check the Worker network log for all JS files and a valid `session.wasm` response with `application/wasm`.
+
+## Boundaries and errors
+
+| Resource | Default or upper bound |
+| --- | --- |
+| WASM input slice | 64 KiB per call. File offsets remain safe integers above 4 GiB. |
+| Parser | Depth 128, selected string 16 KiB of source, literal 256 bytes. Skipped image data can be much larger. |
+| Per source | 100,000 valid samples before pairing, 16 MiB of sample text and response IDs, 1,024 distinct model names. Lower the count with `maxSamples`. |
+| Diagnostics | `maxDiagnostics` defaults to 32, maximum 1,024. Counts still cover all occurrences. |
+| Database | 10,000 file identities up to 4,096 UTF-8 bytes each. A serialized command fits in 64 KiB. Summary accounting allows 128 MiB, charging repeated text per step. Actual peak memory includes temporary buffers, allocator overhead and JS output. |
+
+Catch `SessionError` by `code`. `WASM_INIT` indicates a load or ABI problem. Recreate state after a `WASM_RUNTIME` trap. `INPUT_READ` reports an input failure. `ENGINE_BUSY` requires waiting for the current operation. `DISPOSED` requires a new instance. `ABORTED` indicates cancellation. `OFFSET_MISMATCH` protects append order. Check budgets for `RESOURCE_LIMIT` and avoid precision loss on `UNSAFE_INTEGER`. Per-line diagnostics are separate from these task errors.
+
+## Architecture and integration
+
+The native `codex-session-core` crate owns JSON validation, byte offsets, reconciliation and aggregation. `codex-session-wasm` manages the input buffer and encodes results. TypeScript adapts streams, yields periodically and handles cancellation. Index batches use a 28-byte header with offsets and tags. One-shot summaries page steps internally and assemble the complete JS result. Resident imports move the vectors into Rust storage and only encode requested results.
+
+Keep source access, cache invalidation, decompression, time zones, pricing and presentation in the host. During migration compare stable counters, original byte ranges and severity on synthetic fixtures. Version caches when the output changes. Tool execution windows, first response latency, message search and media archives remain outside the current SDK. Preserve the existing host parser for views requiring them.
+
+## Measurements
+
+On Apple M6 with Chrome 158.0.8127.108, `npm run bench:js` compares a streaming JSON.parse index to SDK scanning over identical synthetic files. The benchmark verifies each record position, alternates order, warms twice and measures 12 rounds. Each 64 KiB round averages 20 operations. The [README](../README.md) reports medians for this index workload only.
+
+`npm run bench:database` opens 100 synthetic sources once, with 1,000 steps and four models per source. After 10 warm-up queries, 100 filters each counted 25,000 matching steps. Worker import took 35.9 ms, queries took 0.2 ms median and 0.3 ms P95. WASM linear memory was 22,740,992 bytes both after import and after querying. This excludes JS memory, disk and rendering. See [validation](validation.md) for additional workloads and [contributing](../CONTRIBUTING.md) for verification commands.

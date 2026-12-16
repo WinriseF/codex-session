@@ -12,11 +12,17 @@ npm run verify
 npm run bench
 npm run bench:profile
 npm run bench:append
+npm run bench:database
+npm run bench:js
 ```
 
-`npm run verify` runs `npm test`, `npm run test:large` and `npm run test:package` in order. The first step builds the release WASM and TypeScript declarations. The large test generates chunks in memory. The package check installs a tarball in a temporary project with npm offline, serves the installed files on loopback and compares results to the native Rust example. `npm run bench` separately times native Rust, Node, desktop Chrome and a module Worker. The profile command times copying, parsing, finalization and decoding separately on synthetic inputs. No command publishes anything. For an incremental rebuild use `npm run build`.
+`npm run verify` runs `npm test`, `npm run test:large`, `npm run test:package` and the dependency notice check in order. The first step builds the release WASM and TypeScript declarations. The large test generates chunks in memory. The package check installs a tarball in a temporary project with npm offline, serves the installed files on loopback and compares results to the native Rust example. It also runs the documented JS examples against the installed package and tests the included Worker demo. `npm run bench` separately times native Rust, Node, desktop Chrome and a module Worker. The profile command times copying, parsing, finalization and decoding separately on synthetic inputs. No command publishes anything. For an incremental rebuild use `npm run build`.
 
-For style and lints use `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `npx --no-install prettier --check src scripts tests/*.mjs`. The minimal Rust profile may need the rustfmt and clippy components.
+For style and lints use `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `npx --no-install prettier --check src scripts examples tests/*.mjs`. The minimal Rust profile may need the rustfmt and clippy components.
+
+## Automation
+
+The SDK checks workflow runs on main pushes, pull requests and manual dispatch. It builds SIMD and scalar WASM separately, uses Playwright Chromium, and has read-only repository permissions. The workflow does not deploy or publish. After Cargo dependency changes, review upstream license files, run `npm run notices` and inspect the notice diff.
 
 ## 样本与隐私
 
@@ -31,10 +37,11 @@ For style and lints use `cargo fmt --all --check`, `cargo clippy --workspace --a
 
 ## 首次公开发布前
 
-- [ ] 确认 npm 作用域权限、包名、仓库地址、维护者和许可证，补充第三方声明。
+- [x] 记录包名、仓库地址和作者，采用 MIT，署名 WinriseF。打包锁定的 Cargo 依赖声明。
+- [ ] 发布前核实 npm 作用域权限和维护者身份。
 - [x] 固定工具链和依赖，验证从干净检出可重建 WASM、ESM 和 TypeScript 声明。
-- [ ] 明确支持的 Node.js、桌面浏览器、Worker 和打包器版本，公布通过的组合及限制。
+- [x] 本地验证 Node 24.22.1、Chrome 158 页面与模块 Worker，以及[两种生产静态目录部署](docs/api.md#桌面部署)。
 - [x] 检查本地 npm tarball 的内容白名单，排除私有样本、凭据、调试路径和未使用的大资源。
 - [x] 在空白应用中安装本地 tarball，验证默认及自定义 WASM 位置、离线加载、取消、释放与初始化失败。
-- [ ] 完成首版用量对账和超大流验收，更新中英文 README、实际安装方法、示例和变更记录。
-- [ ] 区分本地打包、远程推送和 npm 发布。只在维护者明确决定发布后执行外部发布。
+- [x] 完成首版用量对账和超大流验收，更新中英文 README、实际安装方法、示例和变更记录。
+- [ ] 验收后由维护者明确决定发布版本、渠道和时间。当前保留 `private: true`。本地打包、远程推送和 npm 发布分别操作。

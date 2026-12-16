@@ -21,6 +21,7 @@ pub const MAX_SAFE: u64 = (1 << 53) - 1;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     NoSession,
+    InvalidArchive,
     Limit,
     Overflow,
 }
@@ -28,6 +29,7 @@ pub enum Error {
 impl Error {
     pub fn code(self) -> &'static str {
         match self {
+            Self::InvalidArchive => "INVALID_ARCHIVE",
             Self::NoSession => "NO_CODEX_RECORDS",
             Self::Limit => "RESOURCE_LIMIT",
             Self::Overflow => "UNSAFE_INTEGER",

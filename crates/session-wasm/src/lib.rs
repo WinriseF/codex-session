@@ -3,6 +3,7 @@
 mod audit;
 mod database;
 mod index;
+mod media;
 mod timeline;
 
 use codex_session_core::{Analyzer, Error, Inspector, Reader, Step, Summary};
@@ -259,31 +260,5 @@ pub extern "C" fn next_steps() -> usize {
             b.output.push(b']');
         }
         b.output.len()
-    })
-}
-
-thread_local! {
-    static MEDIA:RefCell<Option<codex_session_core::media::Scanner>>=const { RefCell::new(None) };
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn media_v1(len: usize, first: bool, last: bool, images: bool) -> i32 {
-    respond(|bridge| {
-        MEDIA.with_borrow_mut(|state| {
-            bridge.output.clear();
-            if first {
-                *state = Some(codex_session_core::media::Scanner::new(images))
-            }
-            let bytes = bridge.input.get(..len).ok_or(Error::Limit)?;
-            state.as_mut().ok_or(Error::Limit)?.push(bytes)?;
-            if last {
-                serde_json::to_writer(
-                    &mut bridge.output,
-                    &state.take().ok_or(Error::Limit)?.finish(),
-                )
-                .unwrap()
-            }
-            Ok(())
-        })
     })
 }

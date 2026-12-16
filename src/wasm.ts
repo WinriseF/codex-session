@@ -15,6 +15,8 @@ interface Binding {
   memory: WebAssembly.Memory
   capacity(): number
   begin(index: number, samples: number, diagnostics: number): number
+  archive_v1?(len: number, first: number, last: number): number
+  media_v1?(len: number, first: number, last: number, images: number): number
   audit_v1?(len: number, first: number, last: number): number
   timeline_v1?(len: number, first: number, last: number): number
   begin_trace?(len: number, max: number): number
@@ -241,6 +243,12 @@ export function bind(
     }
     return readResult<T>(length) as T
   }
+  const archive = <T>(message: unknown) => send<T>(wasm.archive_v1, JSON.stringify(message))
+  function media<T>(data: Uint8Array | undefined, first: boolean, images: boolean) {
+    if (!wasm.media_v1) throw new SessionError('WASM_INIT')
+    if (data) new Uint8Array(wasm.memory.buffer, ptr, data.length).set(data)
+    return readResult<T>(wasm.media_v1(data?.length ?? 0, +first, +!data, +images))
+  }
   const timeline = <T>(message: unknown) => send<T>(wasm.timeline_v1, JSON.stringify(message))
   const audit = <T>(message: unknown) => send<T>(wasm.audit_v1, JSON.stringify(message))
   // All fragments are JSON.stringify outputs produced by the event adapter.
@@ -260,6 +268,8 @@ export function bind(
     command,
     timeline,
     audit,
-    analyzeEvents
+    analyzeEvents,
+    archive,
+    media
   }
 }

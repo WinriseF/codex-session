@@ -7,6 +7,8 @@ use base64::{
 };
 use memchr::memchr3_iter;
 use serde::Serialize;
+use std::collections::{HashMap, HashSet};
+pub mod archive;
 use sha2::{Digest, Sha256};
 
 #[derive(Serialize)]
@@ -19,6 +21,7 @@ pub struct Image {
     raw_sha256: String,
     binary_sha256: String,
     binary_bytes: u64,
+    distance_bytes: Option<u64>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -26,6 +29,10 @@ pub struct Report {
     bytes: u64,
     sha256: String,
     images: Vec<Image>,
+    unique_strings: usize,
+    unique_images: usize,
+    duplicate_bytes: u64,
+    snapshot_bytes: u64,
 }
 
 const BLOCK: usize = 8192;
@@ -100,6 +107,7 @@ impl Candidate {
             raw_sha256: format!("{:x}", self.raw.finalize()),
             binary_sha256: format!("{:x}", self.binary.finalize()),
             binary_bytes: self.decoded,
+            distance_bytes: None,
         })
     }
 }
@@ -271,7 +279,27 @@ impl Scanner {
             reader.finish(|r| self.images.commit(r));
         }
         self.images.found.retain(|i| i.line != 0);
+        let mut raw = HashSet::new();
+        let mut previous = HashMap::new();
+        let mut duplicate_bytes = 0;
+        let mut snapshot_bytes = 0;
+        for image in &mut self.images.found {
+            let size = image.byte_end - image.byte_start;
+            if image.snapshot {
+                snapshot_bytes += size;
+            }
+            if !raw.insert(&image.raw_sha256) {
+                duplicate_bytes += size;
+            }
+            image.distance_bytes = previous
+                .insert(&image.binary_sha256, image.byte_start)
+                .map(|prev| image.byte_start - prev);
+        }
         Report {
+            unique_strings: raw.len(),
+            unique_images: previous.len(),
+            duplicate_bytes,
+            snapshot_bytes,
             bytes: self.offset,
             sha256: format!("{:x}", self.hash.finalize()),
             images: self.images.found,

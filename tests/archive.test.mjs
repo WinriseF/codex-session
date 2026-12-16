@@ -156,3 +156,33 @@ test('cancellation releases a stalled media stream and failed reads do not leak 
   })()
   await assert.rejects(scanImages(broken), { code: 'INPUT_READ', message: 'INPUT_READ' })
 })
+
+test('Rust archive planner keeps legacy CSAR1 byte layout and ordered references across pages', async () => {
+  const bare = Buffer.from('{"type":"session_meta"}\n')
+  const id = '目录/🌊.jsonl'
+  const manifest = Buffer.from(
+    JSON.stringify({
+      files: [{ id, size: bare.length, sha256: hash(bare), parts: [0] }],
+      lengths: [bare.length]
+    })
+  )
+  const old = new Blob([
+    'CSAR1\n',
+    manifest.length.toString(16).padStart(8, '0'),
+    hash(manifest),
+    manifest,
+    bare
+  ])
+  const next = await createArchive([{ id, blob: new Blob([bare]) }])
+  assert.deepEqual(await next.blob.arrayBuffer(), await old.arrayBuffer())
+  assert.equal((await restoreArchive(old))[0].id, id)
+  const long = '文'.repeat(3900)
+  const files = Array.from({ length: 8 }, (_, i) => ({ id: long + i, blob: new Blob([i + '']) }))
+  const packed = await createArchive(files)
+  assert.ok(packed.blob.size > 65536)
+  const out = await restoreArchive(packed.blob)
+  assert.deepEqual(
+    await Promise.all(out.map((f) => f.blob.text())),
+    files.map((_, i) => String(i))
+  )
+})

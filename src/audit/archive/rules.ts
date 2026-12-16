@@ -1,4 +1,5 @@
 // Adapted from the MIT reference. See vendor/README.md.
+import { auditTask, smallCommand } from '../core.js'
 import type { SessionCompressionRecord as Entry, SessionCompressionRuleId as Rule } from '../types.js'
 
 export type Preset = 'audit' | 'deep' | 'custom'
@@ -21,30 +22,10 @@ export const rules: Record<Rule, [string, string]> = {
   'conversation-tools': ['删除工具记录', '可能断开调用与结果的关联。'],
   record: ['删除整条', '只删除当前原始记录，可能影响审计结果。']
 }
-export const safeRules: Rule[] = [
-  'event-messages',
-  'runtime-context',
-  'duplicate-records',
-  'rate-limits',
-  'internal-metadata'
-]
-export const deepRules: Rule[] = [
-  ...safeRules,
-  'reasoning',
-  'compaction-history',
-  'runtime-snapshots',
-  'tool-outputs',
-  'inline-media'
-]
-export const dropRules = new Set<Rule>([
-  'record',
-  'conversation-user',
-  'conversation-assistant',
-  'conversation-tools',
-  'reasoning',
-  'runtime-snapshots',
-  'duplicate-records'
-])
+const [safe, extra, drop] = smallCommand<[Rule[], Rule[], Rule[]]>('catalog')
+export const safeRules = safe
+export const deepRules = [...safe, ...extra]
+export const dropRules = new Set(drop)
 export type Plan = Map<number, Rule[]>
 export function choose(plan: Plan, row: Entry, rule: Rule, enabled: boolean) {
   const current = plan.get(row.sequence) ?? []
@@ -60,11 +41,11 @@ export function choose(plan: Plan, row: Entry, rule: Rule, enabled: boolean) {
 export function presetPlan(rows: Entry[], preset: Preset) {
   const plan: Plan = new Map()
   if (preset === 'custom') return plan
-  const allowed = preset === 'audit' ? safeRules : deepRules
-  for (const row of rows) {
-    const applicable = row.actions.filter((rule) => allowed.includes(rule))
-    const drop = applicable.find((rule) => dropRules.has(rule))
-    if (applicable.length) plan.set(row.sequence, drop ? [drop] : applicable)
+  const task = auditTask()
+  for (let i = 0; i < rows.length; i += 4096) {
+    const batch = rows.slice(i, i + 4096).map((row) => [row.sequence, row.actions])
+    for (const [seq, actions] of task<[number, Rule[]][]>({ preset: [preset === 'deep', batch] }))
+      plan.set(seq, actions)
   }
   return plan
 }
@@ -94,9 +75,10 @@ export function setMedia(
 }
 export function mediaRemoved(row: Entry, selected: Rule[], keep: number[] = []) {
   if (selected.some((rule) => dropRules.has(rule))) return row.media.map(() => true)
+  const retained = new Set(keep)
   return row.media.map(
     (item, i) =>
       (item.history && selected.includes('compaction-history')) ||
-      (selected.includes('inline-media') && !keep.includes(i))
+      (selected.includes('inline-media') && !retained.has(i))
   )
 }

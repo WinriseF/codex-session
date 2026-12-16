@@ -19,7 +19,10 @@ enum Command {
     },
     FinishSearch,
     Pricing(pricing::Pricing),
-    Compaction(Vec<archive::Record>),
+    Compaction(u64, Vec<archive::Record>),
+    RuleStats,
+    Catalog,
+    Preset(bool, Vec<(u32, Vec<archive::Rule>)>),
     Links(Vec<archive::Link>, Vec<archive::Link>),
     Breakdown(u64, Vec<archive::Size>),
     Trajectory(Vec<trajectory::Row>),
@@ -70,8 +73,13 @@ pub extern "C" fn audit_v1(len: usize, first: bool, last: bool) -> i32 {
                         .unwrap()
                 }
                 Command::Pricing(p) => serde_json::to_writer(out, &p.estimate()).unwrap(),
-                Command::Compaction(rows) => {
-                    serde_json::to_writer(out, &state.scan.push(rows)?).unwrap()
+                Command::RuleStats => serde_json::to_writer(out, state.scan.stats()).unwrap(),
+                Command::Catalog => serde_json::to_writer(out, &archive::catalog()).unwrap(),
+                Command::Preset(deep, rows) => {
+                    serde_json::to_writer(out, &archive::preset(deep, rows)).unwrap()
+                }
+                Command::Compaction(threshold, rows) => {
+                    serde_json::to_writer(out, &state.scan.push(threshold, rows)?).unwrap()
                 }
                 Command::Links(a, b) => {
                     serde_json::to_writer(out, &archive::compare_links(a, b)).unwrap()

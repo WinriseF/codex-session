@@ -453,3 +453,24 @@ test('interleaved edits merge Windows aliases without renumbering patches', asyn
     ['patch-2-0', 'patch-4-2']
   )
 })
+
+test('rule counters, preset priority and media multiplicity survive page boundaries', async () => {
+  const uri = 'data:image/png;base64,YWJj'
+  const image = { type: 'input_image', image_url: uri }
+  const rows = Array.from({ length: 4096 }, () => item('reasoning', {}))
+  const file = new File(
+    [bytes(...rows, line('compacted', { replacement_history: [image, image] }))],
+    'bulk.jsonl'
+  )
+  const scan = await scanSessionCompression(file)
+  assert.equal(scan.rules.length, 15)
+  assert.deepEqual(
+    scan.rules.find((r) => r.id === 'inline-media'),
+    { id: 'inline-media', occurrences: 2, affectedRecords: 1, candidateBytes: uri.length * 2 }
+  )
+  assert.equal(scan.rules.find((r) => r.id === 'reasoning').affectedRecords, 4096)
+  assert.equal(presetPlan(scan.rows, 'audit').size, 0)
+  const plan = presetPlan(scan.rows, 'deep')
+  assert.deepEqual(plan.get(4096), ['reasoning'])
+  assert.deepEqual(plan.get(4097), ['compaction-history', 'inline-media'])
+})

@@ -5,11 +5,91 @@ use crate::Error;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 
-#[derive(Deserialize)]
-#[serde(default)]
-#[derive(Default)]
+#[derive(Deserialize, Serialize, PartialEq, Eq, Hash, Copy, Clone, Debug)]
+#[serde(rename_all = "kebab-case")]
+pub enum Rule {
+    EventMessages,
+    RuntimeContext,
+    DuplicateRecords,
+    RateLimits,
+    InternalMetadata,
+    Reasoning,
+    CompactionHistory,
+    RuntimeSnapshots,
+    ToolOutputs,
+    InlineMedia,
+    Redact,
+    ConversationUser,
+    ConversationAssistant,
+    ConversationTools,
+    Record,
+}
+use Rule::{
+    CompactionHistory, ConversationAssistant, ConversationTools, ConversationUser,
+    DuplicateRecords, EventMessages, InlineMedia, InternalMetadata, RateLimits, Reasoning, Redact,
+    RuntimeContext, RuntimeSnapshots, ToolOutputs,
+};
+const SAFE: &[Rule] = &[
+    EventMessages,
+    RuntimeContext,
+    DuplicateRecords,
+    RateLimits,
+    InternalMetadata,
+];
+const EXTRA: &[Rule] = &[
+    Reasoning,
+    CompactionHistory,
+    RuntimeSnapshots,
+    ToolOutputs,
+    InlineMedia,
+];
+const DROP: &[Rule] = &[
+    Rule::Record,
+    ConversationUser,
+    ConversationAssistant,
+    ConversationTools,
+    Reasoning,
+    RuntimeSnapshots,
+    DuplicateRecords,
+];
+
+pub fn catalog() -> (&'static [Rule], &'static [Rule], &'static [Rule]) {
+    (SAFE, EXTRA, DROP)
+}
+
+pub fn preset(deep: bool, rows: Vec<(u32, Vec<Rule>)>) -> Vec<(u32, Vec<Rule>)> {
+    rows.into_iter()
+        .filter_map(|(seq, mut actions)| {
+            actions.retain(|r| SAFE.contains(r) || deep && EXTRA.contains(r));
+            if let Some(&rule) = actions.iter().find(|r| DROP.contains(r)) {
+                actions.clear();
+                actions.push(rule);
+            }
+            (!actions.is_empty()).then_some((seq, actions))
+        })
+        .collect()
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Stat {
+    affected_records: u64,
+    occurrences: u64,
+    candidate_bytes: u64,
+}
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Record {
     seq: u32,
+    category: String,
+    size: u64,
+    history: Option<u64>,
+    metadata: Option<u64>,
+    snapshot: bool,
+    media_bytes: u64,
+    media: u64,
+    sensitive: bool,
+    longest: u64,
     kind: Kind,
     id: Option<u32>,
     anchor: bool,
@@ -25,14 +105,14 @@ pub struct Record {
 pub struct Decision {
     turn: u32,
     pair: Option<(u32, u32, usize)>,
-    duplicate: bool,
-    limits: usize,
-    fields: Vec<(usize, usize)>,
+    fields: Vec<usize>,
+    actions: Vec<Rule>,
 }
 
 #[derive(Default)]
 pub struct Scan {
     turns: Turns,
+    stats: HashMap<Rule, Stat>,
     pairs: HashMap<(bool, bool, String), VecDeque<(u32, bool)>>,
     retained: usize,
     developer: Option<String>,
@@ -50,7 +130,22 @@ fn repeated(last: &mut Option<String>, next: Option<String>) -> usize {
     size
 }
 impl Scan {
-    pub fn push(&mut self, batch: Vec<Record>) -> Result<Vec<Decision>, Error> {
+    pub fn stats(&self) -> &HashMap<Rule, Stat> {
+        &self.stats
+    }
+    fn count(
+        stats: &mut HashMap<Rule, Stat>,
+        rule: Rule,
+        bytes: u64,
+        occurrences: u64,
+    ) -> Result<(), Error> {
+        let stat = stats.entry(rule).or_default();
+        stat.affected_records = crate::checked_sum(stat.affected_records, 1)?;
+        stat.occurrences = crate::checked_sum(stat.occurrences, occurrences)?;
+        stat.candidate_bytes = crate::checked_sum(stat.candidate_bytes, bytes)?;
+        Ok(())
+    }
+    pub fn push(&mut self, threshold: u64, batch: Vec<Record>) -> Result<Vec<Decision>, Error> {
         let mut out = Vec::with_capacity(batch.len());
         for row in batch {
             if self
@@ -99,19 +194,81 @@ impl Scan {
                         .push_back((row.seq, row.protected));
                 }
             }
+            if let Some((_, _, bytes)) = d.pair
+                && bytes > 0
+            {
+                Self::count(&mut self.stats, EventMessages, bytes as u64, 1)?;
+            }
+            let mut add = |rule, bytes| {
+                d.actions.push(rule);
+                Self::count(
+                    &mut self.stats,
+                    rule,
+                    bytes,
+                    if rule == InlineMedia { row.media } else { 1 },
+                )
+            };
             if let Some(fields) = row.context {
+                let mut total = 0;
                 for (i, v) in fields.into_iter().enumerate() {
                     let bytes = repeated(&mut self.context[i], v);
                     if bytes != 0 {
-                        d.fields.push((i, bytes))
+                        d.fields.push(i);
+                        total += bytes as u64;
                     }
                 }
+                if total > 0 && row.media == 0 {
+                    add(RuntimeContext, total)?;
+                }
             }
-            if row.token.is_some() {
-                d.duplicate = repeated(&mut self.token, row.token) > 0;
-                d.limits = repeated(&mut self.limits, row.limits);
+            if row.category == "reasoning" {
+                add(Reasoning, row.size)?;
+            }
+            if row.snapshot {
+                add(RuntimeSnapshots, row.size)?;
+            }
+            if let Some(bytes) = row.history {
+                add(CompactionHistory, bytes)?;
+            }
+            if let Some(bytes) = row.metadata {
+                add(InternalMetadata, bytes)?;
+            }
+            let (duplicate, limits) = if row.token.is_some() {
+                (
+                    repeated(&mut self.token, row.token),
+                    repeated(&mut self.limits, row.limits),
+                )
             } else if row.developer.is_some() {
-                d.duplicate = repeated(&mut self.developer, row.developer) > 0;
+                (repeated(&mut self.developer, row.developer), 0)
+            } else {
+                (0, 0)
+            };
+            if row.media == 0 {
+                if duplicate > 0 {
+                    add(DuplicateRecords, row.size)?;
+                }
+                if limits > 0 {
+                    add(RateLimits, limits as u64)?;
+                }
+            }
+            if row.longest > 8192 {
+                add(ToolOutputs, row.longest.saturating_sub(threshold))?;
+            }
+            if row.media_bytes > 0 {
+                add(InlineMedia, row.media_bytes)?;
+            }
+            if row.sensitive {
+                add(Redact, row.size)?;
+            }
+            if row.category != "invalid" && !d.actions.iter().any(|r| DROP.contains(r)) {
+                let rule = match row.category.as_str() {
+                    "user" => ConversationUser,
+                    "assistant" => ConversationAssistant,
+                    "tool-call" | "tool-result" => ConversationTools,
+                    _ => Rule::Record,
+                };
+                d.actions.push(rule);
+                Self::count(&mut self.stats, rule, row.size, 1)?;
             }
             self.turns.close(row.kind);
             out.push(d);
@@ -200,7 +357,10 @@ mod tests {
     #[test]
     fn batch_boundaries_and_attachments() {
         let mut scan = Scan::default();
-        let mut push = |v| scan.push(serde_json::from_value(v).unwrap()).unwrap();
+        let mut push = |v| {
+            scan.push(65536, serde_json::from_value(v).unwrap())
+                .unwrap()
+        };
         push(
             serde_json::json!([{"seq":1,"kind":"user","message":"same","mirror":true},{"seq":2,"kind":"user","message":"same","mirror":true}]),
         );

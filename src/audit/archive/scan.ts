@@ -9,27 +9,24 @@ import type {
   SessionCompressionScan
 } from '../types.js'
 import { recordKind, recordLabel, recordPreview } from './preview.js'
-import { defaults, dropRules, rules } from './rules.js'
+import { defaults, rules } from './rules.js'
 import { jsonBytes, processRecord } from './transform.js'
 
 export type Progress = Parameters<typeof visitJsonlFile>[2]
 
-function removalRule(kind: Entry['kind']): Rule {
-  if (kind === 'user') return 'conversation-user'
-  if (kind === 'assistant') return 'conversation-assistant'
-  if (kind === 'tool-call' || kind === 'tool-result') return 'conversation-tools'
-  return 'record'
-}
-
 const contextKeys = ['collaboration_mode', 'permission_profile', 'file_system_sandbox_policy']
 type Decision = {
   turn: number
-  fields: [number, number][]
-  limits: number
-  duplicate: boolean
+  fields: number[]
+  actions: Rule[]
   pair: [number, number, number] | null
 }
 type Fact = {
+  category: Entry['kind']
+  size: number
+  snapshot?: boolean
+  history?: number
+  metadata?: number
   seq: number
   kind: string
   id?: number
@@ -49,61 +46,26 @@ export async function scanSessionCompression(
   signal?: AbortSignal
 ): Promise<SessionCompressionScan> {
   const rows: Entry[] = []
-  const stats = new Map(
-    (Object.keys(rules) as Rule[]).map((id) => [
-      id,
-      { id, affectedRecords: 0, occurrences: 0, candidateBytes: 0 }
-    ])
-  )
-  function add(row: Entry, rule: Rule, bytes = row.byteSize) {
-    row.actions.push(rule)
-    const stat = stats.get(rule)!
-    stat.affectedRecords++
-    stat.occurrences += rule === 'inline-media' ? row.media.length : 1
-    stat.candidateBytes += bytes
-  }
-
   const names = new Map<string, string>()
   const task = auditTask()
   const ids = new Map<string, number>()
   const batch: Fact[] = []
-  const flags: boolean[] = []
   let turn = 0,
     weight = 0
   function flush() {
     if (!batch.length) return
-    const decisions = task<Decision[]>({ compaction: batch })
+    const decisions = task<Decision[]>({ compaction: [defaults.threshold, batch] })
     for (const [i, d] of decisions.entries()) {
       const row = rows[batch[i].seq - 1]
       row.turn = turn = d.turn
-      if (row.kind === 'invalid') continue
-      if (row.recordType === 'turn_context') row.fields = d.fields.map(([k]) => contextKeys[k])
-      if (!row.media.length) {
-        if (d.fields.length) {
-          const other = row.actions
-          row.actions = []
-          add(
-            row,
-            'runtime-context',
-            d.fields.reduce((n, [, bytes]) => n + bytes, 0)
-          )
-          row.actions.push(...other)
-        }
-        if (d.duplicate) add(row, 'duplicate-records')
-        if (d.limits) add(row, 'rate-limits', d.limits)
-      }
-      const longest = row.longest ?? 0
-      if (longest > 8192) add(row, 'tool-outputs', Math.max(0, longest - defaults.threshold))
-      if (row.mediaBytes) add(row, 'inline-media', row.mediaBytes)
-      if (flags[i]) add(row, 'redact')
-      if (!row.actions.some((rule) => dropRules.has(rule))) add(row, removalRule(row.kind))
+      row.actions = d.actions
+      if (row.recordType === 'turn_context') row.fields = d.fields.map((k) => contextKeys[k])
       if (d.pair) {
         const [event, message, bytes] = d.pair
         rows[event - 1].mirrorOf = message
-        if (bytes) add(rows[event - 1], 'event-messages', bytes)
+        if (bytes) rows[event - 1].actions.push('event-messages')
       }
     }
-    flags.length = 0
     batch.length = 0
     weight = 0
   }
@@ -118,6 +80,8 @@ export async function scanSessionCompression(
       if (id && !ids.has(id)) ids.set(id, ids.size + 1)
       const fact: Fact = {
         seq: sequence,
+        category: kind,
+        size: ref.byteEnd - ref.byteStart,
         id: id ? ids.get(id) : undefined,
         kind:
           event && type === 'task_started'
@@ -160,25 +124,24 @@ export async function scanSessionCompression(
           row.toolName = asString(p.name)
           if (row.toolName) names.set(structuredClone(row.callId), structuredClone(row.toolName))
         }
-        if (kind === 'reasoning') add(row, 'reasoning')
         if (
           record.type === 'world_state' ||
           (record.type === 'event_msg' && type === 'thread_settings_applied')
         )
-          add(row, 'runtime-snapshots')
+          fact.snapshot = true
         if (record.type === 'turn_context') fact.context = contextKeys.map((k) => JSON.stringify(p[k]))
         if (record.type === 'compacted' && p.replacement_history !== undefined)
-          add(row, 'compaction-history', jsonBytes(p.replacement_history))
+          fact.history = jsonBytes(p.replacement_history)
         // Audit compares direct tool calls byte-for-byte, including passthrough metadata.
         const metadata = p.internal_chat_message_metadata_passthrough
         if (kind !== 'tool-call' && metadata !== undefined && !metadataHasMedia)
-          add(row, 'internal-metadata', jsonBytes(metadata))
+          fact.metadata = jsonBytes(metadata)
         if (kind === 'developer') fact.developer = JSON.stringify(p)
         if (event && type === 'token_count') {
           fact.token = JSON.stringify(p)
           fact.limits = JSON.stringify(p.rate_limits)
         }
-        flags[batch.length] = sensitive
+        Object.assign(fact, { longest, mediaBytes, media: media.length, sensitive })
       }
       if (kind === 'user' || kind === 'assistant') {
         const text = event ? asString(p.message) : extractText(p.content)
@@ -202,5 +165,17 @@ export async function scanSessionCompression(
     row.toolName = names.get(row.callId)
     if (row.toolName) row.label = (row.kind === 'tool-call' ? '工具调用 · ' : '工具结果 · ') + row.toolName
   }
-  return { rows, turnCount: turn, invalidRecords: diagnosticCount, rules: [...stats.values()] }
+  const stats = task<Partial<Record<Rule, Omit<SessionCompressionScan['rules'][number], 'id'>>>>('ruleStats')
+  return {
+    rows,
+    turnCount: turn,
+    invalidRecords: diagnosticCount,
+    rules: (Object.keys(rules) as Rule[]).map((id) => ({
+      id,
+      affectedRecords: 0,
+      occurrences: 0,
+      candidateBytes: 0,
+      ...stats[id]
+    }))
+  }
 }

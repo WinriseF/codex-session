@@ -1,4 +1,4 @@
-use super::respond;
+use super::{respond, write_json};
 use codex_session_core::{
     Error,
     media::{
@@ -41,20 +41,15 @@ pub extern "C" fn archive_v1(len: usize, first: bool, last: bool) -> i32 {
             };
             match command {
                 Command::Add(id) => state.id = Some(id),
-                Command::Finish => serde_json::to_writer(
-                    &mut b.output,
-                    &std::mem::take(&mut state.archive).finish()?,
-                )
-                .unwrap(),
+                Command::Finish => {
+                    write_json(&mut b.output, &std::mem::take(&mut state.archive).finish()?)
+                }
                 Command::Restore {
                     raw,
                     hash,
                     body,
                     max,
-                } => {
-                    serde_json::to_writer(&mut b.output, &archive::restore(&raw, &hash, body, max)?)
-                        .unwrap()
-                }
+                } => write_json(&mut b.output, &archive::restore(&raw, &hash, body, max)?),
             }
             Ok(())
         })
@@ -64,7 +59,6 @@ pub extern "C" fn archive_v1(len: usize, first: bool, last: bool) -> i32 {
 pub extern "C" fn media_v1(len: usize, first: bool, last: bool, images: bool) -> i32 {
     respond(|b| {
         STATE.with_borrow_mut(|state| {
-            b.output.clear();
             if first {
                 state.scanner = Some(Scanner::new(images))
             }
@@ -77,9 +71,9 @@ pub extern "C" fn media_v1(len: usize, first: bool, last: bool, images: bool) ->
                 let report = state.scanner.take().ok_or(Error::Limit)?.finish();
                 if let Some(id) = state.id.take() {
                     let ranges = state.archive.append(id, report)?;
-                    serde_json::to_writer(&mut b.output, &ranges).unwrap()
+                    write_json(&mut b.output, &ranges)
                 } else {
-                    serde_json::to_writer(&mut b.output, &report).unwrap()
+                    write_json(&mut b.output, &report)
                 }
             }
             Ok(())

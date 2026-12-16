@@ -1,4 +1,4 @@
-use super::respond;
+use super::{respond, write_json};
 use codex_session_core::{
     Error,
     timeline::{
@@ -49,13 +49,9 @@ pub extern "C" fn timeline_v1(len: usize, first: bool, last: bool) -> i32 {
             };
             let out = &mut bridge.output;
             match cmd {
-                Command::Analyze { events, samples } => {
-                    serde_json::to_writer(out, &analyze(events, samples)?).unwrap()
-                }
+                Command::Analyze { events, samples } => write_json(out, &analyze(events, samples)?),
                 Command::Put(file) => state.store.insert(file, size)?,
-                Command::Query(filter) => {
-                    serde_json::to_writer(out, &state.store.query(&filter)?).unwrap()
-                }
+                Command::Query(filter) => write_json(out, &state.store.query(&filter)?),
                 Command::Ranking {
                     filter,
                     order,
@@ -65,12 +61,9 @@ pub extern "C" fn timeline_v1(len: usize, first: bool, last: bool) -> i32 {
                     if limit > 1000 {
                         return Err(Error::Limit);
                     }
-                    serde_json::to_writer(out, &state.store.ranking(&filter, order, offset, limit))
-                        .unwrap()
+                    write_json(out, &state.store.ranking(&filter, order, offset, limit))
                 }
-                Command::Remove(id) => {
-                    serde_json::to_writer(out, &state.store.remove(&id)).unwrap()
-                }
+                Command::Remove(id) => write_json(out, &state.store.remove(&id)),
                 Command::Clear => state.store = Timeline::default(),
             }
             Ok(())

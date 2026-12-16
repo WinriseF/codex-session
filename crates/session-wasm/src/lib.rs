@@ -79,7 +79,6 @@ pub extern "C" fn begin_inspect(diagnostics: u32) -> *const u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn begin_trace(len: usize, max: usize) -> i32 {
     respond(|b| {
-        b.output.clear();
         let bytes = b.input.get(..len).ok_or(Error::Limit)?;
         let query = str::from_utf8(bytes).map_err(|_| Error::Limit)?;
         b.task = Some(Mode::Trace(Box::new(
@@ -121,11 +120,10 @@ impl Bridge {
         if self.v2 {
             self.steps = std::mem::take(&mut summary.token_usage.steps).into_iter();
         }
-        serde_json::to_writer(&mut self.output, &summary).expect("serializable summary");
+        write_json(&mut self.output, &summary);
     }
 
     fn snapshot(&mut self) -> Result<(), Error> {
-        self.output.clear();
         let Some(Mode::Summary(analyzer)) = self.task.as_ref() else {
             return Err(Error::Limit);
         };
@@ -139,12 +137,11 @@ impl Bridge {
 
     fn process(&mut self, len: usize, last: bool) -> Result<(), Error> {
         let bytes = self.input.get(..len).ok_or(Error::Limit)?;
-        self.output.clear();
         self.task = match self.task.take().ok_or(Error::Limit)? {
             Mode::Trace(mut trace) => {
                 trace.push(bytes)?;
                 if last {
-                    serde_json::to_writer(&mut self.output, &trace.finish()?).unwrap();
+                    write_json(&mut self.output, &trace.finish()?);
                     None
                 } else {
                     Some(Mode::Trace(trace))
@@ -159,8 +156,7 @@ impl Bridge {
             Mode::Inspect(mut inspector) => {
                 inspector.push(bytes)?;
                 if last {
-                    serde_json::to_writer(&mut self.output, &inspector.finish()?)
-                        .expect("serializable inspection");
+                    write_json(&mut self.output, &inspector.finish()?);
                     None
                 } else {
                     Some(Mode::Inspect(inspector))
@@ -174,7 +170,7 @@ impl Bridge {
                 } else {
                     let events = analyzer.take_events();
                     if !events.is_empty() {
-                        serde_json::to_writer(&mut self.output, &events).unwrap();
+                        write_json(&mut self.output, &events);
                     }
                     Some(Mode::Summary(analyzer))
                 }
@@ -204,15 +200,16 @@ fn receive<T: serde::de::DeserializeOwned>(
     first: bool,
     last: bool,
 ) -> Result<Option<(T, usize)>, Error> {
-    bridge.output.clear();
     if first {
         pending.clear();
     }
     let bytes = bridge.input.get(..len).ok_or(Error::Limit)?;
+    let decode = |input: &[u8]| {
+        let command = serde_json::from_slice(input).map_err(|_| Error::Limit)?;
+        Ok(Some((command, input.len())))
+    };
     if first && last {
-        return serde_json::from_slice(bytes)
-            .map(|value| Some((value, len)))
-            .map_err(|_| Error::Limit);
+        return decode(bytes);
     }
     if pending.len() + len > 64 * 1024 * 1024 {
         *pending = Vec::new();
@@ -222,19 +219,25 @@ fn receive<T: serde::de::DeserializeOwned>(
     if !last {
         return Ok(None);
     }
-    let bytes = std::mem::take(pending);
-    serde_json::from_slice(&bytes)
-        .map(|value| Some((value, bytes.len())))
-        .map_err(|_| Error::Limit)
+    decode(&std::mem::take(pending))
+}
+
+// Responses contain only SDK-owned serializable types. Append directly so
+// paged results can share the same buffer without intermediate JSON strings.
+fn write_json(out: &mut Vec<u8>, value: &impl serde::Serialize) {
+    serde_json::to_writer(out, value).expect("serializable SDK response");
 }
 
 fn respond(action: impl FnOnce(&mut Bridge) -> Result<(), Error>) -> i32 {
-    BRIDGE.with_borrow_mut(|b| match action(b) {
-        Ok(()) => b.output.len() as i32,
-        Err(e) => {
-            b.output.clear();
-            b.output.extend_from_slice(e.code().as_bytes());
-            -(b.output.len() as i32)
+    BRIDGE.with_borrow_mut(|b| {
+        b.output.clear();
+        match action(b) {
+            Ok(()) => b.output.len() as i32,
+            Err(e) => {
+                b.output.clear();
+                b.output.extend_from_slice(e.code().as_bytes());
+                -(b.output.len() as i32)
+            }
         }
     })
 }
@@ -252,7 +255,7 @@ pub extern "C" fn next_steps() -> usize {
         b.output.clear();
         for step in b.steps.by_ref() {
             b.output.push(if b.output.is_empty() { b'[' } else { b',' });
-            serde_json::to_writer(&mut b.output, &step).expect("serializable step");
+            write_json(&mut b.output, &step);
             if b.output.len() >= CAPACITY {
                 break;
             }

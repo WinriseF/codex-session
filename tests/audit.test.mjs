@@ -404,7 +404,8 @@ test('resident search spans WASM pages, excludes history and never reopens its s
         msg(needle),
         line('compacted', { replacement_history: [needle] }),
         item('reasoning', { content: needle }),
-        result('f', needle)
+        result('f', needle),
+        msg('')
       )
     ],
     'find.jsonl'
@@ -417,6 +418,7 @@ test('resident search spans WASM pages, excludes history and never reopens its s
   }
   assert.deepEqual(index.search(needle.toUpperCase()), { total: 3, lines: expected })
   assert.deepEqual(index.search(needle, { offset: 1, limit: 1 }), { total: 3, lines: [2] })
+  assert.deepEqual(index.search(''), { total: 4, lines: [1, 2, 5, 6] })
   assert.deepEqual(index.search('中文ab'), { total: 0, lines: [] })
   assert.throws(() => index.search(needle, { offset: -1 }), { code: 'RESOURCE_LIMIT' })
   index.dispose()

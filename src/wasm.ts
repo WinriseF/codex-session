@@ -11,15 +11,17 @@ import {
   type WasmSource
 } from './types.js'
 
+type PageWriter = (len: number, first: number, last: number) => number
+
 interface Binding {
   memory: WebAssembly.Memory
   capacity(): number
   begin(index: number, samples: number, diagnostics: number): number
-  archive_v1?(len: number, first: number, last: number): number
+  archive_v1?: PageWriter
   media_v1?(len: number, first: number, last: number, images: number): number
   search_field_v1?(len: number, line: number, last: number): number
-  audit_v1?(len: number, first: number, last: number): number
-  timeline_v1?(len: number, first: number, last: number): number
+  audit_v1?: PageWriter
+  timeline_v1?: PageWriter
   begin_trace?(len: number, max: number): number
   begin_headers?(): number
   begin_events?(samples: number, diagnostics: number): number
@@ -231,32 +233,30 @@ export function bind(
     new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes)
     return readResult<T>(wasm.database_v1!(bytes.length)) as T
   }
-  function send<T>(entry: Binding['timeline_v1'], json: string): T {
-    if (!entry) throw new SessionError('WASM_INIT')
-    // The receiver checks the cumulative UTF-8 length before committing.
-    // Encode directly into each page, including for small shell commands.
-    if (json.length > 64 * 1024 ** 2) throw new SessionError('RESOURCE_LIMIT')
-    let length = 0
-    for (let pos = 0; pos < json.length;) {
-      const page = new Uint8Array(wasm.memory.buffer, ptr, capacity)
-      const { read, written } = encoder!.encodeInto(json.slice(pos), page)
-      if (!read) throw new SessionError('WASM_INIT')
-      length = entry(written, Number(pos === 0), Number(pos + read === json.length))
-      if (length < 0) break
-      pos += read
-    }
-    return readResult<T>(length) as T
-  }
-  function searchField(line: number, text: string) {
-    if (!wasm.search_field_v1) throw new SessionError('WASM_INIT')
+  // Reacquire the view after every call because WASM may grow memory.
+  // Even an empty search field needs a final page to mark its boundary.
+  function writePages(text: string, entry: PageWriter) {
     let pos = 0
-    do {
+    for (;;) {
       const page = new Uint8Array(wasm.memory.buffer, ptr, capacity)
       const { read, written } = encoder!.encodeInto(text.slice(pos), page)
       if (!read && pos < text.length) throw new SessionError('WASM_INIT')
+      const first = pos === 0
       pos += read
-      readResult(wasm.search_field_v1(written, line, Number(pos === text.length)))
-    } while (pos < text.length)
+      const length = entry(written, Number(first), Number(pos === text.length))
+      if (length < 0 || pos === text.length) return length
+    }
+  }
+  function send<T>(entry: PageWriter | undefined, json: string): T {
+    if (!entry) throw new SessionError('WASM_INIT')
+    // Rust checks the cumulative UTF-8 byte length before committing.
+    if (json.length > 64 * 1024 ** 2) throw new SessionError('RESOURCE_LIMIT')
+    return readResult<T>(writePages(json, entry)) as T
+  }
+  function searchField(line: number, text: string) {
+    const entry = wasm.search_field_v1
+    if (!entry) throw new SessionError('WASM_INIT')
+    readResult(writePages(text, (len, _, last) => entry(len, line, last)))
   }
   const archive = <T>(message: unknown) => send<T>(wasm.archive_v1, JSON.stringify(message))
   function media<T>(data: Uint8Array | undefined, first: boolean, images: boolean) {

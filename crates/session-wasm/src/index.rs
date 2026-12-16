@@ -1,4 +1,5 @@
 //! Encode a single input chunk as a legacy JSON or V2 binary index batch.
+use super::write_json;
 use codex_session_core::{Error, MAX_SAFE, Reader, Record};
 
 // V2 index: three exact JS numbers, terminator width, then a type tag.
@@ -35,31 +36,39 @@ fn encode_index(row: Record, output: &mut Vec<u8>) {
     output.extend_from_slice(tail.as_bytes());
 }
 
-pub(super) fn batch(
+fn read_rows(
     mut reader: Box<Reader>,
+    bytes: &[u8],
+    last: bool,
+    mut emit: impl FnMut(Record),
+) -> Result<Option<Box<Reader>>, Error> {
+    if reader.bytes_read() + bytes.len() as u64 > MAX_SAFE {
+        return Err(Error::Overflow);
+    }
+    reader.push(bytes, &mut emit);
+    if last {
+        reader.finish(emit);
+        Ok(None)
+    } else {
+        Ok(Some(reader))
+    }
+}
+
+pub(super) fn batch(
+    reader: Box<Reader>,
     bytes: &[u8],
     last: bool,
     v2: bool,
     output: &mut Vec<u8>,
 ) -> Result<Option<Box<Reader>>, Error> {
-    if reader.bytes_read() + bytes.len() as u64 > MAX_SAFE {
-        return Err(Error::Overflow);
+    if v2 {
+        return read_rows(reader, bytes, last, |row| encode_index(row, output));
     }
-    let mut emit = |row: Record| {
-        if v2 {
-            return encode_index(row, output);
-        }
+    let next = read_rows(reader, bytes, last, |row| {
         output.push(if output.is_empty() { b'[' } else { b',' });
-        serde_json::to_writer(&mut *output, &row).expect("serializable index");
-    };
-    reader.push(bytes, &mut emit);
-    let next = if last {
-        reader.finish(emit);
-        None
-    } else {
-        Some(reader)
-    };
-    if !v2 && !output.is_empty() {
+        write_json(output, &row);
+    })?;
+    if !output.is_empty() {
         output.push(b']');
     }
     Ok(next)
@@ -67,7 +76,7 @@ pub(super) fn batch(
 
 // Descriptive index for detail readers. Only the selected rows need JSON.parse.
 pub(super) fn headers(
-    mut reader: Box<Reader>,
+    reader: Box<Reader>,
     bytes: &[u8],
     last: bool,
     out: &mut Vec<u8>,
@@ -81,30 +90,19 @@ pub(super) fn headers(
         payload_type: Option<&'a str>,
         role: Option<&'a str>,
     }
-    if reader.bytes_read() + bytes.len() as u64 > MAX_SAFE {
-        return Err(Error::Overflow);
-    }
-    let mut emit = |row: Record| {
+    let next = read_rows(reader, bytes, last, |row| {
         out.push(if out.is_empty() { b'[' } else { b',' });
         let payload = row.payload();
-        serde_json::to_writer(
-            &mut *out,
+        write_json(
+            out,
             &Header {
                 row: &row,
                 timestamp: row.timestamp(),
                 payload_type: payload["type"].as_str(),
                 role: payload["role"].as_str(),
             },
-        )
-        .unwrap();
-    };
-    reader.push(bytes, &mut emit);
-    let next = if last {
-        reader.finish(emit);
-        None
-    } else {
-        Some(reader)
-    };
+        );
+    })?;
     if !out.is_empty() {
         out.push(b']')
     }

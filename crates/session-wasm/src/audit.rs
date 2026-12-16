@@ -1,5 +1,5 @@
 //! Audit calls have independent state and cannot mutate a resident timeline.
-use super::respond;
+use super::{respond, write_json};
 use codex_session_core::audit::{archive, command, files, pricing, tools, trajectory};
 use codex_session_core::{Error, audit::search::Search};
 use serde::{Deserialize, Serialize};
@@ -67,44 +67,30 @@ pub extern "C" fn audit_v1(len: usize, first: bool, last: bool) -> i32 {
                     query,
                     offset,
                     limit,
-                } => serde_json::to_writer(
+                } => write_json(
                     out,
                     &state
                         .search
                         .as_ref()
                         .ok_or(Error::Limit)?
                         .find(&query, offset, limit),
-                )
-                .unwrap(),
+                ),
                 Command::FinishSearch => {
-                    serde_json::to_writer(out, &state.search.take().ok_or(Error::Limit)?.finish())
-                        .unwrap()
+                    write_json(out, &state.search.take().ok_or(Error::Limit)?.finish())
                 }
-                Command::Pricing(p) => serde_json::to_writer(out, &p.estimate()).unwrap(),
-                Command::RuleStats => serde_json::to_writer(out, state.scan.stats()).unwrap(),
-                Command::Catalog => serde_json::to_writer(out, &archive::catalog()).unwrap(),
-                Command::Preset(deep, rows) => {
-                    serde_json::to_writer(out, &archive::preset(deep, rows)).unwrap()
-                }
+                Command::Pricing(p) => write_json(out, &p.estimate()),
+                Command::RuleStats => write_json(out, state.scan.stats()),
+                Command::Catalog => write_json(out, &archive::catalog()),
+                Command::Preset(deep, rows) => write_json(out, &archive::preset(deep, rows)),
                 Command::Compaction(threshold, rows) => {
-                    serde_json::to_writer(out, &state.scan.push(threshold, rows)?).unwrap()
+                    write_json(out, &state.scan.push(threshold, rows)?)
                 }
-                Command::Links(a, b) => {
-                    serde_json::to_writer(out, &archive::compare_links(a, b)).unwrap()
-                }
-                Command::Breakdown(size, rows) => {
-                    serde_json::to_writer(out, &archive::breakdown(size, rows)?).unwrap()
-                }
-                Command::Trajectory(rows) => {
-                    serde_json::to_writer(out, &trajectory::plan(rows)?).unwrap()
-                }
-                Command::Tools(facts, markers) => {
-                    serde_json::to_writer(out, &tools::analyze(facts, markers)?).unwrap()
-                }
-                Command::Classify(name) => {
-                    serde_json::to_writer(out, &command::classify(&name)).unwrap()
-                }
-                Command::Subcommand(inv) => serde_json::to_writer(out, &inv.subcommand()).unwrap(),
+                Command::Links(a, b) => write_json(out, &archive::compare_links(a, b)),
+                Command::Breakdown(size, rows) => write_json(out, &archive::breakdown(size, rows)?),
+                Command::Trajectory(rows) => write_json(out, &trajectory::plan(rows)?),
+                Command::Tools(facts, markers) => write_json(out, &tools::analyze(facts, markers)?),
+                Command::Classify(name) => write_json(out, &command::classify(&name)),
+                Command::Subcommand(inv) => write_json(out, &inv.subcommand()),
                 Command::Tokenize(s, d) => {
                     use serde::ser::Serializer;
                     let words = command::tokenize(&s, &d).into_iter().map(|t| {
@@ -116,11 +102,9 @@ pub extern "C" fn audit_v1(len: usize, first: bool, last: bool) -> i32 {
                     });
                     serde_json::Serializer::new(out).collect_seq(words).unwrap()
                 }
-                Command::Changes(changes) => {
-                    serde_json::to_writer(out, &files::changes(changes)).unwrap()
-                }
-                Command::Reads(rows) => serde_json::to_writer(out, &files::reads(rows)?).unwrap(),
-                Command::Patch(patch) => serde_json::to_writer(out, &patch.analyze()).unwrap(),
+                Command::Changes(changes) => write_json(out, &files::changes(changes)),
+                Command::Reads(rows) => write_json(out, &files::reads(rows)?),
+                Command::Patch(patch) => write_json(out, &patch.analyze()),
             }
             Ok(())
         })
@@ -131,7 +115,6 @@ pub extern "C" fn audit_v1(len: usize, first: bool, last: bool) -> i32 {
 pub extern "C" fn search_field_v1(len: usize, line: f64, last: bool) -> i32 {
     respond(|bridge| {
         STATE.with_borrow_mut(|state| {
-            bridge.output.clear();
             let bytes = bridge.input.get(..len).ok_or(Error::Limit)?;
             state
                 .search

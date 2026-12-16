@@ -152,3 +152,19 @@ test('detail header index skips huge bodies, preserves CRLF and supports late ra
   await assert.rejects(rows[0].read(), { code: 'RESOURCE_LIMIT' })
   await assert.rejects(rows[1].read(), { code: 'INPUT_READ' })
 })
+
+test('partial commands and failures cannot leak the previous WASM response', () => {
+  const api = new WebAssembly.Instance(module).exports
+  const ptr = api.begin(false, 0, 0)
+  const send = (text, first, last) => {
+    const bytes = encode(text)
+    new Uint8Array(api.memory.buffer, ptr, bytes.length).set(bytes)
+    return api.audit_v1(bytes.length, first, last)
+  }
+  const size = send('"catalog"', 1, 1)
+  assert.ok(size > 0)
+  assert.equal(send('"cat', 1, 0), 0)
+  assert.ok(send('!', 0, 1) < 0)
+  assert.equal(send('"cat', 1, 0), 0)
+  assert.equal(send('alog"', 0, 1), size)
+})

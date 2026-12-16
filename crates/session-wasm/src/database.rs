@@ -1,4 +1,4 @@
-use super::{Bridge, Mode, respond};
+use super::{Bridge, Mode, respond, write_json};
 use codex_session_core::{Error, database::Filter};
 use serde::Deserialize;
 
@@ -37,7 +37,6 @@ impl Bridge {
     fn command(&mut self, len: usize) -> Result<(), Error> {
         let bytes = self.input.get(..len).ok_or(Error::Limit)?;
         let command: Command = serde_json::from_slice(bytes).map_err(|_| Error::Limit)?;
-        self.output.clear();
         let db = &mut self.database;
         let out = &mut self.output;
         match command {
@@ -52,8 +51,8 @@ impl Bridge {
                 db.insert(source_id, size_bytes, analyzer.finish()?)?;
             }
             Command::Discard => self.task = None,
-            Command::Remove(id) => serde_json::to_writer(out, &db.remove(&id)).unwrap(),
-            Command::Query(filter) => serde_json::to_writer(out, &db.query(&filter)?).unwrap(),
+            Command::Remove(id) => write_json(out, &db.remove(&id)),
+            Command::Query(filter) => write_json(out, &db.query(&filter)?),
             Command::Ranking {
                 filter,
                 offset,
@@ -62,7 +61,7 @@ impl Bridge {
                 if limit > 1000 {
                     return Err(Error::Limit);
                 }
-                serde_json::to_writer(out, &db.ranking(&filter, offset, limit)).unwrap();
+                write_json(out, &db.ranking(&filter, offset, limit));
             }
             Command::Detail {
                 source_id,
@@ -72,7 +71,7 @@ impl Bridge {
                 if limit > 1000 {
                     return Err(Error::Limit);
                 }
-                serde_json::to_writer(out, &db.detail(&source_id, offset, limit)).unwrap();
+                write_json(out, &db.detail(&source_id, offset, limit));
             }
         }
         Ok(())

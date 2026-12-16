@@ -183,7 +183,7 @@ try {
 使用 `createTimeline({ day, project, decodeExec })` 建立独立的时间线索引。默认按运行环境本地日期及规范化工作目录分组。可提供日期、项目回调或静态 exec 语法分析器。禁止执行日志代码。普通 `createSessionDatabase` 保留精确目录匹配和轻量分组索引，日期筛选使用时间线接口。
 
 - `await timeline.analyze(file)` 单遍分析用量、工具批次、关联来源、步骤窗口和回合。工具结果可先于调用到达，续接任务优先匹配显式标识，未提供标识时只关联同回合唯一运行中的命令。共享批次仅有一份耗时。缺少显式耗时时尝试通过时间戳关联，无法确定则保留 null。超长工具正文字段按 256 KiB 上限跳过，检查 truncatedFields、opaqueExecs 和 unlinkedContinuations 决定是否回退。
-- `timeline.put(timelineFile(id, analysis))` 提交或替换文件，也可用缓存中的 TimelineFile 恢复。单次命令上限 64 MiB，索引按编码大小限 128 MiB、最多一万个文件。调用 `query({ dateFrom, dateTo, project, model, minBytes, maxBytes })` 按闭区间日期查询，字节上界不含，未分配量只在未指定日期、模型及项目时加入。分位数由命中的原始样本重算。文件按时间跨度入选，每个命中文件只计算一次存储量。
+- `timeline.put(timelineFile(id, analysis))` 提交或替换文件，也可用缓存中的 TimelineFile 恢复。单文件关联最多收集 25 万条事件，事件 JSON 字符总量上限为 48 × 1024²。单次命令上限 64 MiB，索引按编码大小限 128 MiB、最多一万个文件。调用 `query({ dateFrom, dateTo, project, model, minBytes, maxBytes })` 按闭区间日期查询，字节上界不含，未分配量只在未指定日期、模型及项目时加入。分位数由命中的原始样本重算。文件按时间跨度入选，每个命中文件只计算一次存储量。
 - `timeline.follow(id)` 为已验证只追加的来源保留一个解析实例。按已解压偏移调用 `append(offset, suffix)`，解析末行快照并原子替换索引。不要让多个写入者共用同一 ID。对账和关联仍基于已收集的全部证据。读取失败后丢弃跟踪器并重建。跟踪器与时间线各自调用 dispose。
 - `decodeInput(input, { signal })` 逐块返回独立字节数组，用于需要按解压偏移读取的详情快照。对任意外部归档建议显式设置 maxDecodedBytes。
 
@@ -191,7 +191,7 @@ try {
 
 `indexedRecords(blob)` 接受不可变、已解压的 JSONL。逐行返回索引、timestamp、payloadType 和 role。只有调用 `await row.read()` 时才反序列化该行。默认单行读取上限 64 MiB，可传 maxRecordBytes，损坏行可查看诊断。调用方需保证原始 Blob 仍可读。
 
-`scanImages(blob)` 对 JSONL 记录中的字面量 data:image/...;base64, 字符串计算原始内容与解码二进制两种 SHA-256。支持标准有填充和无填充 Base64 及 JSON 斜杠转义。报告中的 byteStart、byteEnd 为不含引号的半开区间。distanceBytes 表示相同二进制的起点间距，snapshotBytes 统计 compacted 行内的图片字符串。每文件最多 10 万处。此检查以 URI 语法为准，不解码像素、不验证图片类型，不识别任意 Unicode 转义拼出的 URI。未识别内容由原文保留。
+`scanImages(blob)` 对有效 JSONL 记录中 image_url、imageUrl、image、images、local_images、url 和 data 字段或其直接数组元素中的字面量 data:image/...;base64, 字符串计算原始内容与解码二进制两种 SHA-256。支持标准有填充和无填充 Base64 及 JSON 斜杠转义。报告中的 byteStart、byteEnd 为不含引号的半开区间。distanceBytes 表示相同二进制的起点间距，snapshotBytes 统计 compacted 行内的图片字符串。每文件最多 10 万处。此检查以 URI 语法为准，不解码像素、不验证图片类型，不识别任意 Unicode 转义拼出的 URI。未识别内容由原文保留。
 
 `createArchive([{ id, blob }])` 以 CSAR1 封装一个或多个不可变 Blob。原始字符串完全相同才共用存储，二进制相同但原文不同的分别保留。压缩输入直接打包只保留其字节，需先解压才能识别内嵌资源。duplicateBytes 是去除的重复串字节，archiveBytes 包含索引和校验信息，小文件可能增大。另行使用 Gzip 等压缩时先解开外层再调用 `restoreArchive(blob)`。
 

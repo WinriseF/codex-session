@@ -89,4 +89,4 @@ Apple M6，桌面 Chrome 158 Worker，使用合成内存文件。下表为 12 �
 
 运行 `npm run verify` 验证 Rust、JS、超大流、离线安装包、Chrome 页面与 Worker。参见[贡献指南](CONTRIBUTING.md)和[第三方声明](THIRD_PARTY_NOTICES.txt)。
 
-工具耗时、回合性能、搜索、图片去重和归档仍在[路线图](ROADMAP.md)中。博客尚未切换，兼容要求见[迁移说明](docs/migration.md)。请仅用合成样本反馈问题。
+博客已在 Worker 中接入时间线、按需读取和单文件归档，保留原有解析器作为回退。见[迁移说明](docs/migration.md)与[发布进度](ROADMAP.md)。请仅用合成样本反馈问题。

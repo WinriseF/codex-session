@@ -89,4 +89,4 @@ With 100 synthetic files and 100,000 steps, median model filtering took 0.2 ms a
 
 Run `npm run verify` for Rust and JS tests, large streams, an offline tarball install and Chrome page and Worker checks. See [contributing](CONTRIBUTING.md) and [third-party notices](THIRD_PARTY_NOTICES.txt).
 
-The [roadmap](ROADMAP.md) tracks tool timing, turn latency, search and media archives. The blog still uses its existing parser. Include only synthetic fixtures in issue reports.
+The [blog adapter](docs/migration.md) uses the resident timeline in a Worker and retains its original parser for fallback. See the [roadmap](ROADMAP.md) for release checks. Include only synthetic fixtures in issue reports.

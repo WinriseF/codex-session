@@ -21,6 +21,7 @@ pub(super) enum Scope {
     Info,
     Counters,
     Tool,
+    Timing,
     Blocks,
     Origin,
     Skip,
@@ -38,6 +39,9 @@ impl Scope {
             Self::Root => keys!("type" | "timestamp" | "payload"),
             Self::Item => keys!("type"),
             Self::Blocks => None,
+            // Only the first nested result envelope contributes timing.
+            // Do not recursively retain arbitrary data/output object trees.
+            Self::Timing => keys!("wall_time_seconds" | "wallTimeSeconds"),
             Self::Tool => keys!(
                 "secs"
                     | "nanos"
@@ -132,7 +136,7 @@ impl Scope {
                 "input" | "arguments" | "params" | "duration" | "output" | "result",
             )
             | (Self::Blocks, _) => Self::Tool,
-            (Self::Tool, "output" | "result" | "data") => Self::Tool,
+            (Self::Tool, "output" | "result" | "data") => Self::Timing,
             (Self::Payload, "item") => Self::Item,
             (Self::Payload, "git") => Self::Git,
             (Self::Payload, "thread_source") => Self::Thread,

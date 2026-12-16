@@ -107,6 +107,11 @@ impl Candidate {
 #[derive(Default)]
 struct Images {
     quoted: bool,
+    // A fixed prefix suffices to recognize media keys. The independent
+    // JSON reader remains authoritative for validation and row boundaries.
+    key: Vec<u8>,
+    media_value: bool,
+    containers: Vec<bool>,
     escape: bool,
     current: Option<Candidate>,
     found: Vec<Image>,
@@ -114,6 +119,41 @@ struct Images {
 }
 impl Images {
     fn bytes(&mut self, bytes: &[u8]) {
+        if !self.quoted {
+            for &b in bytes {
+                match b {
+                    b':' => {
+                        self.media_value = matches!(
+                            self.key.as_slice(),
+                            b"image_url"
+                                | b"imageUrl"
+                                | b"image"
+                                | b"images"
+                                | b"local_images"
+                                | b"url"
+                                | b"data"
+                        )
+                    }
+                    b'[' | b'{' => {
+                        if self.containers.len() < 128 {
+                            self.containers.push(b == b'[' && self.media_value)
+                        }
+                        self.media_value = self.containers.last() == Some(&true)
+                    }
+                    b'}' | b']' => {
+                        self.containers.pop();
+                        self.media_value = false
+                    }
+                    b',' => self.media_value = self.containers.last() == Some(&true),
+                    _ => {}
+                }
+            }
+            return;
+        }
+        if self.key.len() < 24 {
+            self.key
+                .extend_from_slice(&bytes[..bytes.len().min(24 - self.key.len())]);
+        }
         if let Some(c) = self.current.as_mut() {
             c.raw.update(bytes);
             if !c.append(bytes) {
@@ -136,6 +176,8 @@ impl Images {
             match input[i] {
                 b'\n' => {
                     self.quoted = false;
+                    self.media_value = false;
+                    self.containers.clear();
                     self.escape = false;
                     self.current = None;
                 }
@@ -164,7 +206,8 @@ impl Images {
                 }
                 b'"' => {
                     self.quoted = true;
-                    self.current = Some(Candidate {
+                    self.key.clear();
+                    self.current = self.media_value.then(|| Candidate {
                         start: offset + i as u64 + 1,
                         ..Default::default()
                     })

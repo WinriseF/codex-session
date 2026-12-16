@@ -221,3 +221,38 @@ test('shared output cannot bind a continuation to one of several possible comman
   assert.equal(a.requests[1].toolExecutionCount, 0)
   db.dispose()
 })
+
+test('cache entries derive visible output and disposed followers cannot repopulate a timeline', async () => {
+  const db = await createTimeline()
+  const data = bytes(context(), step(10))
+  const file = timelineFile('test', await db.analyze(data))
+  delete file.samples[0].visibleOutput
+  db.put(file)
+  assert.equal(db.query().total.visibleOutput, 20)
+  const tail = db.follow('test')
+  tail.dispose()
+  await assert.rejects(tail.append(0, data), { code: 'DISPOSED' })
+  const other = db.follow('other')
+  db.dispose()
+  await assert.rejects(other.append(0, data), { code: 'DISPOSED' })
+})
+
+test('result blocks allow plain strings and only the direct nested timing envelope is projected', async () => {
+  const db = await createTimeline()
+  const a = await db.analyze(
+    bytes(
+      context(),
+      call(0, 'a'),
+      result(4, 'a', ['Wall time 0.002 seconds']),
+      call(5, 'b'),
+      result(9, 'b', { data: { wallTimeSeconds: 0.003, data: { status: 'x'.repeat(20000) } } }),
+      step(10)
+    )
+  )
+  assert.equal(a.summary.invalidRecords, 0)
+  assert.deepEqual(
+    a.executions.map((t) => t.durationMs),
+    [2, 3]
+  )
+  db.dispose()
+})

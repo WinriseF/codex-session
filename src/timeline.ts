@@ -311,7 +311,7 @@ function prepare(file: TimelineFile, options: TimelineOptions) {
       project: key,
       model,
       timestamp,
-      usage,
+      usage: { ...usage, visibleOutput: Math.max(0, usage.output - usage.reasoningOutput) },
       activity: { spanMs, toolCallCount, toolExecutionCount, timedToolExecutionCount, toolDurationMs }
     }
   })
@@ -390,12 +390,11 @@ export async function createTimeline(options: TimelineOptions = {}) {
     let offset = 0,
       size = 0,
       active = false,
-      failed = false,
       weight = 0
     const controller = new AbortController()
     const events: unknown[] = []
     const stats = { truncatedFields: 0, opaqueExecs: 0 }
-    const parser = bind(module, opts, 'events', (row) => {
+    let parser: ReturnType<typeof bind> | undefined = bind(module, opts, 'events', (row) => {
       const event = evidence(row as Row, options, stats)
       if (event) {
         weight += JSON.stringify(event).length
@@ -404,16 +403,23 @@ export async function createTimeline(options: TimelineOptions = {}) {
       }
       if (events.length > 250000) throw new SessionError('RESOURCE_LIMIT')
     })
+    function release() {
+      parser = undefined
+      events.length = 0
+      life.signal.removeEventListener('abort', release)
+    }
+    if (live) life.signal.addEventListener('abort', release, { once: true })
     return {
       get bytesRead() {
         return offset
       },
       dispose() {
         controller.abort()
-        events.length = 0
+        release()
       },
       async append(expected: number, input: Input, callbacks: Pick<Options, 'signal' | 'onProgress'> = {}) {
-        if (!store || failed || controller.signal.aborted) throw new SessionError('DISPOSED')
+        const reader = parser
+        if (!store || !reader || controller.signal.aborted) throw new SessionError('DISPOSED')
         if (active) throw new SessionError('ENGINE_BUSY')
         if (expected !== offset) throw new SessionError('OFFSET_MISMATCH')
         const signal = combineSignals(AbortSignal.any([life.signal, controller.signal]), callbacks.signal)
@@ -421,14 +427,14 @@ export async function createTimeline(options: TimelineOptions = {}) {
         active = true
         const scheduler = createScheduler(offset)
         try {
-          for await (const _ of pump(input, signal, parser, scheduler, callbacks.onProgress))
+          for await (const _ of pump(input, signal, reader, scheduler, callbacks.onProgress))
             throw new SessionError('WASM_RUNTIME')
           // Snapshot may provisionally finish an unterminated line. Its
           // evidence participates in this answer only, never the next suffix.
           const count = events.length,
             priorWeight = weight,
             prior = { ...stats }
-          const summary = parser.feed(undefined, live)
+          const summary = reader.feed(undefined, live)
           if (live && !summary) {
             offset = scheduler.bytesRead
             size += scheduler.sourceBytes
@@ -438,7 +444,7 @@ export async function createTimeline(options: TimelineOptions = {}) {
             throw new SessionError('WASM_RUNTIME')
           if (opts.sourceId !== undefined) summary.sourceId = opts.sourceId
           const steps = summary.tokenUsage.steps
-          for (let page = parser.nextSteps(); page; page = parser.nextSteps()) {
+          for (let page = reader.nextSteps(); page; page = reader.nextSteps()) {
             steps.push(...page)
             if (scheduler.due()) {
               await scheduler.pause()
@@ -469,7 +475,7 @@ export async function createTimeline(options: TimelineOptions = {}) {
           offset = scheduler.bytesRead
           return answer
         } catch (e) {
-          failed = true
+          release()
           if (e instanceof SessionError) throw e
           throw new SessionError(e instanceof WebAssembly.RuntimeError ? 'WASM_RUNTIME' : 'INPUT_READ')
         } finally {

@@ -220,10 +220,11 @@ impl Projection {
             && !key
             && self.selection == Selection::Timeline
             && self.stack.last().is_some_and(|frame| {
-                matches!(
-                    frame.key,
-                    Some("arguments" | "input" | "output" | "result" | "params" | "text")
-                )
+                frame.scope == Scope::Blocks
+                    || matches!(
+                        frame.key,
+                        Some("arguments" | "input" | "output" | "result" | "params" | "text")
+                    )
             });
         let max = if tool_text { MAX_TOOL_TEXT } else { MAX_FIELD };
         let input = if keep && !key {
@@ -354,7 +355,7 @@ impl Projection {
                         if key {
                             f.scope != Scope::Skip
                         } else {
-                            f.key.is_some()
+                            f.key.is_some() || f.scope == Scope::Blocks
                         }
                     });
                     self.bytes.clear();

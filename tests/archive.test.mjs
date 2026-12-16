@@ -86,3 +86,39 @@ test('escaped slash, arbitrary splits and rejected base64 never change reconstru
   )
   await assert.rejects(scanImages(blob, { signal: AbortSignal.abort() }), { code: 'ABORTED' })
 })
+
+test('only media fields participate, even when a message or opaque field looks like an image', async () => {
+  const data = 'data:image/png;base64,YQ=='
+  const record = JSON.stringify({
+    type: 'response_item',
+    payload: {
+      type: 'reasoning',
+      encrypted_content: data,
+      message: data,
+      images: [data, data],
+      content: [{ type: 'input_image', image_url: data }]
+    }
+  })
+  const report = await scanImages(new Blob([record]))
+  assert.equal(report.images.length, 3)
+  assert.equal(report.duplicateBytes, 2 * data.length)
+})
+
+test('a correct manifest hash cannot hide missing or out-of-order resources', async () => {
+  const { blob } = await createArchive([{ id: 'a', blob: new Blob([row(url)]) }])
+  const len = parseInt(await blob.slice(6, 14).text(), 16)
+  const original = await blob.slice(78, 78 + len).text()
+  for (const ref of [-1, 1, 3, 0.5, null]) {
+    const manifest = JSON.parse(original)
+    manifest.files[0].parts[0] = ref
+    const raw = Buffer.from(JSON.stringify(manifest))
+    const forged = new Blob([
+      'CSAR1\n',
+      raw.length.toString(16).padStart(8, '0'),
+      hash(raw),
+      raw,
+      blob.slice(78 + len)
+    ])
+    await assert.rejects(restoreArchive(forged), { code: 'INVALID_ARCHIVE' })
+  }
+})

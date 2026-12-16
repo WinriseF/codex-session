@@ -1,11 +1,18 @@
 // Adapted from the MIT reference. See vendor/README.md.
 import { auditTask } from '../core.js'
 import { visitJsonlFile } from '../jsonl-reader.js'
-import { asString, extractText, messageAttachmentCount, recordPayload } from '../record-utils.js'
+import {
+  asString,
+  extractText,
+  messageAttachmentCount,
+  recordPayload,
+  turnBoundary
+} from '../record-utils.js'
 import { toolCallId } from '../tool-record.js'
 import type {
   SessionCompressionRecord as Entry,
   SessionCompressionRuleId as Rule,
+  SessionCompressionRuleStat,
   SessionCompressionScan
 } from '../types.js'
 import { recordKind, recordLabel, recordPreview } from './preview.js'
@@ -15,6 +22,7 @@ import { jsonBytes, processRecord } from './transform.js'
 export type Progress = Parameters<typeof visitJsonlFile>[2]
 
 const contextKeys = ['collaboration_mode', 'permission_profile', 'file_system_sandbox_policy']
+type RuleStats = Partial<Record<Rule, Omit<SessionCompressionRuleStat, 'id'>>>
 type Decision = {
   turn: number
   fields: number[]
@@ -24,6 +32,10 @@ type Decision = {
 type Fact = {
   category: Entry['kind']
   size: number
+  media?: number
+  mediaBytes?: number
+  sensitive?: boolean
+  longest?: number
   snapshot?: boolean
   history?: number
   metadata?: number
@@ -78,24 +90,14 @@ export async function scanSessionCompression(
       const event = record?.type === 'event_msg'
       const id = asString(p.turn_id)
       if (id && !ids.has(id)) ids.set(id, ids.size + 1)
+      const tool = kind === 'tool-call' || kind === 'tool-result'
       const fact: Fact = {
         seq: sequence,
         category: kind,
         size: ref.byteEnd - ref.byteStart,
         id: id ? ids.get(id) : undefined,
-        kind:
-          event && type === 'task_started'
-            ? 'start'
-            : event && type === 'turn_aborted'
-              ? 'abort'
-              : event && type === 'task_complete'
-                ? 'end'
-                : record?.type === 'turn_context'
-                  ? 'context'
-                  : kind === 'user' || kind === 'assistant'
-                    ? kind
-                    : 'other',
-        anchor: kind === 'tool-call' || kind === 'tool-result' || kind === 'token',
+        kind: turnBoundary(record?.type, type) ?? (kind === 'user' || kind === 'assistant' ? kind : 'other'),
+        anchor: tool || kind === 'token',
         mirror: event
       }
       const row: Entry = {
@@ -111,18 +113,21 @@ export async function scanSessionCompression(
         label: record ? recordLabel(record, kind) : '无法解析',
         detail: record ? recordPreview(record, kind) : parseError,
         timestamp: record?.timestamp,
-        byteSize: ref.byteEnd - ref.byteStart,
+        byteSize: fact.size,
         recordType: record?.type,
         payloadType: type,
         actions: []
       }
       if (record) {
         const { media, mediaBytes, longest, sensitive, metadataHasMedia } = processRecord(record)
-        Object.assign(row, { media, mediaBytes, longest })
-        if (kind === 'tool-call' || kind === 'tool-result') {
+        row.media = media
+        fact.media = media.length
+        fact.mediaBytes = row.mediaBytes = mediaBytes
+        fact.longest = row.longest = longest
+        fact.sensitive = sensitive
+        if (tool) {
           row.callId = toolCallId(p, sequence)
           row.toolName = asString(p.name)
-          if (row.toolName) names.set(structuredClone(row.callId), structuredClone(row.toolName))
         }
         if (
           record.type === 'world_state' ||
@@ -141,7 +146,6 @@ export async function scanSessionCompression(
           fact.token = JSON.stringify(p)
           fact.limits = JSON.stringify(p.rate_limits)
         }
-        Object.assign(fact, { longest, mediaBytes, media: media.length, sensitive })
       }
       if (kind === 'user' || kind === 'assistant') {
         const text = event ? asString(p.message) : extractText(p.content)
@@ -150,7 +154,10 @@ export async function scanSessionCompression(
           fact.protected = !!(messageAttachmentCount(p) || row.media.length)
         }
       }
-      rows.push(structuredClone(row))
+      // Detach projected strings once. The name lookup can reuse the detached row.
+      const saved = structuredClone(row)
+      if (saved.callId !== undefined && saved.toolName) names.set(saved.callId, saved.toolName)
+      rows.push(saved)
       batch.push(fact)
       weight += row.byteSize
       if (batch.length >= 256 || weight >= 1024 * 1024) flush()
@@ -165,7 +172,7 @@ export async function scanSessionCompression(
     row.toolName = names.get(row.callId)
     if (row.toolName) row.label = (row.kind === 'tool-call' ? '工具调用 · ' : '工具结果 · ') + row.toolName
   }
-  const stats = task<Partial<Record<Rule, Omit<SessionCompressionScan['rules'][number], 'id'>>>>('ruleStats')
+  const stats = task<RuleStats>('ruleStats')
   return {
     rows,
     turnCount: turn,

@@ -65,10 +65,6 @@ export function recordPayload(record: CodexRecord): UnknownRecord {
   return asObject(record.payload) ?? {}
 }
 
-export function payloadType(record: CodexRecord): string | undefined {
-  return asString(recordPayload(record).type)
-}
-
 export function messageAttachmentCount(payload: UnknownRecord) {
   const blocks = Array.isArray(payload.content)
     ? payload.content.filter((item) => /image|file/.test(String(asObject(item)?.type))).length
@@ -77,4 +73,13 @@ export function messageAttachmentCount(payload: UnknownRecord) {
     blocks +
     [payload.images, payload.local_images].reduce<number>((n, v) => n + (Array.isArray(v) ? v.length : 0), 0)
   )
+}
+
+// Keep the turn boundaries sent to the trajectory and compaction scans identical.
+export function turnBoundary(recordType: string | undefined, payloadType: unknown) {
+  if (recordType === 'turn_context') return 'context'
+  if (recordType !== 'event_msg') return
+  if (payloadType === 'task_started') return 'start'
+  if (payloadType === 'task_complete') return 'end'
+  if (payloadType === 'turn_aborted') return 'abort'
 }

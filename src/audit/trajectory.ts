@@ -7,6 +7,7 @@ import {
   extractText,
   messageAttachmentCount,
   recordPayload,
+  turnBoundary,
   type CodexRecord,
   type RecordEnvelope
 } from './record-utils.js'
@@ -118,13 +119,9 @@ function planTrace(rows: RecordEnvelope[], { tools, requests }: SessionActivity)
     const message = record.type === 'response_item' && type === 'message'
     const mirror = event && (type === 'user_message' || type === 'agent_message')
     const role = mirror ? (type === 'user_message' ? 'user' : 'assistant') : asString(p.role)
-    let kind = 'other',
-      key: number | undefined
-    if (record.type === 'turn_context') kind = 'context'
-    else if (record.type === 'compacted') kind = 'compact'
-    else if (event && type === 'task_started') kind = 'start'
-    else if (event && type === 'task_complete') kind = 'end'
-    else if (event && type === 'turn_aborted') kind = 'abort'
+    let kind: string = turnBoundary(record.type, type) ?? 'other'
+    let key: number | undefined
+    if (record.type === 'compacted') kind = 'compact'
     else if (event && type === 'error') kind = 'error'
     else if (message || mirror) {
       kind = role === 'user' || role === 'assistant' ? role : 'message'

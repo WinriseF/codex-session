@@ -291,7 +291,7 @@ pub struct Token<'a> {
     pub dynamic: bool,
     pub quoted: bool,
 }
-fn surrounded(s: &str, ch: char) -> bool {
+pub(super) fn surrounded(s: &str, ch: char) -> bool {
     s.split(ch)
         .skip(1)
         .zip(s.match_indices(ch).skip(1))

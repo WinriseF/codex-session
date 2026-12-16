@@ -110,11 +110,6 @@ export class FileEvidenceCollector {
     for (const i of this.byCall.get(callId) ?? []) this.sources[i].status = status
   }
 
-  markUnsettled(status: 'unknown' | 'interrupted') {
-    for (const source of this.sources)
-      if (source.status === 'pending' || source.status === 'running') source.status = status
-  }
-
   addProcesses(processes: ProcessRun[]) {
     for (const process of processes) {
       for (const command of process.analysis?.commands ?? []) {

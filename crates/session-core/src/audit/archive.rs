@@ -1,7 +1,7 @@
 //! Streaming compaction decisions. Scope mirror queues and duplicate payloads
 //! to a single turn. Only compare exact JSON strings, never preview hashes.
 use super::trajectory::{Kind, Turns};
-use crate::Error;
+use crate::{Error, checked_sum};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 
@@ -101,10 +101,13 @@ pub struct Record {
     limits: Option<String>,
     context: Option<[Option<String>; 3]>,
 }
+// Event row, primary message row and removable UTF-8 bytes (zero if protected).
+type MessagePair = (u32, u32, usize);
+
 #[derive(Default, Serialize)]
 pub struct Decision {
     turn: u32,
-    pair: Option<(u32, u32, usize)>,
+    pair: Option<MessagePair>,
     fields: Vec<usize>,
     actions: Vec<Rule>,
 }
@@ -133,147 +136,149 @@ impl Scan {
     pub fn stats(&self) -> &HashMap<Rule, Stat> {
         &self.stats
     }
-    fn count(
-        stats: &mut HashMap<Rule, Stat>,
-        rule: Rule,
-        bytes: u64,
-        occurrences: u64,
-    ) -> Result<(), Error> {
-        let stat = stats.entry(rule).or_default();
-        stat.affected_records = crate::checked_sum(stat.affected_records, 1)?;
-        stat.occurrences = crate::checked_sum(stat.occurrences, occurrences)?;
-        stat.candidate_bytes = crate::checked_sum(stat.candidate_bytes, bytes)?;
+    fn count(&mut self, rule: Rule, bytes: u64, occurrences: u64) -> Result<(), Error> {
+        let stat = self.stats.entry(rule).or_default();
+        stat.affected_records = checked_sum(stat.affected_records, 1)?;
+        stat.occurrences = checked_sum(stat.occurrences, occurrences)?;
+        stat.candidate_bytes = checked_sum(stat.candidate_bytes, bytes)?;
         Ok(())
     }
-    pub fn push(&mut self, threshold: u64, batch: Vec<Record>) -> Result<Vec<Decision>, Error> {
-        let mut out = Vec::with_capacity(batch.len());
-        for row in batch {
-            if self
-                .turns
-                .advance(row.kind, row.id, row.anchor && self.turns.number == 0)
-            {
-                self.pairs.clear();
-                self.retained = 0;
-                self.developer = None;
-                self.token = None;
+
+    // Pair opposite sources in arrival order. Without a turn ID, accept only
+    // nearby matches. A protected pair still establishes a display link.
+    fn pair_message(&mut self, row: &mut Record) -> Result<Option<MessagePair>, Error> {
+        let Some(text) = row.message.take() else {
+            return Ok(None);
+        };
+        let size = text.len();
+        let weight = size + 32;
+        let mut key = (row.kind == Kind::User, !row.mirror, text);
+        let Some(queue) = self.pairs.get_mut(&key) else {
+            key.1 = row.mirror;
+            self.retained += weight;
+            if self.retained > 64 * 1024 * 1024 {
+                return Err(Error::Limit);
             }
-            let mut d = Decision {
-                turn: self.turns.number,
-                ..Default::default()
-            };
-            if let Some(text) = row.message {
-                let mut key = (row.kind == Kind::User, !row.mirror, text);
-                let size = key.2.len();
-                if let Some(queue) = self.pairs.get_mut(&key) {
-                    let (seq, protected) = queue.pop_front().ok_or(Error::Limit)?;
-                    self.retained -= size + 32;
-                    if queue.is_empty() {
-                        self.pairs.remove(&key);
-                    }
-                    if self.turns.id.is_some() || seq.abs_diff(row.seq) <= 2 {
-                        let (event, message) = if row.mirror {
-                            (row.seq, seq)
-                        } else {
-                            (seq, row.seq)
-                        };
-                        d.pair = Some((
-                            event,
-                            message,
-                            if protected || row.protected { 0 } else { size },
-                        ));
-                    }
-                } else {
-                    key.1 = row.mirror;
-                    self.retained += size + 32;
-                    if self.retained > 64 * 1024 * 1024 {
-                        return Err(Error::Limit);
-                    }
-                    self.pairs
-                        .entry(key)
-                        .or_default()
-                        .push_back((row.seq, row.protected));
-                }
-            }
-            if let Some((_, _, bytes)) = d.pair
-                && bytes > 0
-            {
-                Self::count(&mut self.stats, EventMessages, bytes as u64, 1)?;
-            }
-            let mut add = |rule, bytes| {
-                d.actions.push(rule);
-                Self::count(
-                    &mut self.stats,
-                    rule,
-                    bytes,
-                    if rule == InlineMedia { row.media } else { 1 },
-                )
-            };
-            if let Some(fields) = row.context {
-                let mut total = 0;
-                for (i, v) in fields.into_iter().enumerate() {
-                    let bytes = repeated(&mut self.context[i], v);
-                    if bytes != 0 {
-                        d.fields.push(i);
-                        total += bytes as u64;
-                    }
-                }
-                if total > 0 && row.media == 0 {
-                    add(RuntimeContext, total)?;
-                }
-            }
-            if row.category == "reasoning" {
-                add(Reasoning, row.size)?;
-            }
-            if row.snapshot {
-                add(RuntimeSnapshots, row.size)?;
-            }
-            if let Some(bytes) = row.history {
-                add(CompactionHistory, bytes)?;
-            }
-            if let Some(bytes) = row.metadata {
-                add(InternalMetadata, bytes)?;
-            }
-            let (duplicate, limits) = if row.token.is_some() {
-                (
-                    repeated(&mut self.token, row.token),
-                    repeated(&mut self.limits, row.limits),
-                )
-            } else if row.developer.is_some() {
-                (repeated(&mut self.developer, row.developer), 0)
-            } else {
-                (0, 0)
-            };
-            if row.media == 0 {
-                if duplicate > 0 {
-                    add(DuplicateRecords, row.size)?;
-                }
-                if limits > 0 {
-                    add(RateLimits, limits as u64)?;
-                }
-            }
-            if row.longest > 8192 {
-                add(ToolOutputs, row.longest.saturating_sub(threshold))?;
-            }
-            if row.media_bytes > 0 {
-                add(InlineMedia, row.media_bytes)?;
-            }
-            if row.sensitive {
-                add(Redact, row.size)?;
-            }
-            if row.category != "invalid" && !d.actions.iter().any(|r| DROP.contains(r)) {
-                let rule = match row.category.as_str() {
-                    "user" => ConversationUser,
-                    "assistant" => ConversationAssistant,
-                    "tool-call" | "tool-result" => ConversationTools,
-                    _ => Rule::Record,
-                };
-                d.actions.push(rule);
-                Self::count(&mut self.stats, rule, row.size, 1)?;
-            }
-            self.turns.close(row.kind);
-            out.push(d);
+            self.pairs
+                .entry(key)
+                .or_default()
+                .push_back((row.seq, row.protected));
+            return Ok(None);
+        };
+        let (seq, protected) = queue.pop_front().ok_or(Error::Limit)?;
+        self.retained -= weight;
+        if queue.is_empty() {
+            self.pairs.remove(&key);
         }
-        Ok(out)
+        if self.turns.id.is_none() && seq.abs_diff(row.seq) > 2 {
+            return Ok(None);
+        }
+        let (event, message) = if row.mirror {
+            (row.seq, seq)
+        } else {
+            (seq, row.seq)
+        };
+        let removable = if protected || row.protected { 0 } else { size };
+        Ok(Some((event, message, removable)))
+    }
+
+    pub fn push(&mut self, threshold: u64, batch: Vec<Record>) -> Result<Vec<Decision>, Error> {
+        batch
+            .into_iter()
+            .map(|row| self.decide(threshold, row))
+            .collect()
+    }
+
+    fn decide(&mut self, threshold: u64, mut row: Record) -> Result<Decision, Error> {
+        if self
+            .turns
+            .advance(row.kind, row.id, row.anchor && self.turns.number == 0)
+        {
+            self.pairs.clear();
+            self.retained = 0;
+            self.developer = None;
+            self.token = None;
+        }
+        let mut decision = Decision {
+            turn: self.turns.number,
+            pair: self.pair_message(&mut row)?,
+            ..Default::default()
+        };
+        if let Some((_, _, bytes)) = decision.pair
+            && bytes > 0
+        {
+            self.count(EventMessages, bytes as u64, 1)?;
+        }
+        // Update comparison state even when attachments prevent removal.
+        let mut context_bytes = 0;
+        if let Some(fields) = row.context {
+            for (i, v) in fields.into_iter().enumerate() {
+                let bytes = repeated(&mut self.context[i], v);
+                if bytes != 0 {
+                    decision.fields.push(i);
+                    context_bytes += bytes as u64;
+                }
+            }
+        }
+        let (duplicate, limits) = if row.token.is_some() {
+            (
+                repeated(&mut self.token, row.token),
+                repeated(&mut self.limits, row.limits),
+            )
+        } else if row.developer.is_some() {
+            (repeated(&mut self.developer, row.developer), 0)
+        } else {
+            (0, 0)
+        };
+
+        let mut add = |rule, bytes| {
+            decision.actions.push(rule);
+            self.count(rule, bytes, if rule == InlineMedia { row.media } else { 1 })
+        };
+        if context_bytes > 0 && row.media == 0 {
+            add(RuntimeContext, context_bytes)?;
+        }
+        if row.category == "reasoning" {
+            add(Reasoning, row.size)?;
+        }
+        if row.snapshot {
+            add(RuntimeSnapshots, row.size)?;
+        }
+        if let Some(bytes) = row.history {
+            add(CompactionHistory, bytes)?;
+        }
+        if let Some(bytes) = row.metadata {
+            add(InternalMetadata, bytes)?;
+        }
+        if row.media == 0 {
+            if duplicate > 0 {
+                add(DuplicateRecords, row.size)?;
+            }
+            if limits > 0 {
+                add(RateLimits, limits as u64)?;
+            }
+        }
+        if row.longest > 8192 {
+            add(ToolOutputs, row.longest.saturating_sub(threshold))?;
+        }
+        if row.media_bytes > 0 {
+            add(InlineMedia, row.media_bytes)?;
+        }
+        if row.sensitive {
+            add(Redact, row.size)?;
+        }
+        if row.category != "invalid" && !decision.actions.iter().any(|r| DROP.contains(r)) {
+            let rule = match row.category.as_str() {
+                "user" => ConversationUser,
+                "assistant" => ConversationAssistant,
+                "tool-call" | "tool-result" => ConversationTools,
+                _ => Rule::Record,
+            };
+            decision.actions.push(rule);
+            self.count(rule, row.size, 1)?;
+        }
+        self.turns.close(row.kind);
+        Ok(decision)
     }
 }
 

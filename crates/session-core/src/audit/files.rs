@@ -1,4 +1,5 @@
 //! Lexical evidence only. No filesystem operations or shell expansion.
+use super::command::surrounded;
 use crate::Error;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -11,12 +12,6 @@ fn clean(s: &str) -> &str {
 }
 fn drive(s: &str) -> bool {
     s.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) && s.get(1..3) == Some(":/")
-}
-fn variable(s: &str, ch: char) -> bool {
-    s.split(ch)
-        .skip(1)
-        .zip(s.match_indices(ch).skip(1))
-        .any(|(part, _)| !part.is_empty())
 }
 #[derive(Serialize)]
 pub struct Path {
@@ -32,8 +27,8 @@ pub fn normalize(value: &str, cwd: Option<&str>) -> Option<Path> {
             .iter()
             .any(|p| lower.starts_with(p))
         || raw.contains(['$', '*', '?'])
-        || variable(raw, '%')
-        || variable(raw, '!')
+        || surrounded(raw, '%')
+        || surrounded(raw, '!')
     {
         return None;
     }

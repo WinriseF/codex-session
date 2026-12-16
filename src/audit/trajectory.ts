@@ -1,4 +1,5 @@
 // Adapted from the MIT reference. See vendor/README.md.
+import { auditTask } from './core.js'
 import type { ExecDecodeResult } from '../exec.js'
 import {
   asObject,
@@ -6,12 +7,11 @@ import {
   extractText,
   messageAttachmentCount,
   recordPayload,
-  startsMessageTurn,
   type CodexRecord,
   type RecordEnvelope
 } from './record-utils.js'
 import { toolCallInput } from './tool-record.js'
-import type { RequestActivity, SessionActivity, SourceRef, TraceEvent, TraceKind } from './types.js'
+import type { RequestActivity, SessionActivity, TraceEvent, TraceKind } from './types.js'
 
 function preview(value: string) {
   return value.slice(0, 360).replace(/\s+/g, ' ').trim()
@@ -72,46 +72,6 @@ function messageKind(role: string | undefined, text: string): TraceKind {
     : 'user'
 }
 
-type AddEvent = (kind: TraceKind, text: string, before?: TraceEvent) => TraceEvent
-
-// One queue per role and text, scoped to the turn. Repeated prompts must stay separate.
-function pairMessage(
-  record: CodexRecord,
-  source: SourceRef,
-  role: string | undefined,
-  mirror: boolean,
-  turnId: string | undefined,
-  queues: Map<string, TraceEvent[]>,
-  add: AddEvent
-) {
-  const p = recordPayload(record)
-  const info =
-    typeof p.fingerprint === 'string' && p.content === undefined && p.message === undefined
-      ? p
-      : projectMessage(record)
-  const text = asString(info.preview) ?? ''
-  const count = Number(info.attachments) || 0
-  if (!text && !count && mirror) return
-  const label = [text, count ? count + ' 个附件' : ''].filter(Boolean).join(' · ') || '无文本内容'
-  const key = role + '-' + info.fingerprint + '-' + text
-  const other = queues.get((mirror ? 'message:' : 'mirror:') + key)?.shift()
-  if (other) {
-    if (mirror) other.refs.push(source)
-    else {
-      other.refs.unshift(source)
-      other.turnId ??= turnId
-      if (count) other.preview = label
-    }
-    return
-  }
-  const event = add(messageKind(role, text), label)
-  const own = (mirror ? 'mirror:' : 'message:') + key
-  const list = queues.get(own)
-  if (list) list.push(event)
-  else queues.set(own, [event])
-  return event
-}
-
 function stepLabel(step: RequestActivity) {
   return (
     [
@@ -124,85 +84,100 @@ function stepLabel(step: RequestActivity) {
   )
 }
 
+type Node = {
+  seq: number
+  turn: number
+  id: number | null
+  pair: number | null
+  tool: number | null
+  step: number | null
+}
+
+function planTrace(rows: RecordEnvelope[], { tools, requests }: SessionActivity) {
+  const keys = new Map<string, number>(),
+    turns = new Map<string, number>(),
+    names: string[] = []
+  function intern(id?: string) {
+    if (!id) return undefined
+    let i = turns.get(id)
+    if (i === undefined) {
+      i = names.length
+      names.push(id)
+      turns.set(id, i)
+    }
+    return i
+  }
+  const plan = []
+  let step = 0,
+    tool = 0
+  for (const { record, sequence: seq } of rows) {
+    if (!record) continue
+    const p = recordPayload(record),
+      type = p.type,
+      event = record.type === 'event_msg'
+    const message = record.type === 'response_item' && type === 'message'
+    const mirror = event && (type === 'user_message' || type === 'agent_message')
+    const role = mirror ? (type === 'user_message' ? 'user' : 'assistant') : asString(p.role)
+    let kind = 'other',
+      key: number | undefined
+    if (record.type === 'turn_context') kind = 'context'
+    else if (record.type === 'compacted') kind = 'compact'
+    else if (event && type === 'task_started') kind = 'start'
+    else if (event && type === 'task_complete') kind = 'end'
+    else if (event && type === 'turn_aborted') kind = 'abort'
+    else if (event && type === 'error') kind = 'error'
+    else if (message || mirror) {
+      kind = role === 'user' || role === 'assistant' ? role : 'message'
+      if (!mirror || p.preview || p.attachments) {
+        const signature = role + '-' + p.fingerprint + '-' + p.preview
+        key = keys.get(signature) ?? keys.size
+        keys.set(signature, key)
+      }
+    }
+    const first = tool
+    while (tool < tools.length && Math.floor(tools[tool].sequence) === seq) tool++
+    const request = requests[step]?.sequence === seq ? requests[step] : undefined
+    if (first === tool && !request && kind === 'other') continue
+    plan.push({
+      seq,
+      kind,
+      id: intern(asString(p.turn_id)),
+      key,
+      mirror: mirror || undefined,
+      tools: tool === first ? undefined : [first, tool - first],
+      step: request ? [step++, intern(request.turnId)] : undefined
+    })
+  }
+  return { nodes: auditTask()<Node[]>({ trajectory: plan }), names }
+}
+
 export function buildTrajectory(
-  envelopes: RecordEnvelope[],
+  rows: RecordEnvelope[],
   activity: SessionActivity,
   decoded: Map<string, ExecDecodeResult>
 ) {
+  const { nodes, names } = planTrace(rows, activity)
   const events: TraceEvent[] = []
-  const steps = new Map(activity.requests.map((step) => [step.sequence, step]))
-  const tools = new Map<number, SessionActivity['tools']>()
-  for (const tool of activity.tools) {
-    const line = tool.sourceRefs[0].line
-    const list = tools.get(line) ?? []
-    list.push(tool)
-    tools.set(line, list)
-  }
   const eventIds = new Map<string, string>()
   const nestedInputs = new Map<string, unknown>()
   for (const batch of decoded.values())
     for (const call of batch.calls) nestedInputs.set(call.id, call.input ?? call.inputSource)
-  let turn = 0
-  let turnId: string | undefined
-  let ended = false
-  const pending = new Map<number, { assistant?: TraceEvent; firstTool?: TraceEvent }>()
-  const turns = new Map<string, number>()
-  const mirrors = new Map<string, TraceEvent[]>()
-  for (const { record, sourceRef, sequence } of envelopes) {
-    if (!record) continue
-    const p = recordPayload(record)
-    const type = asString(p.type) ?? ''
-    const runtime = record.type === 'event_msg'
-    const message = record.type === 'response_item' && type === 'message'
-    const mirror = runtime && (type === 'user_message' || type === 'agent_message')
-    const role = mirror ? (type === 'user_message' ? 'user' : 'assistant') : asString(p.role)
-    const context = record.type === 'turn_context'
-    const start = runtime && type === 'task_started'
-    const step = steps.get(sequence)
-    const id = asString(p.turn_id) ?? step?.turnId
-    if (
-      start ||
-      context ||
-      ((message || mirror) && startsMessageTurn(role, id, turnId, turn, ended)) ||
-      (!turn && (step || tools.has(sourceRef.line))) ||
-      (step && id && !turns.has(id) && turnId && id !== turnId)
-    ) {
-      if (!turn || ended || (id && turnId && id !== turnId) || (start && !id)) {
-        turn++
-        turnId = undefined
-        mirrors.clear()
-      }
-      ended = false
-      turnId = id ?? turnId
+  for (const node of nodes) {
+    const { record, sourceRef } = rows[node.seq - 1]
+    const p = recordPayload(record!),
+      type = asString(p.type) ?? ''
+    const step = node.step === null ? undefined : activity.requests[node.step]
+    const event: TraceEvent = {
+      id: 'line-' + sourceRef.line,
+      kind: 'model',
+      turn: node.turn,
+      turnId: node.id === null ? undefined : names[node.id],
+      timestamp: record!.timestamp,
+      preview: '',
+      refs: [sourceRef]
     }
-    if (turnId) turns.set(turnId, turn)
-    const segmentTurn = step?.turnId ? (turns.get(step.turnId) ?? turn) : turn
-    const segment = pending.get(segmentTurn) ?? {}
-    pending.set(segmentTurn, segment)
-    const add: AddEvent = (kind, text, before) => {
-      const event: TraceEvent = {
-        id: 'line-' + sourceRef.line,
-        kind,
-        turn,
-        turnId,
-        preview: text,
-        timestamp: record.timestamp,
-        refs: [sourceRef]
-      }
-      if (before) events.splice(events.lastIndexOf(before), 0, event)
-      else events.push(event)
-      return event
-    }
-    if (context)
-      add('context', [asString(p.model), asString(p.cwd)].filter(Boolean).join('  ·  ') || '运行上下文')
-    else if (record.type === 'compacted') add('compact', '上下文压缩')
-    else if (runtime && (type === 'turn_aborted' || type === 'error'))
-      add('error', type === 'turn_aborted' ? '回合中断' : asString(p.preview) || '运行错误')
-    else if (message || mirror) {
-      const event = pairMessage(record, sourceRef, role, mirror, turnId, mirrors, add)
-      if (event?.kind === 'assistant') segment.assistant = event
-    }
-    for (const tool of tools.get(sourceRef.line) ?? []) {
+    if (node.tool !== null) {
+      const tool = activity.tools[node.tool]
       const parent =
         tool.continuationTargetId ?? (tool.parentCallId ? 'tool-' + tool.parentCallId : undefined)
       const input =
@@ -214,24 +189,45 @@ export function buildTrajectory(
         ? Array.from(new Set(batch.calls.map((c) => c.name))).join(' · ') +
           (batch.calls.length > 1 ? '  /  ' + batch.calls.length + ' 个子调用' : '')
         : toolPreview(input)
-      const event = add(parent ? 'subtool' : 'tool', preview(summary))
+      event.kind = parent ? 'subtool' : 'tool'
+      event.preview = preview(summary)
       event.id += '-' + tool.id
       event.tool = tool
       event.refs = tool.sourceRefs
       event.parentId = parent ? eventIds.get(parent) : undefined
       eventIds.set(tool.id, event.id)
-      segment.firstTool ??= event
+    } else if (step && step.sequence === node.seq) {
+      event.preview = stepLabel(step)
+      event.step = step
+    } else if (record!.type === 'turn_context') {
+      event.kind = 'context'
+      event.preview = [asString(p.model), asString(p.cwd)].filter(Boolean).join('  ·  ') || '运行上下文'
+    } else if (record!.type === 'compacted') {
+      event.kind = 'compact'
+      event.preview = '上下文压缩'
+    } else if (type === 'turn_aborted' || type === 'error') {
+      event.kind = 'error'
+      event.preview = type === 'turn_aborted' ? '回合中断' : asString(p.preview) || '运行错误'
+    } else {
+      const role =
+        type === 'user_message' ? 'user' : type === 'agent_message' ? 'assistant' : asString(p.role)
+      const text = asString(p.preview) ?? ''
+      let count = Number(p.attachments) || 0
+      if (node.pair !== null) {
+        const pair = rows[node.pair - 1]
+        if (record!.type === 'event_msg') {
+          event.refs.unshift(pair.sourceRef)
+          count = Number(recordPayload(pair.record!).attachments) || count
+        } else event.refs.push(pair.sourceRef)
+      }
+      event.kind = messageKind(role, text)
+      event.preview = [text, count ? count + ' 个附件' : ''].filter(Boolean).join(' · ') || '无文本内容'
+      if (step) {
+        event.step = step
+        event.refs.push(step.sourceRef)
+      }
     }
-    if (step) {
-      // A usage record closes the segment. Place a standalone step before its first call.
-      const target = segment.assistant ?? add('model', stepLabel(step), segment.firstTool)
-      target.turn = segmentTurn
-      target.turnId = step.turnId ?? target.turnId
-      target.step = step
-      if (segment.assistant) target.refs.push(step.sourceRef)
-      pending.delete(segmentTurn)
-    }
-    if (runtime && (type === 'task_complete' || type === 'turn_aborted')) ended = true
+    events.push(event)
   }
   return events
 }

@@ -1,0 +1,177 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { zstdCompressSync, gzipSync } from 'node:zlib'
+import { createTimeline, timelineFile, createEngine } from '../dist/index.js'
+const stamp = (ms) => new Date(Date.UTC(2026, 0, 1) + ms).toISOString()
+const row = (ms, type, payload) => JSON.stringify({ timestamp: stamp(ms), type, payload })
+const event = (ms, type, data = {}) => row(ms, 'event_msg', { type, ...data })
+const item = (ms, type, data = {}) => row(ms, 'response_item', { type, ...data })
+const context = (ms = 0, id = 'one', model = 'm') =>
+  row(ms, 'turn_context', { turn_id: id, cwd: 'C:\\Demo/', model })
+const step = (ms, id = 'one', model = 'm') =>
+  row(ms, 'token_usage_record', { turn_id: id, model, usage: { total_tokens: 100, output_tokens: 20 } })
+const call = (ms, id, name = 'exec_command', args = '{}') =>
+  item(ms, 'function_call', { call_id: id, name, arguments: args })
+const result = (ms, id, output) => item(ms, 'function_call_output', { call_id: id, output })
+const bytes = (...rows) => Buffer.from(rows.join('\n'))
+const utc = (s) => s.slice(0, 10)
+test('parallel calls clip to the model window, keep evidence, and recover out-of-order output', async () => {
+  const db = await createTimeline({ day: utc })
+  const raw = bytes(
+    context(),
+    event(10, 'user_message'),
+    result(50, 'a', { wall_time_seconds: 0.05 }),
+    call(0, 'a'),
+    call(20, 'b'),
+    result(70, 'b', {}),
+    step(60),
+    event(80, 'task_complete', { turn_id: 'one', duration_ms: 70 })
+  )
+  const a = await db.analyze(raw)
+  assert.equal(a.executions.length, 2)
+  assert.deepEqual(
+    a.executions[0].sourceRefs.map((r) => r.line),
+    [4, 3]
+  )
+  assert.equal(a.toolDurationMs, 70)
+  assert.deepEqual(a.requests, [
+    { spanMs: 50, toolCallCount: 2, toolExecutionCount: 2, timedToolExecutionCount: 2, toolDurationMs: 50 }
+  ])
+  db.put(timelineFile('a', a))
+  assert.equal(db.query().activity.toolTimeShare, 1)
+  for (const [compression, pack] of [
+    ['gzip', gzipSync],
+    ['zstd', zstdCompressSync]
+  ]) {
+    const encoded = pack(raw)
+    async function* one() {
+      for (const b of encoded) yield Uint8Array.of(b)
+    }
+    assert.deepEqual(await db.analyze({ input: one(), compression }), { ...a, sizeBytes: encoded.length })
+  }
+  db.dispose()
+})
+test('nested calls share one execution and continuation links by handle', async () => {
+  const db = await createTimeline({ decodeExec: () => [{ name: 'web' }, { name: 'read_file' }] })
+  const a = await db.analyze(
+    bytes(
+      context(),
+      item(100, 'custom_tool_call', { name: 'exec', call_id: 'outer', input: 'never evaluated' }),
+      item(800, 'custom_tool_call_output', {
+        call_id: 'outer',
+        output: [
+          { type: 'input_image', image_url: 'x'.repeat(100000) },
+          { type: 'input_text', text: 'Script completed\nWall time 0.2 seconds' }
+        ]
+      }),
+      call(900, 'b'),
+      result(1200, 'b', { session_id: 42 }),
+      call(1500, 'c', 'write_stdin', '{"session_id":42}'),
+      result(1800, 'c', {}),
+      step(2000)
+    )
+  )
+  assert.equal(a.executions.length, 2)
+  assert.deepEqual(a.executions[0].names, ['web', 'read_file'])
+  assert.equal(a.executions[0].durationMs, 200)
+  assert.equal(a.executions[1].durationMs, 900)
+  assert.equal(a.requests[0].toolCallCount, 3)
+  assert.equal(a.requests[0].toolDurationMs, 1100)
+  assert.equal(a.unlinkedContinuations, 0)
+  db.dispose()
+})
+test('filtered daily/project buckets and percentiles use raw turn samples, physical storage counted once', async () => {
+  const db = await createTimeline({ day: utc })
+  const d = 86400000
+  const a = await db.analyze(
+    bytes(
+      context(),
+      event(2000, 'agent_message'),
+      step(3000),
+      event(4000, 'task_complete', { turn_id: 'one', time_to_first_token_ms: 1000 }),
+      context(d, 'two', 'n'),
+      item(d + 2000, 'message', { role: 'assistant' }),
+      step(d + 3000, 'two', 'n'),
+      event(d + 4000, 'turn_aborted', { turn_id: 'two' })
+    )
+  )
+  assert.deepEqual(
+    a.turns.map((t) => t.firstResponseSource),
+    ['recorded', 'correlated']
+  )
+  const file = timelineFile('f', a)
+  db.put({ ...file, total: 225 })
+  const all = db.query({ project: 'c:/demo' })
+  assert.equal(all.total.total, 200)
+  assert.equal(all.activeDays, 2)
+  assert.equal(all.projects[0].sessionCount, 1)
+  assert.equal(all.fileProjects[0].count, 1)
+  assert.equal(all.performance.firstResponseP50Ms, 1000)
+  assert.equal(all.performance.firstResponseP95Ms, 2000)
+  assert.equal(all.performance.outputTokensPerSecond, 5)
+  assert.equal(db.query().total.total, 225)
+  assert.equal(db.query().daily[1].unallocated, 25)
+  const day = db.query({ dateFrom: '2026-01-02', model: 'n' })
+  assert.equal(day.total.total, 100)
+  assert.equal(day.performance.firstResponseAverageMs, 2000)
+  assert.equal(db.query({ dateTo: '2025-12-31' }).sourceIds.length, 0)
+  assert.throws(() => db.query({ dateFrom: '2026-02-29' }), { code: 'RESOURCE_LIMIT' })
+  assert.throws(() => db.put({ ...file, size: -1 }), { code: 'RESOURCE_LIMIT' })
+  assert.equal(db.query().total.total, 225)
+  assert.equal(db.remove('f'), true)
+  assert.equal(db.query().performance.firstResponseP50Ms, null)
+  db.dispose()
+})
+test('live suffix snapshots replace the resident file atomically and never finalize partial lines twice', async () => {
+  const db = await createTimeline({ day: utc })
+  const tail = db.follow('active')
+  const data = bytes(
+    context(),
+    call(1, 'a'),
+    result(2, 'a', {}),
+    step(3),
+    event(4, 'task_complete', { turn_id: 'one' })
+  )
+  assert.equal(await tail.append(0, data.subarray(0, 5)), null)
+  await tail.append(5, data.subarray(5, -2))
+  assert.equal(db.query().total.total, 100)
+  await assert.rejects(tail.append(0, data), { code: 'OFFSET_MISMATCH' })
+  const value = await tail.append(tail.bytesRead, data.subarray(-2))
+  assert.deepEqual(value, await db.analyze(data, { sourceId: 'active' }))
+  assert.equal(db.query().performance.completedTurnCount, 1)
+  await assert.rejects(tail.append(tail.bytesRead, { input: Buffer.from('bad'), compression: 'zstd' }), {
+    code: 'DECOMPRESSION_FAILED'
+  })
+  assert.equal(db.query().total.total, 100)
+  db.dispose()
+})
+test('large tool strings are bounded without changing token counters or retaining private bodies', async () => {
+  const raw = bytes(context(), call(1, 'a'), result(2, 'a', 'private'.repeat(300000)), step(3))
+  const db = await createTimeline()
+  const engine = await createEngine()
+  const a = await db.analyze(raw)
+  assert.deepEqual(a.summary, await engine.summarize(raw))
+  assert.equal(a.truncatedFields, 1)
+  assert.ok(!JSON.stringify(a).includes('private'))
+  const file = timelineFile('x', a)
+  db.put({ ...file, samples: Array(1000).fill(file.samples[0]) })
+  assert.equal(db.query().total.total, 100000)
+  db.clear()
+  assert.deepEqual(db.query().sourceIds, [])
+  db.dispose()
+  engine.dispose()
+})
+
+test('public decoded chunks outlive subsequent WASM pages and enforce a per-input limit', async () => {
+  const { decodeInput } = await import('../dist/index.js')
+  const raw = Buffer.concat([Buffer.alloc(131072, 1), Buffer.alloc(131072, 2), Buffer.alloc(131072, 3)])
+  const data = {
+    input: zstdCompressSync(raw),
+    compression: 'zstd',
+    zstdWasm: (await import('node:fs')).readFileSync('dist/zstd.wasm')
+  }
+  assert.deepEqual(Buffer.concat(await Array.fromAsync(decodeInput(data))), raw)
+  await assert.rejects(Array.fromAsync(decodeInput({ ...data, maxDecodedBytes: raw.length - 1 })), {
+    code: 'RESOURCE_LIMIT'
+  })
+})

@@ -7,6 +7,7 @@ pub(crate) enum Selection {
     Index,
     Inspect,
     Combined,
+    Timeline,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -18,6 +19,8 @@ pub(super) enum Scope {
     Thread,
     Info,
     Counters,
+    Tool,
+    Blocks,
     Origin,
     Skip,
 }
@@ -33,6 +36,24 @@ impl Scope {
         match self {
             Self::Root => keys!("type" | "timestamp" | "payload"),
             Self::Item => keys!("type"),
+            Self::Blocks => None,
+            Self::Tool => keys!(
+                "secs"
+                    | "nanos"
+                    | "session_id"
+                    | "sessionId"
+                    | "cell_id"
+                    | "cellId"
+                    | "wall_time_seconds"
+                    | "wallTimeSeconds"
+                    | "exit_code"
+                    | "exitCode"
+                    | "status"
+                    | "text"
+                    | "output"
+                    | "result"
+                    | "data"
+            ),
             Self::Payload => match key {
                 "info" | "usage" | "response_id" | "thread_token_usage"
                     if selection == Selection::Inspect =>
@@ -44,6 +65,22 @@ impl Scope {
                 {
                     None
                 }
+                _ if selection == Selection::Timeline => keys!(
+                    "role"
+                        | "call_id"
+                        | "name"
+                        | "started_at"
+                        | "duration"
+                        | "input"
+                        | "arguments"
+                        | "params"
+                        | "output"
+                        | "result"
+                        | "wall_time_seconds"
+                        | "wallTimeSeconds"
+                        | "cell_id"
+                )
+                .or_else(|| self.select(key, Selection::Combined)),
                 _ => keys!(
                     "id" | "session_id"
                         | "type"
@@ -88,6 +125,12 @@ impl Scope {
     pub(super) fn child(self, key: &str) -> Self {
         match (self, key) {
             (Self::Root, "payload") => Self::Payload,
+            (
+                Self::Payload,
+                "input" | "arguments" | "params" | "duration" | "output" | "result",
+            )
+            | (Self::Blocks, _) => Self::Tool,
+            (Self::Tool, "output" | "result" | "data") => Self::Tool,
             (Self::Payload, "item") => Self::Item,
             (Self::Payload, "git") => Self::Git,
             (Self::Payload, "thread_source") => Self::Thread,

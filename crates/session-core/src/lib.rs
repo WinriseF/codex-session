@@ -4,6 +4,7 @@
 mod analysis;
 pub mod database;
 mod reader;
+pub mod timeline;
 
 pub use analysis::{
     Analyzer, Breakdown, Bucket, Counts, Diagnostic, Diagnostics, Distribution, Inspection,

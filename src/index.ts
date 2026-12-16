@@ -1,5 +1,5 @@
 import { bind, limits, loadModule } from './wasm.js'
-import { check, combineSignals, createScheduler, pump } from './input.js'
+import { check, combineSignals, createScheduler, pump, decodeInput as decoded } from './input.js'
 import {
   SessionError,
   type Batch,
@@ -15,6 +15,13 @@ import {
   type WasmSource
 } from './types.js'
 export * from './types.js'
+export * from './timeline.js'
+export function decodeInput(
+  input: Input,
+  options?: { signal?: AbortSignal }
+): AsyncGenerator<Uint8Array<ArrayBuffer>> {
+  return decoded(input, options)
+}
 export { createSessionDatabase } from './database.js'
 
 export async function createEngine(options: { wasm?: WasmSource } = {}): Promise<Engine> {

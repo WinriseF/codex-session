@@ -14,6 +14,8 @@ interface Binding {
   memory: WebAssembly.Memory
   capacity(): number
   begin(index: number, samples: number, diagnostics: number): number
+  timeline_v1?(len: number, first: number, last: number): number
+  begin_events?(samples: number, diagnostics: number): number
   begin_combined?(samples: number, diagnostics: number): number
   begin_inspect?(diagnostics: number): number
   begin_v2?(index: number, samples: number, diagnostics: number): number
@@ -136,7 +138,8 @@ export function limits({ maxSamples, maxDiagnostics }: Pick<Options, 'maxSamples
 export function bind(
   module: WebAssembly.Module,
   options: Options,
-  mode: 'index' | 'inspect' | 'summary' | 'tail' | 'database'
+  mode: 'index' | 'inspect' | 'summary' | 'tail' | 'database' | 'events',
+  onEvent?: (row: unknown) => void
 ) {
   const wasm = new WebAssembly.Instance(module).exports as unknown as Binding
   const capacity = wasm.capacity()
@@ -144,6 +147,10 @@ export function bind(
   const { maxSamples, maxDiagnostics } = limits(options)
   if (mode === 'database' && typeof wasm.database_v1 !== 'function') throw new SessionError('WASM_INIT')
   function begin() {
+    if (mode === 'events') {
+      if (!wasm.begin_events || !wasm.begin_v2) throw new SessionError('WASM_INIT')
+      return wasm.begin_events(maxSamples, maxDiagnostics)
+    }
     if (mode === 'inspect') {
       if (typeof wasm.begin_inspect !== 'function') throw new SessionError('WASM_INIT')
       return wasm.begin_inspect(maxDiagnostics)
@@ -169,13 +176,24 @@ export function bind(
     if (length < 0) throw new SessionError(text as ErrorCode)
     return JSON.parse(text) as T
   }
-  function feed(data?: Uint8Array) {
+  function feed(data?: Uint8Array, snapshot = false) {
     if (data) new Uint8Array(wasm.memory.buffer, ptr, data.length).set(data)
-    const length = !data && mode === 'tail' ? wasm.snapshot!() : wasm.feed(data?.length ?? 0, Number(!data))
+    const length =
+      !data && (mode === 'tail' || snapshot) ? wasm.snapshot!() : wasm.feed(data?.length ?? 0, Number(!data))
     if (length > 0 && mode === 'index' && wasm.begin_v2) {
       const rows = decodeIndex(new DataView(wasm.memory.buffer, wasm.output(), length), decoder, sequence)
       sequence += rows.length
       return rows
+    }
+    if (mode === 'events' && length > 0) {
+      if (data) {
+        for (const row of readResult<unknown[]>(length)!) onEvent!(row)
+        return
+      }
+      const summary = readResult<Summary & { events?: unknown[] }>(length)!
+      for (const row of summary.events ?? []) onEvent!(row)
+      delete summary.events
+      return summary
     }
     return readResult<Summary | Inspection | IndexRecord[]>(length)
   }
@@ -190,5 +208,18 @@ export function bind(
     new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes)
     return readResult<T>(wasm.database_v1!(bytes.length)) as T
   }
-  return { capacity, feed, nextSteps, startFile, command }
+  function timeline<T>(message: unknown): T {
+    if (!wasm.timeline_v1) throw new SessionError('WASM_INIT')
+    const bytes = encoder!.encode(JSON.stringify(message))
+    if (bytes.length > 64 * 1024 ** 2) throw new SessionError('RESOURCE_LIMIT')
+    let length = 0
+    for (let i = 0; i < bytes.length; i += capacity) {
+      const part = bytes.subarray(i, i + capacity)
+      new Uint8Array(wasm.memory.buffer, ptr, part.length).set(part)
+      length = wasm.timeline_v1(part.length, Number(i === 0), Number(i + part.length === bytes.length))
+      if (length < 0) break
+    }
+    return readResult<T>(length) as T
+  }
+  return { capacity, feed, nextSteps, startFile, command, timeline }
 }

@@ -133,5 +133,32 @@ export async function* pump(
     stop?.abort()
   }
   check(signal)
-  if (!compressed) scheduler.sourceBytes = scheduler.bytesRead
+  if (!compressed) scheduler.sourceBytes = scheduler.bytesRead - initial
+}
+
+/** Decode for consumers that need a seekable source, e.g. a detail inspector.
+ * Copies borrowed WASM views before handing them to the caller. */
+export async function* decodeInput(
+  input: Input,
+  options: { signal?: AbortSignal } = {}
+): AsyncGenerator<Uint8Array<ArrayBuffer>> {
+  const stop = new AbortController()
+  const signal = combineSignals(stop.signal, options.signal)
+  const source = describe(input)
+  const max = limit(source.maxDecodedBytes ?? Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER)
+  const raw = chunks(source.input, signal)
+  const stream = source.compression === 'none' ? raw : decode(raw, source, signal)
+  let bytes = 0
+  try {
+    check(signal)
+    for await (const part of stream) {
+      check(signal)
+      bytes += part.length
+      if (bytes > max) throw new SessionError('RESOURCE_LIMIT')
+      yield new Uint8Array(part)
+    }
+    check(signal)
+  } finally {
+    stop.abort()
+  }
 }

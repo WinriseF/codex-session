@@ -82,7 +82,17 @@ impl Projection {
 
     fn accept(&mut self, value: FieldValue) {
         if let Some(parent) = self.stack.last_mut() {
-            if let Some(key) = parent.key.take() {
+            if parent.scope == Scope::Blocks {
+                // Retain only the first text block. Never project inline images.
+                if parent.key.is_none()
+                    && let Some(text) = value["text"].as_str().or(value.as_str())
+                {
+                    parent
+                        .fields
+                        .insert("text", FieldValue::Scalar(Value::String(text.to_owned())));
+                    parent.key = Some("text");
+                }
+            } else if let Some(key) = parent.key.take() {
                 match (parent.scope, key) {
                     (Scope::Root, "type") => self.kind = value,
                     (Scope::Root, "timestamp") => self.timestamp = Some(value),
@@ -228,7 +238,22 @@ impl Projection {
                 keep = false;
                 self.token = Token::String { key, keep };
             } else if len > MAX_FIELD {
-                return Err(Invalid::Field);
+                // Tool bodies are optional evidence. Dropping an oversized body
+                // must never invalidate the enclosing record or the token ledger.
+                let frame = self.stack.last_mut().ok_or(Syntax)?;
+                if self.selection != Selection::Timeline
+                    || !matches!(
+                        frame.key,
+                        Some("arguments" | "input" | "output" | "result" | "params" | "text")
+                    )
+                {
+                    return Err(Invalid::Field);
+                }
+                frame
+                    .fields
+                    .insert("_truncated", FieldValue::Scalar(Value::Bool(true)));
+                keep = false;
+                self.token = Token::String { key, keep };
             } else {
                 self.bytes.extend_from_slice(&input[..i]);
             }
@@ -308,7 +333,7 @@ impl Projection {
                     if f.array != (ch == b']') {
                         return Err(Syntax);
                     }
-                    self.accept(if f.array {
+                    self.accept(if f.array && f.scope != Scope::Blocks {
                         FieldValue::Scalar(serde_json::Value::Array(Vec::new()))
                     } else {
                         FieldValue::Object(f.fields)
@@ -325,7 +350,11 @@ impl Projection {
                         if key {
                             f.scope != Scope::Skip
                         } else {
-                            f.key.is_some()
+                            if f.scope == Scope::Blocks {
+                                false
+                            } else {
+                                f.key.is_some()
+                            }
                         }
                     });
                     self.bytes.clear();
@@ -334,9 +363,24 @@ impl Projection {
                 }
                 (Value | ArrayStart, b'{' | b'[') => {
                     let scope = if ch == b'[' {
-                        Scope::Skip
+                        if self.selection == Selection::Timeline
+                            && frame.as_ref().is_some_and(|f| {
+                                f.scope == Scope::Payload
+                                    && matches!(f.key, Some("output" | "result"))
+                            })
+                        {
+                            Scope::Blocks
+                        } else {
+                            Scope::Skip
+                        }
                     } else {
-                        frame.map_or(Scope::Root, |f| f.scope.child(f.key.unwrap_or("")))
+                        frame.map_or(Scope::Root, |f| {
+                            if f.scope == Scope::Blocks && f.key.is_some() {
+                                Scope::Skip
+                            } else {
+                                f.scope.child(f.key.unwrap_or(""))
+                            }
+                        })
                     };
                     if self.stack.len() >= MAX_DEPTH {
                         return Err(Invalid::Depth);

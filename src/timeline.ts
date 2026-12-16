@@ -1,0 +1,500 @@
+import { bind, limit, loadModule } from './wasm.js'
+import { check, combineSignals, createScheduler, pump } from './input.js'
+import {
+  SessionError,
+  type Counts,
+  type Input,
+  type Options,
+  type Summary,
+  type WasmSource,
+  type Location,
+  type DatabaseFilter
+} from './types.js'
+
+type ToolCall = { name: string; input?: unknown }
+export interface TimelineOptions {
+  wasm?: WasmSource
+  /** Static analysis only. Never execute source taken from a log. */
+  decodeExec?: (source: string, id: string) => readonly ToolCall[]
+  day?: (timestamp: string) => string | undefined
+  project?: (cwd?: string | null) => string
+}
+export interface StepActivity {
+  spanMs: number | null
+  toolCallCount: number
+  toolExecutionCount: number
+  timedToolExecutionCount: number
+  toolDurationMs: number
+}
+export interface TurnTiming {
+  id: string
+  start: number | null
+  first: number | null
+  end: number | null
+  firstResponseLatencyMs: number | null
+  firstResponseSource: 'recorded' | 'correlated' | null
+  durationMs: number | null
+  durationSource: 'recorded' | 'correlated' | null
+  model: string | null
+  cwd: string | null
+  requestCount: number
+  outputTokens: number
+}
+export interface Execution {
+  callId: string | null
+  turnId: string | null
+  names: string[]
+  sourceRefs: Location[]
+  start: number | null
+  end: number | null
+  durationMs: number | null
+  durationSource: 'recorded' | 'correlated' | null
+}
+export interface TimelineAnalysis {
+  summary: Summary
+  requests: StepActivity[]
+  executions: Execution[]
+  turns: TurnTiming[]
+  unlinkedResults: number
+  unlinkedContinuations: number
+  toolDurationMs: number
+  observedToolMs: number
+  truncatedFields: number
+  opaqueExecs: number
+  sizeBytes: number
+}
+type Usage = Omit<Counts, 'visibleOutput'>
+export interface TimelineFile {
+  id: string
+  size: number
+  cwd?: string | null
+  startedAt?: string | null
+  endedAt?: string | null
+  model?: string | null
+  models: readonly string[]
+  total?: number | null
+  samples: readonly (Usage &
+    Omit<StepActivity, 'spanMs'> & {
+      spanMs?: number | null
+      model?: string | null
+      cwd?: string | null
+      timestamp?: string | null
+    })[]
+  turns: readonly {
+    model?: string | null
+    cwd?: string | null
+    startedAt?: string
+    endedAt?: string
+    firstResponseLatencyMs?: number
+    durationMs?: number
+    requestCount: number
+    outputTokens: number
+  }[]
+}
+export interface TimelineFilter extends DatabaseFilter {
+  dateFrom?: string
+  dateTo?: string
+}
+export interface TimelineMetrics {
+  sourceIds: string[]
+  total: Counts
+  unallocatedTokens: number
+  activeDays: number
+  projects: (Counts & { key: string; sessionCount: number; unallocated: number; lastUsedAt: string | null })[]
+  daily: (Counts & { key: string; sessionCount: number; unallocated: number })[]
+  fileProjects: { key: string; count: number; bytes: number }[]
+  activity: {
+    requestCount: number
+    reasoningOutputTokens: number
+    visibleOutputTokens: number
+    reasoningShareOfOutput: number | null
+    toolRequestCount: number
+    toolRequestRate: number | null
+    logicalToolCallCount: number
+    toolExecutionCount: number
+    timedToolExecutionCount: number
+    toolDurationMs: number
+    toolTimeCoverage: number | null
+    observedDurationMs: number
+    toolTimeShare: number | null
+    nonToolDurationMs: number
+  }
+  performance: {
+    turnCount: number
+    firstResponseCount: number
+    completedTurnCount: number
+    requestCount: number
+    outputTokens: number
+    firstResponseAverageMs: number | null
+    firstResponseP50Ms: number | null
+    firstResponseP95Ms: number | null
+    averageTurnDurationMs: number | null
+    outputTokensPerSecond: number | null
+  }
+}
+type Row = { source: Location; timestamp?: string; kind: string; payload: Record<string, unknown> }
+const object = (v: unknown): Record<string, unknown> =>
+  v && typeof v === 'object' ? (v as Record<string, unknown>) : {}
+const text = (v: unknown) => (typeof v === 'string' ? v : undefined)
+const positive = (v: unknown) =>
+  typeof v === 'number' && v >= 0 && v <= Number.MAX_SAFE_INTEGER ? v : undefined
+function instant(s?: string) {
+  const n = s ? Date.parse(s) : NaN
+  return Number.isFinite(n) ? n : undefined
+}
+function handle(value: unknown) {
+  let v = value
+  if (typeof value === 'string' && value.trimStart().startsWith('{')) {
+    try {
+      v = JSON.parse(value)
+    } catch {}
+  }
+  const obj = object(v)
+  for (const key of ['session', 'cell']) {
+    const id = obj[key + '_id'] ?? obj[key + 'Id']
+    if ((typeof id === 'string' && id) || typeof id === 'number') return key + ':' + id
+  }
+}
+function result(p: Record<string, unknown>) {
+  const out = p.output ?? p.result
+  const data = object(out)
+  const body = text(out) ?? text(data.text) ?? text(data.output) ?? ''
+  const seconds =
+    [p, data, object(data.data), object(data.result), object(data.output)]
+      .map((v) => positive(v.wall_time_seconds ?? v.wallTimeSeconds))
+      .find((v) => v !== undefined) ??
+    positive(Number(body.match(/(?:^|\n)Wall time\s*:?\s+([0-9]+(?:\.[0-9]+)?)\s+seconds?\b/i)?.[1]))
+  const linked = body.match(/\b(session|cell)[_ ]id["'=:\s]+([\w.-]+)/i)
+  return {
+    duration: seconds === undefined ? undefined : positive(seconds * 1000),
+    handle: handle(p) ?? handle(data) ?? (linked ? linked[1].toLowerCase() + ':' + linked[2] : undefined)
+  }
+}
+const continuation = (name: string) =>
+  ['poll', 'wait', 'write_stdin'].includes(
+    name
+      .toLowerCase()
+      .split(/__|[.:/]/)
+      .at(-1)!
+  )
+function evidence(
+  row: Row,
+  options: TimelineOptions,
+  stats: { truncatedFields: number; opaqueExecs: number }
+) {
+  const p = object(row.payload)
+  const type = text(p.type) ?? ''
+  const base = { source: row.source, turn: text(p.turn_id), at: instant(row.timestamp) }
+  if (row.kind === 'turn_context') return { ...base, kind: 'context', cwd: text(p.cwd), model: text(p.model) }
+  if (row.kind === 'event_msg') {
+    switch (type) {
+      case 'user_message':
+        return { ...base, kind: 'userMessage' }
+      case 'agent_message':
+        return { ...base, kind: 'assistant' }
+      case 'task_started':
+        return { ...base, kind: 'start', at: instant(text(p.started_at)) ?? base.at }
+      case 'turn_aborted':
+      case 'task_complete':
+        return {
+          ...base,
+          kind: 'end',
+          first: positive(p.time_to_first_token_ms),
+          duration: positive(p.duration_ms)
+        }
+      default: {
+        const d = object(p.duration)
+        const secs = positive(d.secs),
+          nanos = positive(d.nanos)
+        return {
+          ...base,
+          kind: 'toolEnd',
+          call: text(p.call_id),
+          names: [type.replace(/_end$/, '')],
+          web: type === 'web_search_end',
+          duration:
+            secs === undefined && nanos === undefined
+              ? undefined
+              : positive((secs ?? 0) * 1000 + (nanos ?? 0) / 1e6)
+        }
+      }
+    }
+  }
+  if (type === 'message')
+    return p.role === 'assistant' || p.role === 'user' ? { ...base, kind: p.role } : undefined
+  const call = text(p.call_id) ?? text(p.id)
+  if (p._truncated || object(p.output)._truncated || object(p.result)._truncated) stats.truncatedFields++
+  if (type.endsWith('_output')) return { ...base, kind: 'result', call, ...result(p) }
+  const name = text(p.name) ?? type
+  const input = p.arguments ?? p.input ?? p.params
+  let calls: readonly ToolCall[] = [{ name, input }]
+  if (type === 'custom_tool_call' && name.toLowerCase() === 'exec') {
+    const nested =
+      typeof input === 'string' ? options.decodeExec?.(input, call ?? String(row.source.sequence)) : undefined
+    if (nested?.length) calls = nested
+    else stats.opaqueExecs++
+  }
+  const names = calls.filter((c) => !continuation(c.name)).map((c) => c.name)
+  return {
+    ...base,
+    kind: 'call',
+    names,
+    call,
+    web: type === 'web_search_call',
+    continuation: names.length === 0,
+    handle: calls.length === 1 ? handle(calls[0].input) : undefined
+  }
+}
+function localDay(s: string) {
+  const ms = instant(s)
+  if (ms === undefined) return
+  const date = new Date(ms)
+  return [
+    date.getFullYear(),
+    String(date.getMonth() + 1).padStart(2, '0'),
+    String(date.getDate()).padStart(2, '0')
+  ].join('-')
+}
+function projectKey(cwd?: string | null) {
+  const path = cwd?.trim().replaceAll('\\', '/').replace(/\/+$/, '')
+  return path ? (/^[a-z]:\//i.test(path) ? path.toLowerCase() : path) : '__unknown_project__'
+}
+
+function prepare(file: TimelineFile, options: TimelineOptions) {
+  const project = options.project ?? projectKey
+  const day = (s?: string | null) => (s ? (options.day ?? localDay)(s) : undefined)
+  const projects = new Set<string>()
+  const models = new Set(file.models)
+  const root = project(file.cwd)
+  const unknown = project()
+  const counts = new Map<string, number>()
+  let best = unknown
+  const samples = file.samples.map((s) => {
+    const key = project(s.cwd ?? file.cwd)
+    projects.add(project(s.cwd))
+    if (s.model) models.add(s.model)
+    if (key !== unknown) {
+      counts.set(key, (counts.get(key) ?? 0) + 1)
+      if (counts.get(key)! > (counts.get(best) ?? 0)) best = key
+    }
+    const {
+      spanMs,
+      toolCallCount,
+      toolExecutionCount,
+      timedToolExecutionCount,
+      toolDurationMs,
+      timestamp,
+      model,
+      cwd: _,
+      ...usage
+    } = s
+    return {
+      day: day(timestamp),
+      project: key,
+      model,
+      timestamp,
+      usage,
+      activity: { spanMs, toolCallCount, toolExecutionCount, timedToolExecutionCount, toolDurationMs }
+    }
+  })
+  projects.add(root)
+  if (projects.size > 1) projects.delete(unknown)
+  const turns = file.turns.map((t) => ({
+    project: project(t.cwd ?? file.cwd),
+    day: day(t.startedAt ?? t.endedAt),
+    model: t.model ?? file.model,
+    firstResponseLatencyMs: t.firstResponseLatencyMs,
+    durationMs: t.durationMs,
+    requestCount: t.requestCount,
+    outputTokens: t.outputTokens
+  }))
+  return {
+    id: file.id,
+    size: file.size,
+    project: root,
+    primary: root === unknown ? best : root,
+    start: day(file.startedAt),
+    end: day(file.endedAt),
+    last: file.endedAt ?? file.startedAt,
+    total: file.total,
+    projects: [...projects],
+    models: [...models],
+    samples,
+    turns
+  }
+}
+
+const iso = (ms: number | null) => (ms === null ? undefined : new Date(ms).toISOString())
+export function timelineFile(id: string, result: TimelineAnalysis): TimelineFile {
+  const { summary, requests, turns, sizeBytes } = result
+  const { meta, tokenUsage } = summary
+  const models = meta.turnModelIndices?.map((i) => meta.models[i]) ?? meta.models
+  return {
+    id,
+    size: sizeBytes,
+    cwd: meta.cwd,
+    startedAt: meta.startedAt,
+    endedAt: meta.endedAt,
+    model: models.at(-1),
+    models,
+    total: tokenUsage.total?.total,
+    samples: tokenUsage.steps.map((s, i) => ({
+      ...s.usage,
+      ...requests[i],
+      timestamp: s.timestamp,
+      cwd: s.cwd,
+      model: s.model
+    })),
+    turns: turns.map((t) => ({
+      startedAt: iso(t.start),
+      endedAt: iso(t.end),
+      cwd: t.cwd,
+      model: t.model,
+      requestCount: t.requestCount,
+      outputTokens: t.outputTokens,
+      firstResponseLatencyMs: t.firstResponseLatencyMs ?? undefined,
+      durationMs: t.durationMs ?? undefined
+    }))
+  }
+}
+
+/** Keep the index in one Worker. Analysis and cache restoration share the same query path. */
+export async function createTimeline(options: TimelineOptions = {}) {
+  const module = await loadModule(options)
+  let store: ReturnType<typeof bind> | undefined = bind(module, {}, 'database')
+  const life = new AbortController()
+  function command<T>(message: unknown): T {
+    if (!store) throw new SessionError('DISPOSED')
+    return store.timeline<T>(message)
+  }
+  function stream(opts: Omit<Options, 'includeInspection'>, live = false) {
+    if (!store) throw new SessionError('DISPOSED')
+    let offset = 0,
+      size = 0,
+      active = false,
+      failed = false,
+      weight = 0
+    const controller = new AbortController()
+    const events: unknown[] = []
+    const stats = { truncatedFields: 0, opaqueExecs: 0 }
+    const parser = bind(module, opts, 'events', (row) => {
+      const event = evidence(row as Row, options, stats)
+      if (event) {
+        weight += JSON.stringify(event).length
+        if (weight > 48 * 1024 ** 2) throw new SessionError('RESOURCE_LIMIT')
+        events.push(event)
+      }
+      if (events.length > 250000) throw new SessionError('RESOURCE_LIMIT')
+    })
+    return {
+      get bytesRead() {
+        return offset
+      },
+      dispose() {
+        controller.abort()
+        events.length = 0
+      },
+      async append(expected: number, input: Input, callbacks: Pick<Options, 'signal' | 'onProgress'> = {}) {
+        if (!store || failed || controller.signal.aborted) throw new SessionError('DISPOSED')
+        if (active) throw new SessionError('ENGINE_BUSY')
+        if (expected !== offset) throw new SessionError('OFFSET_MISMATCH')
+        const signal = combineSignals(AbortSignal.any([life.signal, controller.signal]), callbacks.signal)
+        check(signal)
+        active = true
+        const scheduler = createScheduler(offset)
+        try {
+          for await (const _ of pump(input, signal, parser, scheduler, callbacks.onProgress))
+            throw new SessionError('WASM_RUNTIME')
+          // Snapshot may provisionally finish an unterminated line. Its
+          // evidence participates in this answer only, never the next suffix.
+          const count = events.length,
+            priorWeight = weight,
+            prior = { ...stats }
+          const summary = parser.feed(undefined, live)
+          if (live && !summary) {
+            offset = scheduler.bytesRead
+            size += scheduler.sourceBytes
+            return null
+          }
+          if (!summary || Array.isArray(summary) || !('tokenUsage' in summary))
+            throw new SessionError('WASM_RUNTIME')
+          if (opts.sourceId !== undefined) summary.sourceId = opts.sourceId
+          const steps = summary.tokenUsage.steps
+          for (let page = parser.nextSteps(); page; page = parser.nextSteps()) {
+            steps.push(...page)
+            if (scheduler.due()) {
+              await scheduler.pause()
+              check(signal)
+            }
+          }
+          callbacks.onProgress?.(summary.bytesRead)
+          check(signal)
+          const samples = steps.map((s) => ({
+            sequence: s.sourceRef.sequence,
+            turn: s.turnId,
+            at: instant(s.timestamp ?? undefined),
+            cwd: s.cwd,
+            model: s.model,
+            output: s.usage.output
+          }))
+          const analysis = command<
+            Omit<TimelineAnalysis, 'summary' | 'sizeBytes' | 'truncatedFields' | 'opaqueExecs'>
+          >({ analyze: { events, samples } })
+          const answer = { ...analysis, ...stats, summary, sizeBytes: size + scheduler.sourceBytes }
+          if (live) {
+            events.length = count
+            weight = priorWeight
+            Object.assign(stats, prior)
+            command<void>({ put: prepare(timelineFile(opts.sourceId!, answer), options) })
+          }
+          size = answer.sizeBytes
+          offset = scheduler.bytesRead
+          return answer
+        } catch (e) {
+          failed = true
+          if (e instanceof SessionError) throw e
+          throw new SessionError(e instanceof WebAssembly.RuntimeError ? 'WASM_RUNTIME' : 'INPUT_READ')
+        } finally {
+          active = false
+        }
+      }
+    }
+  }
+  return {
+    async analyze(input: Input, opts: Omit<Options, 'includeInspection'> = {}): Promise<TimelineAnalysis> {
+      const value = await stream(opts).append(0, input, opts)
+      if (!value) throw new SessionError('NO_CODEX_RECORDS')
+      return value
+    },
+    follow(sourceId: string, opts: Pick<Options, 'maxSamples' | 'maxDiagnostics'> = {}) {
+      if (!sourceId) throw new SessionError('RESOURCE_LIMIT')
+      return stream({ ...opts, sourceId }, true)
+    },
+    put(file: TimelineFile) {
+      command<void>({ put: prepare(file, options) })
+    },
+    query(filter: TimelineFilter = {}) {
+      for (const n of [filter.minBytes, filter.maxBytes])
+        if (n !== undefined) limit(n, Number.MAX_SAFE_INTEGER)
+      for (const d of [filter.dateFrom, filter.dateTo])
+        if (
+          d !== undefined &&
+          (!/^\d{4}-\d\d-\d\d$/.test(d) ||
+            !Number.isFinite(Date.parse(d)) ||
+            new Date(d).toISOString().slice(0, 10) !== d)
+        )
+          throw new SessionError('RESOURCE_LIMIT')
+      return command<TimelineMetrics>({ query: filter })
+    },
+    remove(id: string) {
+      return command<boolean>({ remove: id })
+    },
+    clear() {
+      command<void>('clear')
+    },
+    dispose() {
+      life.abort()
+      store = undefined
+    }
+  }
+}

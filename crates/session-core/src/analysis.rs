@@ -61,6 +61,8 @@ pub struct Summary {
     pub token_usage: TokenUsage,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inspection: Option<Box<Breakdown>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<serde_json::Value>,
 }
 
 #[derive(Clone)]
@@ -83,12 +85,57 @@ struct SummaryAnalysis {
     max_samples: usize,
     ledger: usage::Ledger,
     measurements: Option<Box<Measurements>>,
+    events: Option<Vec<serde_json::Value>>,
 }
 
 impl Analysis for SummaryAnalysis {
     fn accept(&mut self, row: &Record, diagnostics: &mut Diagnostics) -> Result<(), Error> {
         if let Some(m) = &mut self.measurements {
             m.observe(row)?;
+        }
+        if let Some(events) = self.events.as_mut() {
+            let payload = row.fields();
+            let kind = row.kind.as_deref();
+            let sub = payload["type"].as_str();
+            let wanted = match kind {
+                Some("turn_context") => true,
+                Some("event_msg") => matches!(
+                    sub,
+                    Some(
+                        "user_message"
+                            | "agent_message"
+                            | "task_started"
+                            | "task_complete"
+                            | "turn_aborted"
+                            | "exec_command_end"
+                            | "mcp_tool_call_end"
+                            | "web_search_end"
+                            | "patch_apply_end"
+                    )
+                ),
+                Some("response_item") => matches!(
+                    sub,
+                    Some(
+                        "message"
+                            | "function_call"
+                            | "function_call_output"
+                            | "custom_tool_call"
+                            | "custom_tool_call_output"
+                            | "local_shell_call"
+                            | "local_shell_call_output"
+                            | "tool_search_call"
+                            | "tool_search_output"
+                            | "web_search_call"
+                    )
+                ),
+                _ => false,
+            };
+            if wanted {
+                if events.len() >= 100_000 {
+                    return Err(Error::Limit);
+                }
+                events.push(serde_json::json!({"source":row.location,"timestamp":row.timestamp(),"kind":kind,"payload":row.payload()}));
+            }
         }
         self.ledger.observe(row, diagnostics, self.max_samples)
     }
@@ -214,10 +261,24 @@ impl Analyzer {
         Self::build(Selection::Combined, max_samples, max_diagnostics)
     }
 
+    pub fn with_events(max_samples: usize, max_diagnostics: usize) -> Self {
+        Self::build(Selection::Timeline, max_samples, max_diagnostics)
+    }
+
+    pub fn take_events(&mut self) -> Vec<serde_json::Value> {
+        self.state
+            .analysis
+            .events
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
     fn build(selection: Selection, max_samples: usize, max_diagnostics: usize) -> Self {
         let analysis = SummaryAnalysis {
             max_samples,
             ledger: usage::Ledger::default(),
+            events: (selection == Selection::Timeline).then(Vec::new),
             measurements: (selection == Selection::Combined).then(Box::default),
         };
         Self {
@@ -254,6 +315,7 @@ impl Analyzer {
             invalid_records: state.invalid,
             diagnostics: state.diagnostics,
             token_usage: state.analysis.ledger.finish(inherited, state.invalid > 0)?,
+            events: state.analysis.events.unwrap_or_default(),
             inspection: state.analysis.measurements.map(|m| Box::new(m.finish())),
             meta,
         })

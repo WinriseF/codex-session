@@ -2,6 +2,7 @@
 //! Only the designated input slice is writable. Output lives until the next call.
 mod database;
 mod index;
+mod timeline;
 
 use codex_session_core::{Analyzer, Error, Inspector, Reader, Step, Summary};
 use std::cell::RefCell;
@@ -72,6 +73,17 @@ pub extern "C" fn begin_inspect(diagnostics: u32) -> *const u8 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn begin_events(samples: u32, diagnostics: u32) -> *const u8 {
+    start(
+        Mode::Summary(Box::new(Analyzer::with_events(
+            samples as usize,
+            diagnostics as usize,
+        ))),
+        true,
+    )
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn begin_combined(samples: u32, diagnostics: u32) -> *const u8 {
     let analyzer = Analyzer::with_inspection(samples as usize, diagnostics as usize);
     start(Mode::Summary(Box::new(analyzer)), true)
@@ -126,6 +138,10 @@ impl Bridge {
                     self.write_summary(analyzer.finish()?);
                     None
                 } else {
+                    let events = analyzer.take_events();
+                    if !events.is_empty() {
+                        serde_json::to_writer(&mut self.output, &events).unwrap();
+                    }
                     Some(Mode::Summary(analyzer))
                 }
             }

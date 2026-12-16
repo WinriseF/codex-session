@@ -1,0 +1,466 @@
+//! Correlate evidence by source order. Timestamps affect intervals, never pairing.
+use crate::{Error, Location, checked_sum};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Event {
+    source: Location,
+    kind: Kind,
+    at: Option<i64>,
+    turn: Option<String>,
+    cwd: Option<String>,
+    model: Option<String>,
+    first: Option<f64>,
+    duration: Option<f64>,
+    call: Option<String>,
+    #[serde(default)]
+    names: Vec<String>,
+    handle: Option<String>,
+    #[serde(default)]
+    continuation: bool,
+    #[serde(default)]
+    web: bool,
+}
+
+#[derive(Deserialize, PartialEq, Eq, Copy, Clone)]
+#[serde(rename_all = "camelCase")]
+enum Kind {
+    Context,
+    Start,
+    User,
+    UserMessage,
+    Assistant,
+    End,
+    Call,
+    Result,
+    ToolEnd,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Sample {
+    sequence: u64,
+    turn: Option<String>,
+    at: Option<i64>,
+    cwd: Option<String>,
+    model: Option<String>,
+    output: u64,
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Turn {
+    id: String,
+    #[serde(skip)]
+    priority: u8,
+    start: Option<i64>,
+    first: Option<i64>,
+    end: Option<i64>,
+    first_response_latency_ms: Option<f64>,
+    duration_ms: Option<f64>,
+    first_response_source: Option<&'static str>,
+    duration_source: Option<&'static str>,
+    model: Option<String>,
+    cwd: Option<String>,
+    request_count: usize,
+    output_tokens: u64,
+}
+
+fn delta(start: Option<i64>, end: Option<i64>) -> Option<f64> {
+    end?.checked_sub(start?)
+        .filter(|v| *v >= 0)
+        .map(|v| v as f64)
+}
+
+impl Turn {
+    fn observe(&mut self, e: &Event) {
+        use Kind::*;
+        let priority = match e.kind {
+            Context => {
+                self.model = e.model.clone().or(self.model.take());
+                self.cwd = e.cwd.clone().or(self.cwd.take());
+                1
+            }
+            Start => 2,
+            User => 3,
+            UserMessage => 4,
+            Assistant => {
+                self.first = self.first.into_iter().chain(e.at).min();
+                return;
+            }
+            End => {
+                self.end = e.at.or(self.end);
+                if let Some(ms) = e.first {
+                    self.first_response_latency_ms = Some(ms);
+                    self.first_response_source = Some("recorded");
+                }
+                if let Some(ms) = e.duration {
+                    self.duration_ms = Some(ms);
+                    self.duration_source = Some("recorded");
+                }
+                return;
+            }
+            _ => return,
+        };
+        if e.at.is_some()
+            && (priority > self.priority || (priority == self.priority && e.at < self.start))
+        {
+            self.start = e.at;
+            self.priority = priority;
+        }
+    }
+
+    fn finish(&mut self) {
+        if self.first_response_latency_ms.is_none()
+            && let Some(ms) = delta(self.start, self.first)
+        {
+            self.first_response_latency_ms = Some(ms);
+            self.first_response_source = Some("correlated");
+        }
+        if self.duration_ms.is_none()
+            && let Some(ms) = delta(self.start, self.end)
+        {
+            self.duration_ms = Some(ms);
+            self.duration_source = Some("correlated");
+        }
+    }
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Execution {
+    call_id: Option<String>,
+    turn_id: Option<String>,
+    names: Vec<String>,
+    source_refs: Vec<Location>,
+    start: Option<i64>,
+    end: Option<i64>,
+    duration_ms: Option<f64>,
+    duration_source: Option<&'static str>,
+    #[serde(skip)]
+    explicit_end: bool,
+}
+impl Execution {
+    fn apply(&mut self, e: &Event, continued: bool) {
+        self.source_refs.push(e.source);
+        if continued {
+            let start = match (self.end, self.duration_ms) {
+                (Some(end), Some(duration)) => Some(end as f64 - duration),
+                _ => self.start.map(|v| v as f64),
+            };
+            if let (Some(start), Some(end)) = (start, e.at)
+                && end as f64 >= start
+            {
+                self.duration_ms = Some(end as f64 - start);
+                self.duration_source = Some("correlated");
+                self.end = Some(end);
+            }
+        } else if !self.explicit_end {
+            if let Some(ms) = e.duration {
+                self.end = e.at.or(self.end);
+                self.duration_ms = Some(ms);
+                self.duration_source = Some("recorded");
+                self.explicit_end = e.kind == Kind::ToolEnd;
+            } else if self.duration_source != Some("recorded") {
+                self.end = e.at.or(self.end);
+                self.duration_ms = delta(self.start, self.end);
+                self.duration_source = self.duration_ms.map(|_| "correlated");
+            }
+        }
+    }
+    fn interval(&self) -> Option<(f64, f64)> {
+        let end = self.end? as f64;
+        Some((end - self.duration_ms?, end))
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Activity {
+    pub span_ms: Option<f64>,
+    pub tool_call_count: usize,
+    pub tool_execution_count: usize,
+    pub timed_tool_execution_count: usize,
+    pub tool_duration_ms: f64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Analysis {
+    turns: Vec<Turn>,
+    executions: Vec<Execution>,
+    requests: Vec<Activity>,
+    unlinked_results: usize,
+    unlinked_continuations: usize,
+    tool_duration_ms: f64,
+    observed_tool_ms: f64,
+}
+
+fn union(mut intervals: Vec<(f64, f64)>, start: Option<f64>, end: Option<f64>) -> f64 {
+    intervals.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let mut cursor = start.unwrap_or(f64::NEG_INFINITY);
+    let mut sum = 0.;
+    for (a, b) in intervals {
+        let right = b.min(end.unwrap_or(f64::INFINITY));
+        sum += (right - a.max(cursor)).max(0.);
+        cursor = cursor.max(right);
+    }
+    sum
+}
+
+#[derive(Default)]
+struct Tools<'a> {
+    units: Vec<Execution>,
+    calls: HashMap<&'a str, (usize, bool)>,
+    handles: HashMap<&'a str, usize>,
+    pending: HashMap<&'a str, Vec<&'a Event>>,
+    web: HashMap<Option<&'a str>, Vec<usize>>,
+    unlinked: usize,
+    end_turns: HashMap<&'a str, Option<&'a str>>,
+    continuations: usize,
+}
+
+impl<'a> Tools<'a> {
+    fn result(&mut self, i: usize, continued: bool, e: &'a Event) {
+        self.units[i].apply(e, continued);
+        if let Some(handle) = e.handle.as_deref() {
+            self.handles.insert(handle, i);
+        }
+    }
+    fn observe(&mut self, e: &'a Event, turn: Option<&'a str>) {
+        let id = e.call.as_deref();
+        if e.kind != Kind::Call {
+            if let Some((i, c)) = id.and_then(|k| self.calls.get(k)).copied() {
+                self.result(i, c, e);
+                return;
+            }
+            if e.web
+                && id.is_none()
+                && let Some(i) = self.web.entry(turn).or_default().pop()
+            {
+                self.result(i, false, e);
+                return;
+            }
+            if let Some(id) = id {
+                if e.kind == Kind::ToolEnd {
+                    self.end_turns.insert(id, turn);
+                }
+                self.pending.entry(id).or_default().push(e);
+                return;
+            }
+            if e.kind == Kind::Result {
+                self.unlinked += 1;
+                return;
+            }
+        }
+        let i = if e.continuation {
+            let Some(&i) = e.handle.as_deref().and_then(|key| self.handles.get(key)) else {
+                self.continuations += 1;
+                return;
+            };
+            self.units[i].source_refs.push(e.source);
+            i
+        } else {
+            let i = self.units.len();
+            let mut unit = Execution {
+                call_id: e.call.clone(),
+                turn_id: turn.map(str::to_owned),
+                names: e.names.clone(),
+                ..Default::default()
+            };
+            if e.kind == Kind::ToolEnd {
+                unit.apply(e, false)
+            } else {
+                unit.source_refs.push(e.source);
+                if e.web {
+                    self.web.entry(turn).or_default().push(i)
+                } else {
+                    unit.start = e.at;
+                }
+            }
+            self.units.push(unit);
+            i
+        };
+        if let Some(id) = id {
+            self.calls.insert(id, (i, e.continuation));
+            for result in self.pending.remove(id).unwrap_or_default() {
+                self.result(i, e.continuation, result)
+            }
+        }
+    }
+}
+
+pub fn analyze(events: Vec<Event>, samples: Vec<Sample>) -> Result<Analysis, Error> {
+    use Kind::*;
+    if events.len() > 250_000 || samples.len() > 100_000 {
+        return Err(Error::Limit);
+    }
+    let mut tools = Tools::default();
+    let mut turns = Vec::<Turn>::new();
+    let mut ids = HashMap::<&str, usize>::new();
+    let mut current = None;
+    let mut segments = HashMap::<Option<&str>, Option<i64>>::new();
+    let mut requests = Vec::with_capacity(samples.len());
+    let mut events_iter = events.iter().peekable();
+    let mut request_index =
+        HashMap::<Option<&str>, Vec<(u64, usize, Option<i64>, Option<i64>)>>::new();
+    let mut id_bytes = 0usize;
+    for step in samples.iter().map(Some).chain([None]) {
+        while let Some(e) =
+            events_iter.next_if(|e| step.is_none_or(|s| e.source.sequence <= s.sequence))
+        {
+            if matches!(e.kind, Context | Start | End)
+                && let Some(id) = e.turn.as_deref()
+            {
+                if current != Some(id)
+                    && let Some(i) = current.and_then(|k| ids.get(k).copied())
+                {
+                    turns[i].end = turns[i].end.or(e.at);
+                }
+                current = Some(id);
+            }
+            let key = e.turn.as_deref().or(current);
+            if matches!(e.kind, Call | Result | ToolEnd) {
+                id_bytes += key.map_or(0, str::len);
+                if id_bytes > 16 * 1024 * 1024 {
+                    return Err(Error::Limit);
+                }
+                tools.observe(e, key);
+                continue;
+            }
+            let id = key.unwrap_or("");
+            let i = *ids.entry(id).or_insert_with(|| {
+                turns.push(Turn {
+                    id: id.to_owned(),
+                    ..Default::default()
+                });
+                turns.len() - 1
+            });
+            turns[i].observe(e);
+            match e.kind {
+                Context | Start => {
+                    let start = segments.entry(key).or_default();
+                    *start = start.or(e.at);
+                }
+                User | UserMessage if e.at.is_some() => {
+                    segments.insert(key, e.at);
+                }
+                _ => {}
+            }
+        }
+        let Some(s) = step else { break };
+        let key = s.turn.as_deref().or(current);
+        let start = segments.insert(key, s.at).flatten();
+        request_index
+            .entry(key)
+            .or_default()
+            .push((s.sequence, requests.len(), start, s.at));
+        requests.push(Activity {
+            span_ms: delta(start, s.at),
+            ..Default::default()
+        });
+        let id = key.unwrap_or("");
+        let i = *ids.entry(id).or_insert_with(|| {
+            turns.push(Turn {
+                id: id.to_owned(),
+                ..Default::default()
+            });
+            turns.len() - 1
+        });
+        let t = &mut turns[i];
+        t.request_count += 1;
+        t.output_tokens = checked_sum(t.output_tokens, s.output)?;
+        if s.cwd.is_some() {
+            t.cwd = s.cwd.clone()
+        }
+        if s.model.is_some() {
+            t.model = s.model.clone()
+        }
+    }
+    for (id, pending) in tools.pending {
+        if let Some(e) = pending.iter().find(|e| e.kind == ToolEnd) {
+            let mut unit = Execution {
+                call_id: Some(id.to_owned()),
+                turn_id: tools
+                    .end_turns
+                    .get(id)
+                    .copied()
+                    .flatten()
+                    .map(str::to_owned),
+                names: e.names.clone(),
+                ..Default::default()
+            };
+            for end in pending {
+                unit.apply(end, false)
+            }
+            tools.units.push(unit)
+        } else {
+            tools.unlinked += pending.len()
+        }
+    }
+    turns.retain(|t| {
+        t.start.is_some()
+            || t.first.is_some()
+            || t.request_count > 0
+            || t.duration_ms.is_some()
+            || t.first_response_latency_ms.is_some()
+    });
+    for t in &mut turns {
+        t.finish()
+    }
+    turns.sort_by_key(|t| t.start);
+    tools.units.sort_by_key(|u| u.source_refs[0].sequence);
+    let mut windows = vec![Vec::new(); requests.len()];
+    let mut by_turn = HashMap::new();
+    for u in &tools.units {
+        let key = u.turn_id.as_deref();
+        if let Some(interval) = u.interval() {
+            by_turn.entry(key).or_insert_with(Vec::new).push(interval)
+        }
+        let Some(indices) = request_index.get(&key) else {
+            continue;
+        };
+        let pos = indices.partition_point(|v| v.0 < u.source_refs[0].sequence);
+        let Some(&(_, i, _, _)) = indices.get(pos) else {
+            continue;
+        };
+        let request = &mut requests[i];
+        request.tool_call_count += u.names.len();
+        request.tool_execution_count += 1;
+        if let Some(interval) = u.interval() {
+            request.timed_tool_execution_count += 1;
+            windows[i].push(interval)
+        }
+    }
+    for (_, i, start, end) in request_index.into_values().flatten() {
+        requests[i].tool_duration_ms = union(
+            std::mem::take(&mut windows[i]),
+            start.map(|n| n as f64),
+            end.map(|n| n as f64),
+        );
+    }
+    let mut observed_tool_ms = 0.;
+    for turn in &turns {
+        if let Some(duration) = turn.duration_ms
+            && let Some(end) = turn
+                .end
+                .map(|v| v as f64)
+                .or_else(|| turn.start.map(|v| v as f64 + duration))
+            && let Some(intervals) = by_turn.get(&(!turn.id.is_empty()).then_some(turn.id.as_str()))
+        {
+            observed_tool_ms += union(intervals.clone(), Some(end - duration), Some(end));
+        }
+    }
+    let tool_duration_ms = by_turn.into_values().map(|v| union(v, None, None)).sum();
+    Ok(Analysis {
+        turns,
+        requests,
+        executions: tools.units,
+        unlinked_results: tools.unlinked,
+        unlinked_continuations: tools.continuations,
+        tool_duration_ms,
+        observed_tool_ms,
+    })
+}

@@ -13,6 +13,7 @@ export async function serveSdk(root, worker, html) {
     'index.js',
     'input.js',
     'database.js',
+    'timeline.js',
     'compression.js',
     'zstd.wasm',
     'types.js',

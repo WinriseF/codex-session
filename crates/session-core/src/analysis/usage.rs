@@ -19,7 +19,7 @@ fn update_text(current: &mut Option<Text>, value: &FieldValue) {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Counts {
     pub input: u64,
@@ -29,6 +29,7 @@ pub struct Counts {
     pub reasoning_output: u64,
     pub total: u64,
     pub fresh_input: u64,
+    #[serde(default)]
     pub visible_output: u64,
 }
 

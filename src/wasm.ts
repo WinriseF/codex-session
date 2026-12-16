@@ -17,6 +17,7 @@ interface Binding {
   begin(index: number, samples: number, diagnostics: number): number
   archive_v1?(len: number, first: number, last: number): number
   media_v1?(len: number, first: number, last: number, images: number): number
+  search_field_v1?(len: number, line: number, last: number): number
   audit_v1?(len: number, first: number, last: number): number
   timeline_v1?(len: number, first: number, last: number): number
   begin_trace?(len: number, max: number): number
@@ -243,6 +244,16 @@ export function bind(
     }
     return readResult<T>(length) as T
   }
+  function searchField(line: number, text: string) {
+    if (!wasm.search_field_v1) throw new SessionError('WASM_INIT')
+    let pos = 0
+    do {
+      const page = new Uint8Array(wasm.memory.buffer, ptr, capacity)
+      const { read, written } = encoder!.encodeInto(text.slice(pos), page)
+      pos += read
+      readResult(wasm.search_field_v1(written, line, Number(pos === text.length)))
+    } while (pos < text.length)
+  }
   const archive = <T>(message: unknown) => send<T>(wasm.archive_v1, JSON.stringify(message))
   function media<T>(data: Uint8Array | undefined, first: boolean, images: boolean) {
     if (!wasm.media_v1) throw new SessionError('WASM_INIT')
@@ -268,6 +279,7 @@ export function bind(
     command,
     timeline,
     audit,
+    searchField,
     analyzeEvents,
     archive,
     media

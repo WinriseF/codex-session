@@ -1,12 +1,23 @@
 //! Audit calls have independent state and cannot mutate a resident timeline.
 use super::respond;
 use codex_session_core::audit::{archive, command, files, pricing, tools, trajectory};
+use codex_session_core::{Error, audit::search::Search};
 use serde::Deserialize;
 use std::cell::RefCell;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum Command {
+    Search {
+        query: Option<String>,
+        limit: usize,
+    },
+    Find {
+        query: String,
+        offset: usize,
+        limit: usize,
+    },
+    FinishSearch,
     Pricing(pricing::Pricing),
     Compaction(Vec<archive::Record>),
     Links(Vec<archive::Link>, Vec<archive::Link>),
@@ -15,13 +26,17 @@ enum Command {
     Tools(Vec<tools::Fact>),
     Classify(String),
     Subcommand(command::Invocation),
-    Path { value: String, cwd: Option<String> },
+    Path {
+        value: String,
+        cwd: Option<String>,
+    },
     Reads(Vec<files::Read>),
     Patch(codex_session_core::patch::Patch),
 }
 
 #[derive(Default)]
 struct State {
+    search: Option<Search>,
     scan: archive::Scan,
     pending: Vec<u8>,
 }
@@ -38,6 +53,24 @@ pub extern "C" fn audit_v1(len: usize, first: bool, last: bool) -> i32 {
             };
             let out = &mut bridge.output;
             match cmd {
+                Command::Search { query, limit } => state.search = Some(Search::new(limit, query)?),
+                Command::Find {
+                    query,
+                    offset,
+                    limit,
+                } => serde_json::to_writer(
+                    out,
+                    &state
+                        .search
+                        .as_ref()
+                        .ok_or(Error::Limit)?
+                        .find(&query, offset, limit),
+                )
+                .unwrap(),
+                Command::FinishSearch => {
+                    serde_json::to_writer(out, &state.search.take().ok_or(Error::Limit)?.finish())
+                        .unwrap()
+                }
                 Command::Pricing(p) => serde_json::to_writer(out, &p.estimate()).unwrap(),
                 Command::Compaction(rows) => {
                     serde_json::to_writer(out, &state.scan.push(rows)?).unwrap()
@@ -65,6 +98,21 @@ pub extern "C" fn audit_v1(len: usize, first: bool, last: bool) -> i32 {
                 Command::Patch(patch) => serde_json::to_writer(out, &patch.analyze()).unwrap(),
             }
             Ok(())
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn search_field_v1(len: usize, line: f64, last: bool) -> i32 {
+    respond(|bridge| {
+        STATE.with_borrow_mut(|state| {
+            bridge.output.clear();
+            let bytes = bridge.input.get(..len).ok_or(Error::Limit)?;
+            state
+                .search
+                .as_mut()
+                .ok_or(Error::Limit)?
+                .push(line as u64, bytes, last)
         })
     })
 }

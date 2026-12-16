@@ -3,7 +3,10 @@
 // stateful scans always use a fresh instance so their high water mark can die.
 import { bind, loadModule } from '../wasm.js'
 const module = await loadModule({})
+export function auditEngine() {
+  return bind(module, {}, 'database')
+}
 export function auditTask() {
-  return bind(module, {}, 'database').audit
+  return auditEngine().audit
 }
 export const smallCommand = auditTask()

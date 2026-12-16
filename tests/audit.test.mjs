@@ -7,6 +7,7 @@ import {
   parseDetail,
   inspectTrace,
   searchTrace,
+  createTraceIndex,
   estimateApiCost,
   createPatchAnalyzer,
   analyzeShellProcesses,
@@ -391,4 +392,38 @@ test('streaming detail consumes borrowed pages before producers overwrite them',
     zstdWasm: await (await import('node:fs/promises')).readFile(new URL('../dist/zstd.wasm', import.meta.url))
   }
   assert.deepEqual((await analyzeDetail(packed)).result.trajectory, r.trajectory)
+})
+
+test('resident search spans WASM pages, excludes history and never reopens its source', async () => {
+  const needle = 'Ab🌊中文'
+  const file = new File(
+    [
+      bytes(
+        msg('x'.repeat(65535) + needle),
+        msg(needle),
+        line('compacted', { replacement_history: [needle] }),
+        item('reasoning', { content: needle }),
+        result('f', needle)
+      )
+    ],
+    'find.jsonl'
+  )
+  const expected = [1, 2, 5]
+  assert.deepEqual(await searchTrace(file, needle.toLowerCase()), expected)
+  const index = await createTraceIndex(file)
+  file.stream = file.slice = () => {
+    throw Error('source reopened')
+  }
+  assert.deepEqual(index.search(needle.toUpperCase()), { total: 3, lines: expected })
+  assert.deepEqual(index.search(needle, { offset: 1, limit: 1 }), { total: 3, lines: [2] })
+  assert.deepEqual(index.search('中文ab'), { total: 0, lines: [] })
+  assert.throws(() => index.search(needle, { offset: -1 }), { code: 'RESOURCE_LIMIT' })
+  index.dispose()
+  assert.throws(() => index.search(needle), { code: 'DISPOSED' })
+  await assert.rejects(createTraceIndex(new File([raw], 'limit.jsonl'), { maxBytes: 3 }), {
+    code: 'RESOURCE_LIMIT'
+  })
+  await assert.rejects(createTraceIndex(new File([raw], 'abort.jsonl'), { signal: AbortSignal.abort() }), {
+    code: 'ABORTED'
+  })
 })

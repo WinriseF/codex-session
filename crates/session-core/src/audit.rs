@@ -3,5 +3,6 @@ pub mod archive;
 pub mod command;
 pub mod files;
 pub mod pricing;
+pub mod search;
 pub mod tools;
 pub mod trajectory;

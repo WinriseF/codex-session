@@ -1,4 +1,7 @@
 // Adapted from the MIT reference. See vendor/README.md.
+import { auditEngine } from './core.js'
+import { SessionError } from '../types.js'
+import { limit } from '../wasm.js'
 import { decodeExecSource } from '../exec.js'
 import { visitJsonlFile } from './jsonl-reader.js'
 import { asObject, asString, recordPayload, type CodexRecord } from './record-utils.js'
@@ -39,14 +42,15 @@ function fields(record: CodexRecord) {
 }
 
 // Search only displayable fields. Exclude reasoning and replacement histories.
-export async function searchTrace(file: File, query: string, signal?: AbortSignal) {
-  const found: number[] = []
-  query = query.toLowerCase()
+async function loadFields(file: File, signal: AbortSignal | undefined, maxBytes: number, query?: string) {
+  const task = auditEngine()
+  task.audit({ search: { limit: maxBytes, query } })
   await visitJsonlFile(
     file,
     ({ record, sourceRef }) => {
-      if (record && Object.values(fields(record)).some((value) => value?.toLowerCase().includes(query)))
-        found.push(sourceRef.line)
+      if (record)
+        for (const value of Object.values(fields(record)))
+          if (value !== undefined) task.searchField(sourceRef.line, value)
     },
     undefined,
     signal,
@@ -56,7 +60,36 @@ export async function searchTrace(file: File, query: string, signal?: AbortSigna
       (row.type === 'response_item' && /_(call|output)$/.test(row.payloadType ?? '')) ||
       (row.type === 'event_msg' && /_end$/.test(row.payloadType ?? ''))
   )
-  return found
+  return task
+}
+export async function searchTrace(file: File, query: string, signal?: AbortSignal) {
+  const task = await loadFields(file, signal, 512 * 1024 ** 2, query)
+  return task.audit<number[]>('finishSearch')
+}
+
+export interface TraceIndex {
+  search(query: string, page?: { offset?: number; limit?: number }): { total: number; lines: number[] }
+  dispose(): void
+}
+
+// Keep the File and its provider out of the lifetime of the resident index.
+function resident(task: ReturnType<typeof auditEngine> | undefined): TraceIndex {
+  return {
+    search(query, { offset = 0, limit: count = 100 } = {}) {
+      if (!task) throw new SessionError('DISPOSED')
+      return task.audit({ find: { query, offset: limit(offset, 0xffffffff), limit: limit(count, 10000) } })
+    },
+    dispose() {
+      task = undefined
+    }
+  }
+}
+export async function createTraceIndex(
+  file: File,
+  options: { signal?: AbortSignal; maxBytes?: number } = {}
+): Promise<TraceIndex> {
+  const max = limit(options.maxBytes ?? 64 * 1024 ** 2, 512 * 1024 ** 2)
+  return resident(await loadFields(file, options.signal, max))
 }
 
 const FIELD_LIMIT = 256 * 1024

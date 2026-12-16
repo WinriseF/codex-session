@@ -427,16 +427,16 @@ export async function createTimeline(options: TimelineOptions = {}) {
     if (!store) throw new SessionError('DISPOSED')
     return store.timeline<T>(message)
   }
-  let importing = false,
-    activeTails = 0
+  let writing = false
   function writable() {
     if (!store) throw new SessionError('DISPOSED')
-    if (importing) throw new SessionError('ENGINE_BUSY')
+    if (writing) throw new SessionError('ENGINE_BUSY')
   }
   function stream(opts: Omit<Options, 'includeInspection'>, live = false) {
     if (!store) throw new SessionError('DISPOSED')
     let offset = 0,
       size = 0,
+      published = false,
       active = false,
       weight = 0
     const controller = new AbortController()
@@ -474,7 +474,7 @@ export async function createTimeline(options: TimelineOptions = {}) {
         const signal = combineSignals(AbortSignal.any([life.signal, controller.signal]), callbacks.signal)
         check(signal)
         active = true
-        if (live) activeTails++
+        if (live) writing = true
         const scheduler = createScheduler(offset)
         try {
           for await (const _ of pump(input, signal, reader, scheduler, callbacks.onProgress))
@@ -486,6 +486,12 @@ export async function createTimeline(options: TimelineOptions = {}) {
             prior = { ...stats }
           const summary = reader.feed(undefined, live)
           if (live && !summary) {
+            // Appending to the first unterminated record can invalidate the
+            // only provisional summary. A failed read never reaches this point.
+            callbacks.onProgress?.(scheduler.bytesRead)
+            check(signal)
+            if (published) command<boolean>({ remove: opts.sourceId })
+            published = false
             offset = scheduler.bytesRead
             size += scheduler.sourceBytes
             return null
@@ -521,8 +527,8 @@ export async function createTimeline(options: TimelineOptions = {}) {
             Object.assign(stats, prior)
             const file = prepare(timelineFile(opts.sourceId!, answer), options)
             check(signal)
-            writable()
             command<void>({ put: file })
+            published = true
           }
           size = answer.sizeBytes
           offset = scheduler.bytesRead
@@ -532,7 +538,7 @@ export async function createTimeline(options: TimelineOptions = {}) {
           if (e instanceof SessionError) throw e
           throw new SessionError(e instanceof WebAssembly.RuntimeError ? 'WASM_RUNTIME' : 'INPUT_READ')
         } finally {
-          if (live) activeTails--
+          if (live) writing = false
           active = false
         }
       }
@@ -550,9 +556,8 @@ export async function createTimeline(options: TimelineOptions = {}) {
       opts: Pick<ManyOptions, 'signal' | 'onProgress' | 'maxSamples' | 'maxDiagnostics'> = {}
     ): Promise<TimelineImport[]> {
       writable()
-      if (activeTails) throw new SessionError('ENGINE_BUSY')
       const signal = combineSignals(life.signal, opts.signal)
-      importing = true
+      writing = true
       const reports: TimelineImport[] = []
       try {
         check(signal)
@@ -593,7 +598,7 @@ export async function createTimeline(options: TimelineOptions = {}) {
         if (e instanceof SessionError) throw e
         throw new SessionError('INPUT_READ')
       } finally {
-        importing = false
+        writing = false
       }
     },
     follow(sourceId: string, opts: Pick<Options, 'maxSamples' | 'maxDiagnostics'> = {}) {

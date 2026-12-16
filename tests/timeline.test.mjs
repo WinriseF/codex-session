@@ -336,3 +336,34 @@ test('timeline refuses competing mutations, cancelled imports and unsafe cached 
   db.dispose()
   await assert.rejects(running, { code: 'ABORTED' })
 })
+
+test('a suffix can invalidate a provisional first record without leaving stale totals', async () => {
+  const db = await createTimeline()
+  const live = db.follow('file')
+  const data = bytes(step(1))
+  await live.append(0, data)
+  assert.equal(db.query().total.total, 100)
+  const progress = []
+  assert.equal(
+    await live.append(data.length, Buffer.from('!'), { onProgress: (n) => progress.push(n) }),
+    null
+  )
+  assert.equal(progress.at(-1), data.length + 1)
+  assert.deepEqual(db.query().sourceIds, [])
+  await live.append(live.bytesRead, Buffer.concat([Buffer.from('\n'), data]))
+  assert.equal(db.query().total.total, 100)
+  live.dispose()
+  db.dispose()
+})
+
+test('a stalled follower cannot race a clear or replacement', async () => {
+  const db = await createTimeline()
+  const live = db.follow('a')
+  const next = live.append(0, new ReadableStream())
+  assert.throws(() => db.clear(), { code: 'ENGINE_BUSY' })
+  await assert.rejects(db.import([]), { code: 'ENGINE_BUSY' })
+  live.dispose()
+  await assert.rejects(next, { code: 'ABORTED' })
+  db.clear()
+  db.dispose()
+})

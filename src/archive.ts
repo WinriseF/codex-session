@@ -1,7 +1,7 @@
 // CSAR1 stores immutable byte ranges. No entry name is used as a path.
 // Hashes detect corruption. They do not authenticate an untrusted producer.
 import { loadModule, limit } from './wasm.js'
-import { check } from './input.js'
+import { check, createScheduler, pump } from './input.js'
 import { SessionError, type WasmSource } from './types.js'
 
 interface Options {
@@ -48,14 +48,25 @@ async function scanner(options: Options) {
   return async (blob: Blob, images: boolean): Promise<ImageReport> => {
     check(signal)
     let first = true
-    for await (const part of blob.stream() as unknown as AsyncIterable<Uint8Array>) {
-      for (let pos = 0; pos < part.length; pos += capacity) {
-        check(signal)
-        const bytes = part.subarray(pos, pos + capacity)
-        new Uint8Array(api.memory.buffer, ptr, bytes.length).set(bytes)
-        if (api.media_v1(bytes.length, +first, 0, +images) < 0) throw new SessionError('RESOURCE_LIMIT')
-        first = false
+    // Share the input pump so an abort also interrupts a stalled Blob reader.
+    function feed(bytes?: Uint8Array): undefined {
+      if (!bytes) return
+      new Uint8Array(api.memory.buffer, ptr, bytes.length).set(bytes)
+      if (api.media_v1(bytes.length, +first, 0, +images) < 0) throw new SessionError('RESOURCE_LIMIT')
+      first = false
+    }
+    try {
+      for await (const _ of pump(
+        { input: blob, compression: 'none' },
+        signal,
+        { capacity, feed },
+        createScheduler()
+      )) {
+        throw new SessionError('WASM_RUNTIME')
       }
+    } catch (e) {
+      if (e instanceof SessionError) throw e
+      throw new SessionError(e instanceof WebAssembly.RuntimeError ? 'WASM_RUNTIME' : 'INPUT_READ')
     }
     check(signal)
     const n = api.media_v1(0, +first, 1, +images)

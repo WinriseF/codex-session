@@ -122,3 +122,37 @@ test('a correct manifest hash cannot hide missing or out-of-order resources', as
     await assert.rejects(restoreArchive(forged), { code: 'INVALID_ARCHIVE' })
   }
 })
+
+test('cancellation releases a stalled media stream and failed reads do not leak original errors', async () => {
+  let ready
+  const started = new Promise((resolve) => {
+    ready = resolve
+  })
+  const source = new ReadableStream(
+    {
+      pull() {
+        ready()
+      }
+    },
+    { highWaterMark: 0 }
+  )
+  const ctrl = new AbortController()
+  const pending = scanImages(
+    new (class extends Blob {
+      stream() {
+        return source
+      }
+    })(),
+    { signal: ctrl.signal }
+  )
+  await started
+  ctrl.abort()
+  await assert.rejects(pending, { code: 'ABORTED' })
+  assert.equal(source.locked, false)
+  const broken = new (class extends Blob {
+    stream() {
+      throw Error('sensitive path')
+    }
+  })()
+  await assert.rejects(scanImages(broken), { code: 'INPUT_READ', message: 'INPUT_READ' })
+})

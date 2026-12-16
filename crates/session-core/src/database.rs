@@ -19,7 +19,7 @@ struct Entry {
     size: u64,
     charge: usize,
     header: Summary,
-    steps: Vec<Step>,
+    steps: Box<[Step]>,
     groups: Vec<groups::Group>,
 }
 
@@ -80,7 +80,7 @@ fn charge(id: &str, s: &Summary) -> usize {
         + m.models.capacity() * size_of::<String>()
         + m.models.iter().map(String::capacity).sum::<usize>()
         + s.diagnostics.samples.capacity() * size_of::<crate::Diagnostic>()
-        + steps.capacity() * size_of::<Step>()
+        + steps.len() * size_of::<Step>()
         + steps
             .iter()
             .map(|s| {
@@ -222,7 +222,7 @@ impl Database {
         } else {
             groups = Vec::new();
         }
-        let steps = std::mem::take(&mut summary.token_usage.steps);
+        let steps = std::mem::take(&mut summary.token_usage.steps).into_boxed_slice();
         self.files.insert(
             id,
             Entry {

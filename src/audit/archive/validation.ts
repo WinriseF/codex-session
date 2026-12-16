@@ -1,4 +1,5 @@
 // Adapted from the MIT reference. See vendor/README.md.
+import { auditTask } from '../core.js'
 import { processRecord } from './transform.js'
 import { readRow, type CachedEdit, type Edits } from './export.js'
 import { mediaRemoved } from './rules.js'
@@ -20,12 +21,17 @@ export async function compareAudit(
   function compare<T>(
     label: string,
     read: (r: SessionParseResult) => T[],
-    display?: (r: SessionParseResult) => string
+    display?: (r: SessionParseResult) => string,
+    firstMismatch: number | null = null
   ) {
     const a = read(original),
       b = read(result)
     let i = 0
-    while (i < Math.min(a.length, b.length) && JSON.stringify(a[i]) === JSON.stringify(b[i])) i++
+    while (
+      i < Math.min(a.length, b.length, firstMismatch ?? Infinity) &&
+      JSON.stringify(a[i]) === JSON.stringify(b[i])
+    )
+      i++
     const equal = i === a.length && i === b.length
     checks.push({
       label,
@@ -84,25 +90,36 @@ export async function compareAudit(
     equal: identical,
     difference: identical ? undefined : c + 1
   })
-  compare('工具与关联', (r) => {
-    // Direct IDs and nested code are checked in the original call bytes above.
-    // Generated IDs include the source sequence, so compare links by tool order.
-    const tools = r.activity.tools
-    const positions = new Map(tools.map((tool, index) => [tool.id, index]))
-    const link = (id?: string) => (id === undefined ? undefined : (positions.get(id) ?? id))
-    return tools.map((t) => [
-      t.name,
-      t.origin,
-      t.origin === 'event' ? t.callId : undefined,
-      link(t.parentCallId === undefined ? undefined : 'tool-' + t.parentCallId),
-      link(t.continuationTargetId),
-      t.status,
-      t.durationMs,
-      t.durationSource,
-      t.startedAt,
-      t.endedAt
+  const ids = new Map<string, number>()
+  function intern(id?: string) {
+    if (id === undefined) return
+    const n = ids.get(id) ?? ids.size
+    ids.set(id, n)
+    return n
+  }
+  const links = (r: SessionParseResult) =>
+    r.activity.tools.map((t) => [
+      intern(t.id),
+      intern(t.parentCallId === undefined ? undefined : 'tool-' + t.parentCallId),
+      intern(t.continuationTargetId)
     ])
-  })
+  const mismatch = auditTask()<number | null>({ links: [links(original), links(result)] })
+  compare(
+    '工具与关联',
+    (r) =>
+      r.activity.tools.map((t) => [
+        t.name,
+        t.origin,
+        t.origin === 'event' ? t.callId : undefined,
+        t.status,
+        t.durationMs,
+        t.durationSource,
+        t.startedAt,
+        t.endedAt
+      ]),
+    undefined,
+    mismatch
+  )
   compare('关键命令', (r) =>
     r.processes.flatMap((p) => p.analysis?.commands.map((c) => [p.cwd, c.raw, p.exitCode, p.status]) ?? [])
   )

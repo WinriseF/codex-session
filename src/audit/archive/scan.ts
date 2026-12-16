@@ -1,12 +1,7 @@
 // Adapted from the MIT reference. See vendor/README.md.
+import { auditTask } from '../core.js'
 import { visitJsonlFile } from '../jsonl-reader.js'
-import {
-  asString,
-  extractText,
-  messageAttachmentCount,
-  recordPayload,
-  startsMessageTurn
-} from '../record-utils.js'
+import { asString, extractText, messageAttachmentCount, recordPayload } from '../record-utils.js'
 import { toolCallId } from '../tool-record.js'
 import type {
   SessionCompressionRecord as Entry,
@@ -26,27 +21,26 @@ function removalRule(kind: Entry['kind']): Rule {
   return 'record'
 }
 
-type Candidate = { row: Entry; attachments: number }
-
-// Consume attachment-bearing pairs too, so later copies of the same text stay aligned.
-function pair(candidate: Candidate, text: string, queues: Map<string, Candidate[]>, explicitTurn: boolean) {
-  if (!text || text.length > 256 * 1024) return
-  const { row, attachments } = candidate
-  const mirror = row.recordType === 'event_msg'
-  const key = row.kind + ':' + text
-  const opposite = queues.get(String(!mirror) + key)
-  const other = opposite?.shift()
-  if (other) {
-    const [event, message] = mirror ? [row, other.row] : [other.row, row]
-    if (!explicitTurn && Math.abs(row.sequence - other.row.sequence) > 2) return
-    event.mirrorOf = message.sequence
-    if (!attachments && !other.attachments && !event.media.length && !message.media.length) return event
-    return
-  }
-  const own = String(mirror) + key
-  const list = queues.get(own)
-  if (list) list.push(candidate)
-  else queues.set(structuredClone(own), [candidate])
+const contextKeys = ['collaboration_mode', 'permission_profile', 'file_system_sandbox_policy']
+type Decision = {
+  turn: number
+  fields: [number, number][]
+  limits: number
+  duplicate: boolean
+  pair: [number, number, number] | null
+}
+type Fact = {
+  seq: number
+  kind: string
+  id?: number
+  anchor: boolean
+  mirror: boolean
+  protected?: boolean
+  message?: string
+  token?: string
+  developer?: string
+  limits?: string
+  context?: (string | undefined)[]
 }
 
 export async function scanSessionCompression(
@@ -70,34 +64,75 @@ export async function scanSessionCompression(
   }
 
   const names = new Map<string, string>()
-  const mirrors = new Map<string, Candidate[]>()
-  const contexts = new Map<string, string>()
-  let lastToken: string | undefined, lastDeveloper: string | undefined, lastLimits: string | undefined
-  let currentId: string | undefined,
-    turn = 0,
-    ended = false
+  const task = auditTask()
+  const ids = new Map<string, number>()
+  const batch: Fact[] = []
+  const flags: boolean[] = []
+  let turn = 0,
+    weight = 0
+  function flush() {
+    if (!batch.length) return
+    const decisions = task<Decision[]>({ compaction: batch })
+    for (const [i, d] of decisions.entries()) {
+      const row = rows[batch[i].seq - 1]
+      row.turn = turn = d.turn
+      if (row.kind === 'invalid') continue
+      if (row.recordType === 'turn_context') row.fields = d.fields.map(([k]) => contextKeys[k])
+      if (!row.media.length) {
+        if (d.fields.length) {
+          const other = row.actions
+          row.actions = []
+          add(
+            row,
+            'runtime-context',
+            d.fields.reduce((n, [, bytes]) => n + bytes, 0)
+          )
+          row.actions.push(...other)
+        }
+        if (d.duplicate) add(row, 'duplicate-records')
+        if (d.limits) add(row, 'rate-limits', d.limits)
+      }
+      const longest = row.longest ?? 0
+      if (longest > 8192) add(row, 'tool-outputs', Math.max(0, longest - defaults.threshold))
+      if (row.mediaBytes) add(row, 'inline-media', row.mediaBytes)
+      if (flags[i]) add(row, 'redact')
+      if (!row.actions.some((rule) => dropRules.has(rule))) add(row, removalRule(row.kind))
+      if (d.pair) {
+        const [event, message, bytes] = d.pair
+        rows[event - 1].mirrorOf = message
+        if (bytes) add(rows[event - 1], 'event-messages', bytes)
+      }
+    }
+    flags.length = 0
+    batch.length = 0
+    weight = 0
+  }
   const { diagnosticCount } = await visitJsonlFile(
     file,
     ({ record, sourceRef: ref, lineEnd, sequence, parseError }) => {
       const p = record ? recordPayload(record) : {}
       const type = asString(p.type)
       const kind = record ? recordKind(record) : 'invalid'
-      const start = record?.type === 'event_msg' && type === 'task_started'
+      const event = record?.type === 'event_msg'
       const id = asString(p.turn_id)
-      const startsTurn =
-        start ||
-        record?.type === 'turn_context' ||
-        startsMessageTurn(kind, id, currentId, turn, ended) ||
-        (!turn && ['tool-call', 'tool-result', 'token'].includes(kind))
-      if (startsTurn) {
-        if (!turn || ended || (id && currentId && id !== currentId) || (start && !id)) {
-          turn++
-          currentId = undefined
-          mirrors.clear()
-          lastToken = lastDeveloper = undefined
-        }
-        currentId = id ?? currentId
-        ended = false
+      if (id && !ids.has(id)) ids.set(id, ids.size + 1)
+      const fact: Fact = {
+        seq: sequence,
+        id: id ? ids.get(id) : undefined,
+        kind:
+          event && type === 'task_started'
+            ? 'start'
+            : event && type === 'turn_aborted'
+              ? 'abort'
+              : event && type === 'task_complete'
+                ? 'end'
+                : record?.type === 'turn_context'
+                  ? 'context'
+                  : kind === 'user' || kind === 'assistant'
+                    ? kind
+                    : 'other',
+        anchor: kind === 'tool-call' || kind === 'tool-result' || kind === 'token',
+        mirror: event
       }
       const row: Entry = {
         id: 'record-' + sequence,
@@ -105,7 +140,7 @@ export async function scanSessionCompression(
         ref,
         end: lineEnd ?? ref.byteEnd,
         line: ref.line,
-        turn,
+        turn: 0,
         kind,
         mediaBytes: 0,
         media: [],
@@ -131,64 +166,36 @@ export async function scanSessionCompression(
           (record.type === 'event_msg' && type === 'thread_settings_applied')
         )
           add(row, 'runtime-snapshots')
-        if (record.type === 'turn_context') {
-          row.fields = []
-          for (const key of ['collaboration_mode', 'permission_profile', 'file_system_sandbox_policy']) {
-            const value = JSON.stringify(p[key])
-            if (value !== undefined && contexts.get(key) === value) row.fields.push(key)
-            if (value === undefined) contexts.delete(key)
-            else contexts.set(key, value)
-          }
-          if (row.fields.length && !media.length)
-            add(
-              row,
-              'runtime-context',
-              row.fields.reduce((n, k) => n + jsonBytes(p[k]), 0)
-            )
-        }
+        if (record.type === 'turn_context') fact.context = contextKeys.map((k) => JSON.stringify(p[k]))
         if (record.type === 'compacted' && p.replacement_history !== undefined)
           add(row, 'compaction-history', jsonBytes(p.replacement_history))
         // Audit compares direct tool calls byte-for-byte, including passthrough metadata.
         const metadata = p.internal_chat_message_metadata_passthrough
         if (kind !== 'tool-call' && metadata !== undefined && !metadataHasMedia)
           add(row, 'internal-metadata', jsonBytes(metadata))
-        if (kind === 'developer' || (record.type === 'event_msg' && type === 'token_count')) {
-          const signature = JSON.stringify(p)
-          const previous = kind === 'developer' ? lastDeveloper : lastToken
-          if (!media.length && previous === signature) add(row, 'duplicate-records')
-          if (kind === 'developer') lastDeveloper = signature
-          else {
-            lastToken = signature
-            const limits = JSON.stringify(p.rate_limits)
-            if (limits !== undefined && limits === lastLimits && !media.length)
-              add(row, 'rate-limits', jsonBytes(p.rate_limits))
-            lastLimits = limits
-          }
+        if (kind === 'developer') fact.developer = JSON.stringify(p)
+        if (event && type === 'token_count') {
+          fact.token = JSON.stringify(p)
+          fact.limits = JSON.stringify(p.rate_limits)
         }
-        if (longest > 8192) add(row, 'tool-outputs', Math.max(0, longest - defaults.threshold))
-        if (mediaBytes) add(row, 'inline-media', mediaBytes)
-        if (sensitive) add(row, 'redact')
-        if (!row.actions.some((rule) => dropRules.has(rule))) add(row, removalRule(kind))
+        flags[batch.length] = sensitive
       }
-      const entry = structuredClone(row)
       if (kind === 'user' || kind === 'assistant') {
-        const text = record?.type === 'event_msg' ? asString(p.message) : extractText(p.content)
-        if (text) {
-          const event = pair(
-            { row: entry, attachments: messageAttachmentCount(p) },
-            text,
-            mirrors,
-            !!currentId
-          )
-          if (event) add(event, 'event-messages', jsonBytes(text))
+        const text = event ? asString(p.message) : extractText(p.content)
+        if (text && text.length <= 256 * 1024) {
+          fact.message = JSON.stringify(text)
+          fact.protected = !!(messageAttachmentCount(p) || row.media.length)
         }
       }
-      rows.push(entry)
-      if (record?.type === 'event_msg' && (type === 'task_complete' || type === 'turn_aborted')) ended = true
+      rows.push(structuredClone(row))
+      batch.push(fact)
+      weight += row.byteSize
+      if (batch.length >= 256 || weight >= 1024 * 1024) flush()
     },
     progress,
     signal
   )
+  flush()
   // A result can precede its call in the source.
   for (const row of rows) {
     if (!row.callId || row.toolName) continue

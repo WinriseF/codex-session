@@ -1,4 +1,5 @@
 // Adapted from the MIT reference. See vendor/README.md.
+import { auditTask } from '../core.js'
 import type { SessionCompressionRecord as Entry, TraceEvent, TraceKind } from '../types.js'
 
 const kinds: Record<Entry['kind'], TraceKind> = {
@@ -71,18 +72,16 @@ export function category(row: Entry) {
   return 'other'
 }
 export function breakdown(rows: Entry[], size: number) {
-  const bytes: Record<string, number> = { other: size }
-
-  let count = 0
-  for (const row of rows) {
-    bytes.other -= row.byteSize
-    const key = category(row)
-    bytes[key] = (bytes[key] ?? 0) + row.byteSize - row.mediaBytes
-    for (const item of row.media) {
-      const group = item.type.startsWith('image/') ? 'image' : 'media'
-      bytes[group] = (bytes[group] ?? 0) + item.bytes
-      if (group === 'image') count++
-    }
-  }
-  return { bytes, count, largest: [...rows].sort((a, b) => b.byteSize - a.byteSize).slice(0, 8) }
+  const summary = auditTask()<{ bytes: Record<string, number>; count: number; largest: number[] }>({
+    breakdown: [
+      size,
+      rows.map((row) => [
+        category(row),
+        row.byteSize,
+        row.mediaBytes,
+        row.media.map((item) => [item.type.startsWith('image/'), item.bytes])
+      ])
+    ]
+  })
+  return { ...summary, largest: summary.largest.map((i) => rows[i]) }
 }

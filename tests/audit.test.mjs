@@ -283,3 +283,31 @@ test('detail snapshots detach from a changing file in one pass and reject short 
   short.stream = () => file.stream()
   await assert.rejects(parseDetail(short), { code: 'INPUT_READ' })
 })
+
+test('archive pairing and duplicate rules survive batch boundaries without crossing turns', async () => {
+  const repeated = event('token_count', { rate_limits: { v: '一' }, info: {} })
+  const rows = [
+    context,
+    ...Array.from({ length: 254 }, () => line('unknown', {})),
+    event('user_message', { message: text }),
+    msg(text),
+    repeated,
+    repeated,
+    event('task_complete', {}),
+    line('turn_context', { turn_id: 'next' }),
+    msg(text),
+    repeated
+  ]
+  const file = new File([bytes(...rows)], 'batch.jsonl')
+  const scan = await scanSessionCompression(file)
+  assert.equal(scan.rows[255].mirrorOf, 257)
+  assert.ok(scan.rows[255].actions.includes('event-messages'))
+  assert.equal(scan.rows[258].actions.includes('duplicate-records'), true)
+  assert.equal(scan.rows.at(-1).actions.includes('duplicate-records'), false)
+  assert.equal(scan.rows.at(-1).actions.includes('rate-limits'), true)
+  assert.equal(scan.turnCount, 2)
+  const sorted = scan.rows.toSorted((a, b) => b.byteSize - a.byteSize)
+  assert.deepEqual(breakdown(scan.rows, file.size).largest, sorted.slice(0, 8))
+  for (const rule of scan.rules)
+    assert.equal(rule.affectedRecords, scan.rows.filter((r) => r.actions.includes(rule.id)).length)
+})

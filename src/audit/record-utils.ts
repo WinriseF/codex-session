@@ -69,20 +69,6 @@ export function payloadType(record: CodexRecord): string | undefined {
   return asString(recordPayload(record).type)
 }
 
-// Partial rollouts may only carry the turn ID on the messages themselves.
-export function startsMessageTurn(
-  role: string | undefined,
-  id: string | undefined,
-  currentId: string | undefined,
-  turn: number,
-  ended: boolean
-) {
-  return (
-    (role === 'user' && (!turn || ended)) ||
-    ((role === 'user' || role === 'assistant') && !!id && id !== currentId)
-  )
-}
-
 export function messageAttachmentCount(payload: UnknownRecord) {
   const blocks = Array.isArray(payload.content)
     ? payload.content.filter((item) => /image|file/.test(String(asObject(item)?.type))).length

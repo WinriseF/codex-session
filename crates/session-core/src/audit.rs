@@ -1,4 +1,5 @@
 //! Detail analysis over compact facts. File handles and bodies stay with the caller.
+pub mod archive;
 pub mod command;
 pub mod files;
 pub mod tools;

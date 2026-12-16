@@ -1,7 +1,5 @@
 use super::respond;
-use codex_session_core::audit::tools;
-use codex_session_core::audit::trajectory;
-use codex_session_core::audit::{command, files};
+use codex_session_core::audit::{archive, command, files, tools, trajectory};
 use codex_session_core::{
     Error,
     timeline::{
@@ -15,6 +13,9 @@ use std::cell::RefCell;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum Command {
+    Compaction(Vec<archive::Record>),
+    Links(Vec<archive::Link>, Vec<archive::Link>),
+    Breakdown(u64, Vec<archive::Size>),
     Trajectory(Vec<trajectory::Row>),
     Tools(Vec<tools::Fact>),
     Analyze {
@@ -44,6 +45,7 @@ enum Command {
 
 #[derive(Default)]
 struct State {
+    scan: archive::Scan,
     pending: Vec<u8>,
     store: Timeline,
 }
@@ -73,6 +75,15 @@ pub extern "C" fn timeline_v1(len: usize, first: bool, last: bool) -> i32 {
             let size = encoded.len();
             drop(encoded);
             match cmd {
+                Command::Compaction(rows) => {
+                    serde_json::to_writer(out, &state.scan.push(rows)?).unwrap()
+                }
+                Command::Links(a, b) => {
+                    serde_json::to_writer(out, &archive::compare_links(a, b)).unwrap()
+                }
+                Command::Breakdown(size, rows) => {
+                    serde_json::to_writer(out, &archive::breakdown(size, rows)?).unwrap()
+                }
                 Command::Trajectory(rows) => {
                     serde_json::to_writer(out, &trajectory::plan(rows)?).unwrap()
                 }

@@ -4,9 +4,9 @@ import { once } from 'node:events'
 import { join } from 'node:path'
 
 // Only expose the test harness and known build outputs on loopback.
-export async function serveSdk(root, worker) {
+export async function serveSdk(root, worker, html) {
   const routes = new Map([
-    ['/', ['text/html', '<!doctype html><title>Local SDK check</title>']],
+    ['/', ['text/html', html ?? '<!doctype html><title>Local SDK check</title>']],
     ['/worker.js', ['text/javascript', worker]]
   ])
   for (const file of ['index.js', 'input.js', 'database.js', 'types.js', 'wasm.js', 'session.wasm']) {

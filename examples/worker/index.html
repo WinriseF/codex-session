@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <title>Codex Session · Worker demo</title>
+  <style>
+    body {
+      max-width: 48rem;
+      margin: 9vh auto;
+      padding: 0 2rem;
+      color: #163434;
+      font: 1rem/1.6 system-ui;
+      background: #f6f9f8;
+    }
+    h1 {
+      margin: 0;
+      letter-spacing: -0.04em;
+    }
+    small {
+      color: #10645a;
+      font-weight: bold;
+      letter-spacing: 0.12em;
+    }
+    fieldset {
+      padding: 1.4rem;
+      background: white;
+      border: 1px solid #c3d5d4;
+      border-radius: 12px;
+      margin: 1rem 0;
+    }
+    button,
+    input {
+      font: inherit;
+      padding: 0.38rem 0.65rem;
+      border: 1px solid #b7c9c7;
+      border-radius: 6px;
+      background: white;
+      margin: 0.25rem;
+    }
+    button {
+      cursor: pointer;
+      background: #145d53;
+      color: white;
+      border-color: transparent;
+    }
+    button:disabled {
+      opacity: 0.45;
+      cursor: default;
+    }
+    pre {
+      background: #112f30;
+      color: #d4f7eb;
+      border-radius: 12px;
+      padding: 1.4rem;
+      overflow: auto;
+    }
+  </style>
+  <main>
+    <small>CODEX SESSION / WEB WORKER</small>
+    <h1>Query local sessions</h1>
+    <p>
+      Try two synthetic sessions or choose UTF-8 JSONL files. Files stay in this tab. Loading replaces the
+      current selection.
+    </p>
+    <fieldset id="controls" disabled>
+      <legend>Session data</legend>
+      <button id="sample">Load sample</button>
+      <input type="file" id="files" multiple accept=".jsonl" aria-label="Choose JSONL files" />
+      <form id="filter">
+        <label>Model <input id="model" placeholder="model-a" /></label>
+        <button>Query</button>
+        <button id="clear" type="button">Clear</button>
+      </form>
+    </fieldset>
+    <button id="cancel" disabled>Cancel</button>
+    <output id="status" role="status">Starting Worker…</output>
+    <pre id="result">Sample totals • all 400 · model-a 150 · model-b 250</pre>
+  </main>
+  <script type="module">
+    const get = (id) => document.getElementById(id)
+    const worker = new Worker('./worker.js', { type: 'module' })
+    const send = (message) => {
+      get('controls').disabled = true
+      get('cancel').disabled = message.type !== 'load'
+      get('status').textContent = 'Working…'
+      get('result').textContent = ''
+      worker.postMessage(message)
+    }
+    worker.onerror = () => {
+      get('status').textContent = 'Worker failed. Check SDK files and reload.'
+      get('controls').disabled = get('cancel').disabled = true
+    }
+    worker.onmessage = ({ data }) => {
+      if (data.type === 'progress') {
+        get('status').textContent = 'File ' + (data.index + 1) + ' · ' + data.bytes + ' bytes'
+        return
+      }
+      get('controls').disabled = false
+      get('cancel').disabled = true
+      get('status').textContent = data.code ?? 'Ready'
+      if (data.metrics) get('result').textContent = JSON.stringify(data.metrics, null, 2)
+    }
+    function load(files) {
+      get('model').value = ''
+      send({ type: 'load', files })
+    }
+    get('sample').onclick = () =>
+      load(
+        [150, 250].map(
+          (total_tokens, i) =>
+            new Blob([
+              JSON.stringify({
+                type: 'token_usage_record',
+                payload: { model: i ? 'model-b' : 'model-a', usage: { total_tokens } }
+              })
+            ])
+        )
+      )
+    get('files').onchange = ({ target }) => {
+      if (target.files.length) load([...target.files])
+      target.value = ''
+    }
+    get('filter').onsubmit = (event) => {
+      event.preventDefault()
+      send({ type: 'query', model: get('model').value })
+    }
+    get('clear').onclick = () => {
+      get('model').value = ''
+      send({ type: 'clear' })
+    }
+    get('cancel').onclick = () => worker.postMessage({ type: 'cancel' })
+  </script>
+</html>

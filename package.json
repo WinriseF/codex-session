@@ -14,6 +14,8 @@
   },
   "files": [
     "dist",
+    "examples/worker/index.html",
+    "examples/worker/worker.js",
     "README.zh-CN.md",
     "GOALS.md",
     "ROADMAP.md",
@@ -21,6 +23,7 @@
     "docs/*.md"
   ],
   "scripts": {
+    "demo": "node scripts/demo.mjs",
     "build": "node scripts/build.mjs && tsc",
     "test": "cargo test --locked && npm run build && node --test tests/*.test.mjs",
     "test:large": "node scripts/check-large.mjs",

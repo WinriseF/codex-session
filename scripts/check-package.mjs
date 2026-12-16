@@ -22,7 +22,7 @@ try {
   for (const { path } of pack.files) {
     assert.match(
       path,
-      /^(dist\/(index|types|input|database|wasm)\.(js|d\.ts)|dist\/session\.wasm|README(\.zh-CN)?\.md|(GOALS|ROADMAP|CONTRIBUTING)\.md|docs\/(api|architecture|validation|migration)\.md|package\.json|LICENSE.*)$/
+      /^(dist\/(index|types|input|database|wasm)\.(js|d\.ts)|dist\/session\.wasm|examples\/worker\/(index\.html|worker\.js)|README(\.zh-CN)?\.md|(GOALS|ROADMAP|CONTRIBUTING)\.md|docs\/(api|architecture|validation|migration)\.md|package\.json|LICENSE.*)$/
     )
   }
   writeFileSync(join(cwd, 'package.json'), '{"type":"module","private":true}')
@@ -189,6 +189,42 @@ try {
   assert.equal(result.remaining, 0)
   assert.equal(result.rows.length, 4)
   assert.equal(result.rows.at(-1).lineEnd, fixture.length)
+  // Run the exact example from the installed package, including its controls.
+  await page.close()
+  server.close()
+  const example = join(root, '..', 'examples', 'worker')
+  const demo = await serveSdk(
+    root,
+    readFileSync(join(example, 'worker.js')),
+    readFileSync(join(example, 'index.html'))
+  )
+  server = demo.server
+  const ui = await browser.newPage()
+  ui.setDefaultTimeout(10000)
+  await ui.goto(demo.origin)
+  const waitForTotal = async (total) => {
+    await ui.waitForFunction(
+      (value) => {
+        const text = document.querySelector('#result').textContent
+        return text.startsWith('{') && JSON.parse(text).totalTokens === value
+      },
+      total,
+      { timeout: 10000 }
+    )
+  }
+  await ui.click('#sample')
+  await waitForTotal(400)
+  await ui.fill('#model', 'model-a')
+  await ui.click('#filter button:first-of-type')
+  await waitForTotal(150)
+  await ui.click('#clear')
+  await waitForTotal(null)
+  await ui.setInputFiles('#files', join(cwd, 'sample.jsonl'))
+  await waitForTotal(150)
+  await ui.setInputFiles('#files', { name: 'broken.jsonl', mimeType: 'text/plain', buffer: Buffer.from('!') })
+  await ui.getByText('NO_CODEX_RECORDS', { exact: true }).waitFor()
+  await ui.click('#sample')
+  await waitForTotal(400)
   console.log(
     pack.filename,
     pack.size,

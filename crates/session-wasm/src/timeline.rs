@@ -1,4 +1,5 @@
 use super::respond;
+use codex_session_core::audit::tools;
 use codex_session_core::audit::{command, files};
 use codex_session_core::{
     Error,
@@ -13,6 +14,7 @@ use std::cell::RefCell;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum Command {
+    Tools(Vec<tools::Fact>),
     Analyze {
         events: Vec<Event>,
         samples: Vec<Sample>,
@@ -69,6 +71,9 @@ pub extern "C" fn timeline_v1(len: usize, first: bool, last: bool) -> i32 {
             let size = encoded.len();
             drop(encoded);
             match cmd {
+                Command::Tools(facts) => {
+                    serde_json::to_writer(out, &tools::analyze(facts)?).unwrap()
+                }
                 Command::Analyze { events, samples } => {
                     serde_json::to_writer(out, &analyze(events, samples)?).unwrap()
                 }

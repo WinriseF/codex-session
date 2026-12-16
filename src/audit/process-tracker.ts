@@ -1,32 +1,12 @@
-// Adapted from the MIT reference. See vendor/README.md.
-import { asObject, asString } from './record-utils.js'
-import {
-  appendSourceRefs,
-  ContinuationIndex,
-  isCommandTool,
-  isContinuationTool,
-  parseToolResult,
-  processOutputPreview,
-  toolLeafName
-} from './tool-record.js'
-import type { ProcessRun, SourceRef } from './types.js'
-
-type ToolContext = {
-  sequence: number
-  timestamp?: string
-  turnId?: string
-  cwd?: string
-  callId: string
-  parentCallId?: string
-  sourceRefs: SourceRef[]
-}
-
+import { asObject, asString, type RecordEnvelope } from './record-utils.js'
+import { processOutputPreview, toolLeafName, type parseToolResult } from './tool-record.js'
+import type { ProcessRun, EventStatus, ToolActivity } from './types.js'
 function displayArgument(value: string) {
   if (value && !/[\s"'`;|&<>(){}\[\]]/.test(value)) return value
   return `"${value.replace(/"/g, '\\"').replace(/\r/g, '\\r').replace(/\n/g, '\\n')}"`
 }
 
-function commandInput(input: unknown) {
+export function commandInput(input: unknown) {
   const object = asObject(input)
   const rawCommand = object?.cmd ?? object?.command
   const argv =
@@ -45,78 +25,46 @@ function appendOutput(current: string | undefined, next: string) {
   return processOutputPreview(value)
 }
 
-export class ProcessTracker {
-  private processes: ProcessRun[] = []
-  private callToProcess = new Map<string, ProcessRun>()
-  private continuations = new ContinuationIndex<ProcessRun>()
-
-  addToolCall(name: string, input: unknown, context: ToolContext) {
-    const leafName = toolLeafName(name)
-    const parsed = commandInput(input)
-    if (isCommandTool(name) && parsed.command) {
-      const process: ProcessRun = {
-        id: `process-${context.callId}`,
-        sequence: context.sequence,
-        callId: context.callId,
-        parentCallId: context.parentCallId,
-        turnId: context.turnId,
-        timestamp: context.timestamp,
-        toolName: name,
-        command: parsed.command,
-        argv: parsed.argv,
-        executionMode: leafName === 'local_shell_call' ? 'argv' : 'shell',
-        cwd: parsed.cwd ?? context.cwd,
-        shellHint: parsed.shell,
-        status: 'pending',
-        continuationCallIds: [],
-        sourceRefs: [...context.sourceRefs]
-      }
-      this.processes.push(process)
-      this.callToProcess.set(context.callId, process)
-      this.continuations.add(process)
-      return process
-    }
-
-    if (!isContinuationTool(name)) return
-    const process = this.continuations.resolve(input, context.turnId)
-    if (!process) return
-    process.continuationCallIds.push(context.callId)
-    appendSourceRefs(process.sourceRefs, context.sourceRefs)
-    this.callToProcess.set(context.callId, process)
+export interface ProcessLink {
+  tool: number
+  status: EventStatus
+  refs: number[]
+  results: number[]
+  continuations: number[]
+}
+export type Command = ReturnType<typeof commandInput>
+export function renderProcess(
+  link: ProcessLink,
+  tools: ToolActivity[],
+  rows: RecordEnvelope[],
+  results: Map<number, ReturnType<typeof parseToolResult>>,
+  parsed: Command,
+  cwd?: string
+): ProcessRun {
+  const tool = tools[link.tool]
+  const process: ProcessRun = {
+    id: 'process-' + tool.callId,
+    sequence: tool.sequence,
+    callId: tool.callId,
+    parentCallId: tool.parentCallId,
+    turnId: tool.turnId,
+    timestamp: rows[Math.floor(tool.sequence) - 1].record?.timestamp,
+    toolName: tool.name,
+    command: parsed.command!,
+    argv: parsed.argv,
+    executionMode: toolLeafName(tool.name) === 'local_shell_call' ? 'argv' : 'shell',
+    cwd: parsed.cwd ?? cwd,
+    shellHint: parsed.shell,
+    status: link.status,
+    continuationCallIds: link.continuations.map((i) => tools[i].callId!),
+    sourceRefs: link.refs.map((n) => rows[n - 1].sourceRef)
   }
-
-  applyResult(callId: string, value: unknown, sourceRefs: SourceRef[]) {
-    const process = this.callToProcess.get(callId)
-    if (!process) return
-    const result = parseToolResult(value)
-    process.output = appendOutput(process.output, result.output)
-    process.status = result.status
-    process.exitCode = result.exitCode ?? process.exitCode
-    process.sessionId = result.sessionId ?? process.sessionId
-    process.cellId = result.cellId ?? process.cellId
-    appendSourceRefs(process.sourceRefs, sourceRefs)
-    this.continuations.remember(process, result)
-    return process
+  for (const row of link.results) {
+    const next = results.get(row)!
+    process.output = appendOutput(process.output, next.output)
+    process.exitCode = next.exitCode ?? process.exitCode
+    process.sessionId = next.sessionId ?? process.sessionId
+    process.cellId = next.cellId ?? process.cellId
   }
-
-  markSettledWithoutResult(callId: string, sourceRefs: SourceRef[]) {
-    const process = this.callToProcess.get(callId)
-    if (!process) return
-    if (process.status === 'pending' || process.status === 'running') process.status = 'unknown'
-    appendSourceRefs(process.sourceRefs, sourceRefs)
-  }
-
-  markInterrupted() {
-    for (const process of this.processes)
-      if (process.status === 'pending' || process.status === 'running') process.status = 'interrupted'
-  }
-
-  settleUnfinished() {
-    for (const process of this.processes)
-      if (process.status === 'pending' || process.status === 'running') process.status = 'unknown'
-  }
-
-  list() {
-    return this.processes.sort((left, right) => left.sequence - right.sequence)
-  }
+  return process
 }

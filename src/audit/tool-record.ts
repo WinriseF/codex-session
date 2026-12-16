@@ -3,7 +3,7 @@ function stripAnsi(text: string) {
   return text.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g, '')
 }
 import { asBoolean, asNumber, asObject, asString, extractText, parseJsonObject } from './record-utils.js'
-import type { EventStatus, SourceRef } from './types.js'
+import type { EventStatus } from './types.js'
 
 const COMMAND_TOOLS = new Set(['exec_command', 'shell_command', 'local_shell_call'])
 const CONTINUATION_TOOLS = new Set(['wait', 'poll', 'write_stdin'])
@@ -27,14 +27,6 @@ function resultObjects(value: unknown) {
   return [root, asObject(root?.output), asObject(root?.result), asObject(root?.data)].filter(
     (item): item is Record<string, unknown> => Boolean(item)
   )
-}
-
-export function appendSourceRef(refs: SourceRef[], ref: SourceRef) {
-  if (!refs.some((item) => item.line === ref.line && item.byteStart === ref.byteStart)) refs.push(ref)
-}
-
-export function appendSourceRefs(refs: SourceRef[], additions: SourceRef[]) {
-  for (const ref of additions) appendSourceRef(refs, ref)
 }
 
 export function toolLeafName(name: string) {
@@ -125,31 +117,4 @@ export function parseToolResult(value: unknown) {
   else if (/^(?:error|failed)\b|\n(?:error|failed):/i.test(text)) status = 'failed'
   else if (/\b(?:script completed|completed successfully)\b/i.test(text)) status = 'completed'
   return { output: text, exitCode, sessionId, cellId, status }
-}
-
-type LinkableExecution = { status: EventStatus; turnId?: string }
-
-export class ContinuationIndex<T extends LinkableExecution> {
-  private candidates: T[] = []
-  private sessions = new Map<string, T>()
-  private cells = new Map<string, T>()
-
-  add(value: T) {
-    this.candidates.push(value)
-  }
-
-  resolve(input: unknown, turnId?: string) {
-    const { sessionId, cellId } = toolIdentifiers(input)
-    const linked = (sessionId && this.sessions.get(sessionId)) || (cellId && this.cells.get(cellId))
-    if (sessionId || cellId) return linked || undefined
-    const running = this.candidates.filter(
-      (item) => item.status === 'running' && (!turnId || item.turnId === turnId)
-    )
-    return running.length === 1 ? running[0] : undefined
-  }
-
-  remember(value: T, result: Pick<ReturnType<typeof parseToolResult>, 'sessionId' | 'cellId'>) {
-    if (result.sessionId) this.sessions.set(result.sessionId, value)
-    if (result.cellId) this.cells.set(result.cellId, value)
-  }
 }

@@ -1,298 +1,373 @@
-// Adapted from the MIT reference. See vendor/README.md.
+// Convert compact Rust graph indices back to SDK objects. Source bodies,
+// command arguments and output previews never cross the graph ABI.
 import { buildTrajectory } from './trajectory.js'
-import { decodeExecSource } from '../exec.js'
-import { buildSessionActivity } from './activity-analysis.js'
+import { decodeExecSource, type ExecDecodeResult } from '../exec.js'
+import { activityMetrics, durationObjectMs, eventStatus, recordedDurationMs } from './activity-analysis.js'
 import { FileEvidenceCollector } from './file-evidence.js'
 import type { TimelineAnalysis } from '../timeline.js'
 import { adapt } from './adapt.js'
+import { auditTask } from './core.js'
 import type { PatchAnalyzer } from './patch-analysis.js'
-import { ProcessTracker } from './process-tracker.js'
-import { asBoolean, asString, recordPayload, type RecordEnvelope } from './record-utils.js'
-
+import { commandInput, renderProcess, type Command, type ProcessLink } from './process-tracker.js'
+import { asBoolean, asObject, asString, recordPayload, type RecordEnvelope } from './record-utils.js'
 import {
-  appendSourceRef,
   isCommandTool,
+  isResponseToolCallType,
+  isResponseToolOutputType,
   parseToolResult,
   toolCallId,
   toolCallInput,
+  toolLeafName,
+  toolIdentifiers,
   toolResultValue
 } from './tool-record.js'
+import type {
+  EventStatus,
+  ParseDiagnostic,
+  SessionParseResult,
+  SessionSource,
+  RequestActivity,
+  ToolActivity,
+  ToolCategoryMetrics
+} from './types.js'
 
-import type { EventStatus, ParseDiagnostic, SessionParseResult, SessionSource, SourceRef } from './types.js'
-
-type SourceDescriptor = Omit<SessionSource, 'recordCount'>
-
-type CallState = {
-  id: string
-  name: string
-  input: unknown
-  parentCallId?: string
-  sequence: number
-  timestamp?: string
-  turnId?: string
-  sourceRefs: SourceRef[]
-  nestedCallIds: string[]
-  resultCount: number
+interface Link {
+  seq: number
+  child: number | null
+  target: number | null
+  logical: boolean
+  category: ToolActivity['category']
+  refs: number[]
   status: EventStatus
+  start: number | null
+  end: number | null
+  duration: number | null
+  recorded: boolean
 }
-
-type ResultState = {
-  envelope: RecordEnvelope
-  value: unknown
+interface Graph {
+  tools: Link[]
+  processes: ProcessLink[]
+  requests: number[][]
+  categories: ToolCategoryMetrics[]
+  diagnostics: [number, string, number][]
+  reads: [number, EventStatus][]
 }
+interface Descriptor {
+  name: string
+  callId?: string
+  parentCallId?: string
+  turnId?: string
+  cwd?: string
+  input?: unknown
+  command?: Command
+  children?: Descriptor[]
+  origin: ToolActivity['origin']
+}
+type Segment = { startedAt?: string; assistantMessages: number; reasoningItems: number }
 
 export function parseCodexSession(
-  source: SourceDescriptor,
-  envelopes: RecordEnvelope[],
+  source: Omit<SessionSource, 'recordCount'>,
+  rows: RecordEnvelope[],
   analysis: TimelineAnalysis,
   patch: PatchAnalyzer
 ): SessionParseResult {
-  const { meta, tokenUsage, performance, warnings } = adapt(analysis, envelopes)
+  const { meta, tokenUsage, performance, warnings } = adapt(analysis, rows)
   const diagnostics: ParseDiagnostic[] = []
-  const calls = new Map<string, CallState>()
-  const pendingResults = new Map<string, ResultState[]>()
-  const execDecodes = new Map<string, ReturnType<typeof decodeExecSource>>()
-  const fileEvidence = new FileEvidenceCollector(patch)
-  const processTracker = new ProcessTracker()
-  let currentTurnId: string | undefined
-  let cwd: string | undefined
-
-  const addDiagnostic = (
-    envelope: RecordEnvelope,
-    severity: ParseDiagnostic['severity'],
-    code: string,
-    message: string,
-    processId?: string
-  ) => {
+  const files = new FileEvidenceCollector(patch)
+  const decoded = new Map<string, ExecDecodeResult>()
+  const facts: unknown[] = []
+  const descriptions = new Map<number, Descriptor>()
+  const results = new Map<number, ReturnType<typeof parseToolResult>>()
+  const ids = new Map<string, number>()
+  function intern(s?: string) {
+    if (!s) return undefined
+    const id = ids.get(s) ?? ids.size + 1
+    ids.set(s, id)
+    return id
+  }
+  function handle(h: { sessionId?: string; cellId?: string }) {
+    return { session: intern(h.sessionId), cell: intern(h.cellId) }
+  }
+  function wire(d: Descriptor) {
+    return {
+      id: intern(d.callId),
+      name: d.name,
+      process: !!d.command?.command,
+      handle: handle(toolIdentifiers(d.input))
+    }
+  }
+  function diagnostic(n: number, code: string, message: string, processId?: string) {
     diagnostics.push({
-      id: `diagnostic-${code}-${envelope.sequence}-${diagnostics.length}`,
-      severity,
+      id: 'diagnostic-' + code + '-' + n + '-' + diagnostics.length,
       code,
       message,
-      sourceRef: envelope.sourceRef,
-      processId
+      processId,
+      severity: code.startsWith('TOOL_RESULT_MISSING') ? 'info' : 'warning',
+      sourceRef: rows[n - 1].sourceRef
     })
   }
-
-  const callContext = (call: CallState) => ({
-    sequence: call.sequence,
-    timestamp: call.timestamp,
-    callId: call.id,
-    cwd,
-    sourceRefs: call.sourceRefs
-  })
-
-  const applyResultToCall = (call: CallState, result: ResultState) => {
-    call.resultCount++
-    if (call.resultCount > 1)
-      addDiagnostic(
-        result.envelope,
-        'warning',
-        'DUPLICATE_TOOL_RESULT',
-        `调用 ${call.id} 出现多个结果`,
-        isCommandTool(call.name) ? `process-${call.id}` : undefined
-      )
-    call.status = parseToolResult(result.value).status
-    appendSourceRef(call.sourceRefs, result.envelope.sourceRef)
-    processTracker.applyResult(call.id, result.value, [result.envelope.sourceRef])
-    fileEvidence.applyCallStatus(call.id, call.status)
-
-    if (call.nestedCallIds.length === 1) {
-      const nested = calls.get(call.nestedCallIds[0])
-      if (nested && !nested.resultCount) {
-        nested.resultCount++
-        nested.status = call.status
-        appendSourceRef(nested.sourceRefs, result.envelope.sourceRef)
-        processTracker.applyResult(nested.id, result.value, [result.envelope.sourceRef])
-        fileEvidence.applyCallStatus(nested.id, nested.status)
-      }
-    } else if (call.nestedCallIds.length > 1) {
-      for (const nestedCallId of call.nestedCallIds) {
-        const nested = calls.get(nestedCallId)
-        if (!nested || nested.resultCount) continue
-        nested.resultCount++
-        nested.status = 'unknown'
-        appendSourceRef(nested.sourceRefs, result.envelope.sourceRef)
-        processTracker.markSettledWithoutResult(nested.id, [result.envelope.sourceRef])
-        fileEvidence.applyCallStatus(nested.id, 'unknown')
-      }
+  let cwd: string | undefined, turnId: string | undefined
+  const requests: RequestActivity[] = []
+  const segments = new Map<string | undefined, Segment>()
+  function segment(id = turnId) {
+    let s = segments.get(id)
+    if (!s) {
+      s = { assistantMessages: 0, reasoningItems: 0 }
+      segments.set(id, s)
     }
+    return s
   }
-
-  const flushPendingResults = (callId: string) => {
-    const call = calls.get(callId)
-    if (!call) return
-    for (const result of pendingResults.get(callId) ?? []) applyResultToCall(call, result)
-    pendingResults.delete(callId)
-  }
-
-  const registerCall = (
-    envelope: RecordEnvelope,
-    name: string,
-    input: unknown,
-    callId: string,
-    parentCallId?: string,
-    sequence = envelope.sequence
-  ) => {
-    if (calls.has(callId)) {
-      addDiagnostic(envelope, 'warning', 'DUPLICATE_TOOL_CALL', `调用 ID ${callId} 被重复使用`)
-      return calls.get(callId)!
-    }
-    const call: CallState = {
-      id: callId,
+  function describe(name: string, id: string, input: unknown, parentCallId?: string): Descriptor {
+    return {
       name,
+      callId: id,
       input,
+      turnId,
+      cwd,
       parentCallId,
-      sequence,
-      timestamp: envelope.record?.timestamp,
-      turnId: currentTurnId,
-      sourceRefs: [envelope.sourceRef],
-      nestedCallIds: [],
-      resultCount: 0,
-      status: 'pending'
+      origin: parentCallId ? 'exec-nested' : 'direct',
+      command: isCommandTool(name) ? commandInput(input) : undefined
     }
-    calls.set(callId, call)
-    const context = { ...callContext(call), turnId: call.turnId, parentCallId }
-    processTracker.addToolCall(name, input, context)
-    fileEvidence.addToolCall(name, input, context)
-    return call
   }
-
-  const registerResult = (envelope: RecordEnvelope, payload: Record<string, unknown>) => {
-    const callId = toolCallId(payload, envelope.sequence)
-    const result = { envelope, value: toolResultValue(payload) }
-    const call = calls.get(callId)
-    if (call) applyResultToCall(call, result)
-    else pendingResults.set(callId, [...(pendingResults.get(callId) ?? []), result])
-  }
-
-  for (const envelope of envelopes) {
-    if (!envelope.record) {
-      addDiagnostic(
-        envelope,
-        'warning',
+  for (const { record, sourceRef, sequence: seq, parseError } of rows) {
+    if (!record) {
+      diagnostic(
+        seq,
         'JSONL_LINE_INVALID',
-        `第 ${envelope.sourceRef.line} 行无法解析：${envelope.parseError ?? '未知错误'}`
+        '第 ' + sourceRef.line + ' 行无法解析：' + (parseError ?? '未知错误')
       )
       continue
     }
-
-    const record = envelope.record
-    const payload = recordPayload(record)
-    const itemType = asString(payload.type)
-
-    if (record.type === 'session_meta') {
-      cwd = asString(payload.cwd) ?? cwd
-      continue
-    }
-
-    if (record.type === 'turn_context') {
-      currentTurnId = asString(payload.turn_id) ?? currentTurnId
-      cwd = asString(payload.cwd) ?? cwd
-      continue
-    }
-
-    if (record.type === 'response_item') {
-      if (
-        itemType === 'function_call' ||
-        itemType === 'custom_tool_call' ||
-        itemType === 'local_shell_call'
-      ) {
-        const name = asString(payload.name) ?? itemType
-        const callId = toolCallId(payload, envelope.sequence)
-        const input = toolCallInput(payload, itemType)
-        const outer = registerCall(envelope, name, input, callId)
-        if (itemType === 'custom_tool_call' && name.toLowerCase() === 'exec' && typeof input === 'string') {
-          const decoded = decodeExecSource(input, callId)
-          execDecodes.set(callId, decoded)
-          for (const message of decoded.diagnostics)
-            addDiagnostic(envelope, 'warning', 'EXEC_STATIC_ANALYSIS', message)
-          for (const nestedCall of decoded.calls) {
-            const nestedInput = nestedCall.input ?? nestedCall.inputSource
-            registerCall(
-              envelope,
-              nestedCall.name,
-              nestedInput,
-              nestedCall.id,
-              callId,
-              envelope.sequence + (nestedCall.ordinal + 1) / 1000
-            )
-            outer.nestedCallIds.push(nestedCall.id)
-            flushPendingResults(nestedCall.id)
-          }
-        }
-        flushPendingResults(callId)
-        continue
+    const p = recordPayload(record),
+      type = asString(p.type),
+      timestamp = record.timestamp
+    const at = timestamp ? Date.parse(timestamp) : undefined
+    if (record.type === 'session_meta' || record.type === 'turn_context') {
+      cwd = asString(p.cwd) ?? cwd
+      if (record.type === 'turn_context') {
+        turnId = asString(p.turn_id) ?? turnId
+        segment().startedAt ??= timestamp
       }
-      if (
-        itemType === 'function_call_output' ||
-        itemType === 'custom_tool_call_output' ||
-        itemType === 'local_shell_call_output'
-      )
-        registerResult(envelope, payload)
       continue
     }
-
-    if (record.type !== 'event_msg') continue
-    if (itemType === 'task_started') currentTurnId = asString(payload.turn_id) ?? currentTurnId
-    else if (itemType === 'turn_aborted') {
-      processTracker.markInterrupted()
-      fileEvidence.markUnsettled('interrupted')
-    } else if (itemType === 'patch_apply_end') {
-      fileEvidence.addPatchApplyEnd(payload.changes, asBoolean(payload.success) === true, {
-        sequence: envelope.sequence,
-        timestamp: record.timestamp,
-        callId: asString(payload.call_id),
-        cwd,
-        sourceRefs: [envelope.sourceRef]
+    if (record.type === 'response_item') {
+      if (type === 'message') {
+        if (p.role === 'user') segment().startedAt = timestamp ?? segment().startedAt
+        if (p.role === 'assistant') segment().assistantMessages++
+      } else if (type === 'reasoning') segment().reasoningItems++
+      else if (isResponseToolCallType(type) || type === 'tool_search_call') {
+        const id = toolCallId(p, seq),
+          name = type === 'tool_search_call' ? 'tool_search' : (asString(p.name) ?? type)
+        const input = toolCallInput(p, type)
+        const d = describe(name, id, input)
+        if (type === 'custom_tool_call' && name.toLowerCase() === 'exec' && typeof input === 'string') {
+          const batch = decodeExecSource(input, id)
+          decoded.set(id, batch)
+          for (const message of batch.diagnostics) diagnostic(seq, 'EXEC_STATIC_ANALYSIS', message)
+          d.children = batch.calls.map((c) => describe(c.name, c.id, c.input ?? c.inputSource, id))
+        }
+        descriptions.set(seq, d)
+        facts.push({
+          kind: 'call',
+          seq,
+          turn: intern(turnId),
+          at,
+          call: wire(d),
+          children: d.children?.map(wire),
+          synthetic: type === 'tool_search_call'
+        })
+      } else if (isResponseToolOutputType(type) || type === 'tool_search_output') {
+        const value = toolResultValue(p),
+          parsed = parseToolResult(value)
+        results.set(seq, parsed)
+        facts.push({
+          kind: 'result',
+          seq,
+          at,
+          call: { id: intern(toolCallId(p, seq)), handle: handle(parsed) },
+          status: parsed.status,
+          duration: recordedDurationMs(value, parsed.output),
+          synthetic: type === 'tool_search_output'
+        })
+      } else if (type === 'web_search_call') {
+        descriptions.set(seq, { name: 'web_search', turnId, origin: 'direct' })
+        facts.push({
+          kind: 'web',
+          seq,
+          turn: intern(turnId),
+          at,
+          call: { name: 'web_search' },
+          status: parseToolResult(p).status
+        })
+      }
+      continue
+    }
+    if (record.type !== 'event_msg' && record.type !== 'token_usage_record') continue
+    if (type === 'task_started') {
+      turnId = asString(p.turn_id) ?? turnId
+      segment().startedAt ??= asString(p.started_at) ?? timestamp
+    } else if (type === 'user_message') segment().startedAt = timestamp ?? segment().startedAt
+    else if (type === 'turn_aborted') facts.push({ kind: 'abort', seq })
+    else if (
+      type === 'exec_command_end' ||
+      type === 'web_search_end' ||
+      type === 'patch_apply_end' ||
+      type === 'mcp_tool_call_end'
+    ) {
+      const callId = asString(p.call_id),
+        turn = asString(p.turn_id) ?? turnId
+      const inv = asObject(p.invocation)
+      const name =
+        type === 'exec_command_end'
+          ? 'exec_command'
+          : type === 'web_search_end'
+            ? 'web_search'
+            : type === 'patch_apply_end'
+              ? 'apply_patch'
+              : [asString(inv?.server), asString(inv?.tool)].filter(Boolean).join('/') || 'mcp_tool'
+      if (type === 'patch_apply_end')
+        files.addPatchApplyEnd(p.changes, asBoolean(p.success) === true, {
+          sequence: seq,
+          timestamp,
+          callId,
+          cwd,
+          sourceRefs: [sourceRef]
+        })
+      descriptions.set(seq, { name, callId, turnId: turn, origin: 'event' })
+      facts.push({
+        kind: 'end',
+        seq,
+        at,
+        turn: intern(turn),
+        call: { id: intern(callId), name },
+        status: eventStatus(p),
+        duration:
+          type === 'mcp_tool_call_end' || type === 'exec_command_end'
+            ? durationObjectMs(p.duration)
+            : undefined
       })
     }
+    const sample = tokenUsage.samples[requests.length]
+    if (sample?.sequence !== seq) continue
+    const key = sample.turnId ?? turnId,
+      s = segment(key),
+      step = analysis.requests[requests.length]
+    requests.push({
+      id: 'request-' + sample.id,
+      tokenSampleId: sample.id,
+      sequence: seq,
+      timestamp: sample.timestamp,
+      startedAt: s.startedAt,
+      turnId: key,
+      cwd: sample.cwd,
+      model: sample.model,
+      totalTokens: sample.total,
+      outputTokens: sample.output,
+      reasoningOutputTokens: sample.reasoningOutput,
+      visibleOutputTokens: Math.max(0, sample.output - sample.reasoningOutput),
+      reasoningShareOfOutput: sample.output ? sample.reasoningOutput / sample.output : undefined,
+      ...step,
+      spanMs: step.spanMs ?? undefined,
+      reasoningItemCount: s.reasoningItems,
+      assistantMessageCount: s.assistantMessages,
+      toolCallIds: [],
+      sourceRef
+    })
+    facts.push({ kind: 'request', seq, turn: intern(key) })
+    segments.set(key, { reasoningItems: 0, assistantMessages: 0, startedAt: sample.timestamp })
   }
-
-  let missingDiagnostics = 0
-  for (const [callId, call] of calls) {
-    if (call.resultCount) continue
-    call.status = 'unknown'
-    processTracker.markSettledWithoutResult(callId, call.sourceRefs)
-    fileEvidence.applyCallStatus(callId, 'unknown')
-    if (missingDiagnostics++ < 20) {
-      const envelope =
-        envelopes.find((item) => item.sourceRef.line === call.sourceRefs[0]?.line) ?? envelopes[0]
-      if (envelope)
-        addDiagnostic(
-          envelope,
-          'info',
-          'TOOL_RESULT_MISSING',
-          `调用 ${callId} 没有可关联的结果`,
-          isCommandTool(call.name) ? `process-${callId}` : undefined
-        )
-    }
+  const graph = auditTask()<Graph>({ tools: facts })
+  facts.length = 0
+  ids.clear()
+  const descriptor = (t: Link) => {
+    const d = descriptions.get(t.seq)!
+    return t.child === null ? d : d.children![t.child]
   }
-  for (const [callId, results] of pendingResults) {
-    for (const result of results.slice(0, 20))
-      addDiagnostic(result.envelope, 'warning', 'TOOL_CALL_MISSING', `结果 ${callId} 没有可关联的调用`)
+  const tools: ToolActivity[] = []
+  for (const t of graph.tools) {
+    const d = descriptor(t)
+    const key = d.callId ?? (d.origin === 'event' ? 'event-' + d.name + '-' + t.seq : 'web-search-' + t.seq)
+    const target = t.target === null ? undefined : tools[t.target]
+    const sequence = t.seq + (t.child === null ? 0 : (t.child + 1) / 1000)
+    tools.push({
+      id: 'tool-' + key,
+      callId: d.callId,
+      executionId: target?.executionId ?? d.parentCallId ?? key,
+      turnId: d.turnId,
+      sequence,
+      name: d.name,
+      normalizedName: toolLeafName(d.name),
+      origin: d.origin,
+      category: t.category,
+      parentCallId: d.parentCallId,
+      continuationTargetId: target?.id,
+      logical: t.logical,
+      status: t.status,
+      sourceRefs: t.refs.map((n) => rows[n - 1].sourceRef),
+      startedAt:
+        t.start !== null
+          ? new Date(t.start).toISOString()
+          : d.origin !== 'event' && d.callId !== undefined
+            ? rows[t.seq - 1].record?.timestamp
+            : undefined,
+      endedAt: t.end === null ? undefined : rows[t.end - 1].record?.timestamp,
+      durationMs: t.duration ?? undefined,
+      durationSource: t.duration === null ? undefined : t.recorded ? 'recorded' : 'correlated'
+    })
   }
-  if (missingDiagnostics > 20 && envelopes[0])
-    addDiagnostic(
-      envelopes[0],
-      'info',
-      'TOOL_RESULT_MISSING_SUMMARY',
-      `另有 ${missingDiagnostics - 20} 个调用缺少可关联结果`
+  for (const [i, status] of graph.reads) {
+    const d = descriptor(graph.tools[i])
+    const tool = tools[i]
+    files.addToolCall(d.name, d.input, {
+      sequence: tool.sequence,
+      timestamp: rows[graph.tools[i].seq - 1].record?.timestamp,
+      callId: d.callId,
+      cwd: d.cwd,
+      sourceRefs: tool.sourceRefs
+    })
+    files.applyCallStatus(d.callId!, status)
+  }
+  for (const [seq, code, i] of graph.diagnostics) {
+    const t = code === 'TOOL_RESULT_MISSING_SUMMARY' || code === 'TOOL_CALL_MISSING' ? undefined : tools[i]
+    const id = t?.callId ?? toolCallId(recordPayload(rows[seq - 1].record!), seq)
+    const message =
+      code === 'TOOL_RESULT_MISSING_SUMMARY'
+        ? '另有 ' + i + ' 个调用缺少可关联结果'
+        : code === 'TOOL_CALL_MISSING'
+          ? '结果 ' + id + ' 没有可关联的调用'
+          : code === 'DUPLICATE_TOOL_CALL'
+            ? '调用 ID ' + id + ' 被重复使用'
+            : code === 'DUPLICATE_TOOL_RESULT'
+              ? '调用 ' + id + ' 出现多个结果'
+              : '调用 ' + id + ' 没有可关联的结果'
+    diagnostic(
+      seq,
+      code,
+      message,
+      t && isCommandTool(t.name) && code !== 'DUPLICATE_TOOL_CALL' ? 'process-' + id : undefined
     )
-
-  processTracker.settleUnfinished()
-  fileEvidence.markUnsettled('unknown')
-  diagnostics.push(...warnings)
-  const activity = buildSessionActivity(envelopes, tokenUsage, performance, analysis, execDecodes)
+  }
+  for (const [i, request] of requests.entries())
+    request.toolCallIds = graph.requests[i].map((n) => tools[n].id)
+  const activity = {
+    requests,
+    tools,
+    categories: graph.categories,
+    metrics: activityMetrics(requests, tools, performance, analysis)
+  }
+  const processes = graph.processes.map((link) => {
+    const d = descriptor(graph.tools[link.tool])
+    return renderProcess(link, tools, rows, results, d.command!, d.cwd)
+  })
   return {
-    source: { ...source, recordCount: envelopes.length },
+    source: { ...source, recordCount: rows.length },
     meta,
-    processes: processTracker.list(),
-    fileAudit: fileEvidence.result(),
     tokenUsage,
-    activity,
-    trajectory: buildTrajectory(envelopes, activity, execDecodes),
     performance,
-    diagnostics
+    activity,
+    processes,
+    trajectory: buildTrajectory(rows, activity, decoded),
+    fileAudit: files.result(),
+    diagnostics: diagnostics.concat(warnings)
   }
 }

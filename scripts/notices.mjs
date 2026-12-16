@@ -20,6 +20,7 @@ for (const pkg of packages.filter((p) => p.source).sort((a, b) => a.name.localeC
   const files = {
     MIT: [pkg.name === 'generic-array' ? 'LICENSE' : 'LICENSE-MIT'],
     'MIT/Apache-2.0': ['LICENSE-MIT'],
+    'Apache-2.0 OR MIT': ['LICENSE-MIT'],
     'MIT OR Apache-2.0': ['LICENSE-MIT'],
     'Unlicense OR MIT': ['LICENSE-MIT'],
     '(MIT OR Apache-2.0) AND Unicode-3.0': ['LICENSE-MIT', 'LICENSE-UNICODE'],

@@ -12,3 +12,4 @@ memchr.workspace = true
 
 sha2 = "0.10.9"
 base64 = "0.22.1"
+indexmap = "2.14.0"

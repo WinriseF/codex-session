@@ -185,7 +185,7 @@ try {
 
 使用 `createTimeline({ day, project, decodeExec })` 建立独立的时间线索引。默认按运行环境本地日期及规范化工作目录分组。可提供日期和项目回调。禁止执行日志代码。普通 `createSessionDatabase` 保留精确目录匹配和轻量分组索引，日期筛选使用时间线接口。
 
-- `createTimeline()` 默认动态加载随包提供的 Acorn 解析 exec 源码。传入 `decodeExec: false` 可禁用，传入自定义静态解析函数可覆盖。普通摘要和轻量数据库不会加载 Acorn。execCount 是外层 exec 记录数，opaqueExecs 是无法识别内层调用的记录数，后者只计外层执行。直接的 tools.name、字面量下标、立即调用的函数及 map、flatMap、forEach 内联回调按语法位置统计，不推断分支或循环实际运行次数。每段最多 1024 处，单个名称最多 1024 个 JS 字符。变量别名、运行时计算的成员名及普通函数体可能无法识别。不能从静态命中推断操作成功。
+- `createTimeline()` 默认动态加载随包提供的 Acorn 解析 exec 源码。传入 `decodeExec: false` 可禁用，传入自定义静态解析函数可覆盖。普通摘要和轻量数据库不会加载 Acorn。execCount 是外层 exec 记录数，opaqueExecs 是无法识别内层调用的记录数，后者只计外层执行。支持有限静态展开，包括常量、模板、解构、局部函数、数组 map/filter、Promise.all 和 for..of。单段最多保留 128 个调用，函数和循环共享 128 次展开预算，另限制输入和中间值。动态属性和无法确认的分支可能被跳过。不能从静态命中推断操作成功。
 - `await timeline.import([{sourceId, input, sizeBytes}])` 按顺序打开输入，逐文件原子替换。返回每个文件的物理大小、解压字节数、记录数、步骤数、回合数和诊断计数。complete 仅表示用量对账完整性，工具投影另看 truncatedFields 等字段。sizeBytes 可省略，默认取实际输入字节数。支持输入工厂、取消、进度及样本上限。失败时保留之前已提交的文件和当前文件的旧版。导入期间查询可见已提交的结果，其他写请求返回 ENGINE_BUSY。
 - `timeline.query(filter).storage` 和 `timeline.storageRanking({...filter, offset, limit})` 使用同一组选中文件。统计口径及分页限制与常驻数据库相同，支持日期范围。日期必须有效且起点不能晚于终点。
 - `await timeline.analyze(file)` 单遍分析用量、工具批次、关联来源、步骤窗口和回合。工具结果可先于调用到达，续接任务优先匹配显式标识，未提供标识时只关联同回合唯一运行中的命令。共享批次仅有一份耗时。缺少显式耗时时尝试通过时间戳关联，无法确定则保留 null。超长工具正文字段按 256 KiB 上限跳过，检查 truncatedFields、opaqueExecs 和 unlinkedContinuations 决定是否回退。

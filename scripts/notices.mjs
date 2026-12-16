@@ -47,6 +47,13 @@ lines.push(
   '',
   readFileSync('node_modules/acorn/LICENSE', 'utf8').trimEnd()
 )
+lines.push(
+  '',
+  '='.repeat(72),
+  'WinriseF/2025-blog-public 6e4cc13 / LICENSE',
+  '',
+  readFileSync('vendor/blog.LICENSE', 'utf8').trimEnd()
+)
 const file = 'THIRD_PARTY_NOTICES.txt'
 const content = lines.join('\n') + '\n'
 if (process.argv.includes('--write')) writeFileSync(file, content)

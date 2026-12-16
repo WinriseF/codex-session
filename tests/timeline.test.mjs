@@ -386,7 +386,7 @@ test('built-in static exec decoder sees call sites without evaluating logged sta
   )
   const a = await db.analyze(data)
   assert.equal(a.opaqueExecs, 0)
-  assert.deepEqual(a.executions[0].names, ['exec_command', 'read_file'])
+  assert.deepEqual(a.executions[0].names, ['exec_command', 'exec_command', 'read_file'])
   assert.equal(a.requests[0].toolExecutionCount, 1)
   const plain = await createTimeline({ decodeExec: false })
   assert.equal((await plain.analyze(data)).opaqueExecs, 1)
@@ -427,5 +427,37 @@ test('the static decoder binds a literal continuation handle among parallel comm
   assert.equal(a.executions.length, 2)
   assert.equal(a.executions[0].end, Date.parse(stamp(8)))
   assert.equal(a.executions[1].end, Date.parse(stamp(4)))
+  db.dispose()
+})
+
+test('bounded static expansion preserves logical call counts and shared wall time', async () => {
+  const db = await createTimeline()
+  const check = async (source, expected) => {
+    const a = await db.analyze(
+      bytes(
+        context(),
+        item(1, 'custom_tool_call', { name: 'exec', input: source, call_id: 'x' }),
+        result(7, 'x', {}),
+        step(8)
+      )
+    )
+    assert.deepEqual(a.executions[0].names, expected)
+    assert.equal(a.requests[0].toolCallCount, expected.length)
+    assert.equal(a.requests[0].toolExecutionCount, 1)
+    assert.equal(a.requests[0].toolDurationMs, 6)
+  }
+  await check("const read=path=>tools.read_file({path}); await read('a'); await read('b')", [
+    'read_file',
+    'read_file'
+  ])
+  await check(
+    "const files=[{path:'a'},{path:'b'},{path:'c'}]; await Promise.all(files.map(({path})=>tools.read_file({path})))",
+    Array(3).fill('read_file')
+  )
+  await check(
+    'for(const n of [1,2]){const r=await tools.lookup({n}); if(!r.missing) await tools.inspect({n})}',
+    ['lookup', 'inspect', 'lookup', 'inspect']
+  )
+  await check("let a=['a'];" + 'a=a.concat(a);'.repeat(32) + 'tools.fake({a})', ['exec'])
   db.dispose()
 })

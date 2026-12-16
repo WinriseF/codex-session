@@ -1,4 +1,4 @@
-import { buildPowerShell } from './build-powershell.mjs'
+import { buildGrammars } from './build-grammars.mjs'
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -56,15 +56,10 @@ copyFileSync(join(release, 'codex_session_compression.wasm'), 'dist/zstd.wasm')
 copyFileSync('node_modules/acorn/dist/acorn.mjs', 'dist/acorn.js')
 
 mkdirSync('dist/audit', { recursive: true })
-for (const [input, output] of [
-  ['web-tree-sitter/web-tree-sitter.js', 'runtime.js'],
-  ['web-tree-sitter/web-tree-sitter.wasm', 'web-tree-sitter.wasm'],
-  ['tree-sitter-bash/tree-sitter-bash.wasm', 'tree-sitter-bash.wasm'],
-  ['tree-sitter-batch/tree-sitter-batch.wasm', 'tree-sitter-batch.wasm']
-])
-  copyFileSync(join('node_modules', input), join('dist/audit', output))
+copyFileSync('node_modules/web-tree-sitter/web-tree-sitter.wasm', 'dist/audit/web-tree-sitter.wasm')
+copyFileSync('node_modules/web-tree-sitter/web-tree-sitter.js', 'dist/audit/runtime.js')
 
 // The package contains no source maps or development paths.
 const runtime = 'dist/audit/runtime.js'
 writeFileSync(runtime, readFileSync(runtime, 'utf8').replace(/^\/\/# sourceMappingURL=.*$/m, ''))
-buildPowerShell(rustc('--print', 'sysroot'), host)
+buildGrammars(rustc('--print', 'sysroot'), host)

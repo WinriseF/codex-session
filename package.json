@@ -36,7 +36,7 @@
     "test:large": "node scripts/check-large.mjs",
     "test:package": "node scripts/check-package.mjs",
     "bench": "node scripts/benchmark.mjs",
-    "verify": "npm test && npm run test:large && npm run test:package && node scripts/notices.mjs",
+    "verify": "npm test && node scripts/check-grammars.mjs && npm run test:large && npm run test:package && node scripts/notices.mjs",
     "bench:js": "node scripts/compare-js.mjs",
     "bench:profile": "node scripts/profile.mjs",
     "bench:compression": "node scripts/bench-compression.mjs",

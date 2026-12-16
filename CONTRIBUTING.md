@@ -2,7 +2,7 @@
 
 Start with [goals](GOALS.md), the [roadmap](ROADMAP.md) and the [acceptance matrix](docs/validation.md). The checkout currently targets Rust 1.99, Node.js 24 and npm 11.19.1. Cargo.lock and package-lock.json pin dependencies. The SDK uses a small direct WebAssembly ABI.
 
-Building from source needs Clang with a wasm32 target. The pinned rustup toolchain supplies llvm-ar and rust-lld. The build compiles the PowerShell grammar from the pinned npm sources. The package includes the two core binaries, the Tree-sitter runtime and all three grammars.
+Building from source needs Clang with a wasm32 target. The pinned rustup toolchain supplies llvm-ar and rust-lld. The build compiles all three shell grammars from the pinned npm sources. The package includes the two core binaries, the Tree-sitter runtime and all three grammars.
 
 ## Local verification
 
@@ -21,7 +21,7 @@ npm run bench:database
 npm run bench:js
 ```
 
-`npm run verify` runs `npm test`, `npm run test:large`, `npm run test:package` and the dependency notice check in order. The first step builds the release WASM and TypeScript declarations. The large test generates chunks in memory. The package check installs a tarball in a temporary project with npm offline, serves the installed files on loopback and compares results to the native Rust example. It also runs the documented JS examples against the installed package and tests the included Worker demo. `npm run bench` separately times native Rust, Node, desktop Chrome and a module Worker. The profile command times copying, parsing, finalization and decoding separately on synthetic inputs. No command publishes anything. For an incremental rebuild use `npm run build`.
+`npm run verify` runs `npm test`, the upstream grammar comparison, `npm run test:large`, `npm run test:package` and the dependency notice check in order. The first step builds the release WASM and TypeScript declarations. The large test generates chunks in memory. The package check installs a tarball in a temporary project with npm offline, serves the installed files on loopback and compares results to the native Rust example. It also runs the documented JS examples against the installed package and tests the included Worker demo. `npm run bench` separately times native Rust, Node, desktop Chrome and a module Worker. The profile command times copying, parsing, finalization and decoding separately on synthetic inputs. No command publishes anything. For an incremental rebuild use `npm run build`.
 
 For style and lints use `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `npx --no-install prettier --check src scripts examples tests/*.mjs`. The minimal Rust profile may need the rustfmt and clippy components.
 

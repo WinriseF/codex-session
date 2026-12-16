@@ -192,6 +192,8 @@ try {
 - `timeline.query(filter).storage` 和 `timeline.storageRanking({...filter, offset, limit})` 使用同一组选中文件。统计口径及分页限制与常驻数据库相同，支持日期范围。日期必须有效且起点不能晚于终点。
 - `storage.top5Bytes` 和 `storage.top10Bytes` 按命中文件从大到小统计。给 `storageRanking` 传入 `order` 可按 largest（默认）、smallest、steps、duration、tokens、newest 或 oldest 排序，排序后再分页。
 - `await timeline.analyze(file)` 单遍分析用量、工具批次、关联来源、步骤窗口和回合。工具结果可先于调用到达，续接任务优先匹配显式标识，未提供标识时只关联同回合唯一运行中的命令。共享批次仅有一份耗时。缺少显式耗时时尝试通过时间戳关联，无法确定则保留 null。超长工具正文字段按 256 KiB 上限跳过，检查 truncatedFields、opaqueExecs 和 unlinkedContinuations 决定是否回退。
+- 单文件 `analysis.activity` 与 `analysis.performance` 给出完整会话的活动及性能汇总。详情步骤的推理条数、助手消息和起始记录按回合分别结算。没有时间证据的批次仍计入执行次数。
+- `timeline.query(filter)` 的 `cacheRate` 等于缓存输入除以总输入。`outputPerStep` 使用命中回合的输出量除以对应步骤数。分母为零时返回 null。项目键由适配器提供，Rust 对每份文件决定唯一存储归属，项目 Token 仍按步骤拆分。
 - `timeline.put(timelineFile(id, analysis))` 提交或替换文件，也可用缓存中的 TimelineFile 恢复。单文件关联最多收集 25 万条事件，事件 JSON 字符总量上限为 48 × 1024²。单次命令上限 64 MiB，索引按编码大小限 128 MiB、最多一万个文件。调用 `query({ dateFrom, dateTo, project, model, minBytes, maxBytes })` 按闭区间日期查询，字节上界不含，未分配量只在未指定日期、模型及项目时加入。分位数由命中的原始样本重算。文件按时间跨度入选，每个命中文件只计算一次存储量。
 - `timeline.follow(id)` 为已验证只追加的来源保留一个解析实例。按已解压偏移调用 `append(offset, suffix)`，解析末行快照并原子替换索引。不要让多个写入者共用同一 ID。对账和关联仍基于已收集的全部证据。读取失败后丢弃跟踪器并重建。跟踪器与时间线各自调用 dispose。追加期间其他写请求返回 ENGINE_BUSY。若首条无换行记录被后缀破坏且无其他可识别记录，撤销该跟踪器的临时摘要，返回 null。
 - `decodeInput(input, { signal })` 逐块返回独立字节数组，用于需要按解压偏移读取的详情快照。对任意外部归档建议显式设置 maxDecodedBytes。
@@ -255,6 +257,24 @@ console.log(result.tokenUsage.total.total, result.trajectory.length, coverage)
 - 两个入口都返回 result 和 coverage。检查 truncatedFields、opaqueExecs、unlinkedContinuations 和 unlinkedResults。静态识别有上限，未知状态不能当作执行成功。默认启用 Bash、PowerShell 和 CMD 分析，按需加载本地 Tree-sitter 资源。shellBaseUrl 可指定以斜杠结尾的可信资源目录。设置 shell 为 false 可跳过命令语法解析及相关文件推断。
 - `estimateApiCost(result.tokenUsage, catalog, fallbackModel)` 按调用方提供的 PriceCatalog 估算费用。用量不完整、模型缺价或无法对账时返回 undefined。
 - `verifyCompaction(file, { edits: 'audit' })` 返回编辑副本 blob、报告 report、记录大小 sizes、逐项 checks 和汇总结论 equal。也支持 deep 或自定义 Edits。精简可能删除内容。equal 只说明选定检查通过。要求原件可还原时使用根入口的 CSAR1 归档，并保留源文件。
+
+### 详情搜索
+
+使用 `/audit` 的 `searchTrace(snapshot, query, signal?)` 做一次搜索，返回命中行号。需要反复输入关键词时，调用 `await createTraceIndex(snapshot, { signal, maxBytes })`。两者按可展示字段分别做 Unicode 小写字面匹配，跳过推理和替换历史。同一行只命中一次，关键词可以跨输入页，不能跨字段。
+
+```ts
+import { createTraceIndex } from '@winrisef/codex-session/audit'
+
+const index = await createTraceIndex(snapshot)
+try {
+  const { total, lines } = index.search('git status', { offset: 0, limit: 20 })
+  console.log(total, lines)
+} finally {
+  index.dispose()
+}
+```
+
+索引只读取一次，WASM 常驻小写字段和位置，每次查询线性扫描字段。默认预算 64 MiB，可提高到 512 MiB，按内容与字段表的逻辑字节数计。该预算不限制进程峰值。超过预算报 RESOURCE_LIMIT，适合改用单次搜索。offset 从零开始，limit 默认 100，最多 10,000，传 0 只返回总数。释放后查询报 DISPOSED。快照变化需重新建索引。
 
 ### 详情资源限制
 

@@ -30,6 +30,7 @@ npm run demo
 | 一次处理多个文件 | [`summarizeMany(inputs)`](docs/api.md#多文件处理) | 最多两个任务，按完成顺序返回 |
 | 反复筛选、排行和查看明细 | [`createSessionDatabase()`](docs/api.md#常驻多会话查询) | 摘要与步骤保留在 WASM 内存中 |
 | 按日期、项目和模型汇总用量、性能、工具区间和存储 | `createTimeline()` → `import`、`query`、`storageRanking` | 规范化的统计样本常驻 WASM |
+| 在详情快照中反复搜索 | 详情入口的 `createTraceIndex(snapshot)` | 常驻 WASM，按页返回行号，用完调用 dispose |
 | 搜索消息和定位已确认的文件操作 | `inspectTrace(input, {query})` | 记录位置、显式读取与成功补丁证据 |
 | 审计工具关系、命令、补丁和费用 | [独立详情入口](docs/api.md#单会话审计) `@winrisef/codex-session/audit` | JS 保留关联结果，`parseDetail` 还保留解压快照 |
 | 验证精简后的 JSONL 副本 | 详情入口的 `verifyCompaction` | 解压文件和对照结果 |

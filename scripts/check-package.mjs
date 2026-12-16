@@ -75,10 +75,13 @@ try {
     `
     import {createEngine, createSessionDatabase, createSessionTail, summarizeMany, type Summary} from '@winrisef/codex-session'
     import {createTimeline, type TimelineImport,inspectTrace,type TraceReport} from '@winrisef/codex-session'
-    import {parseDetail,verifyCompaction, type SessionParseResult} from '@winrisef/codex-session/audit'
+    import {parseDetail,verifyCompaction,createTraceIndex, type TraceIndex, type SessionParseResult} from '@winrisef/codex-session/audit'
     declare const wasm: WebAssembly.Module
     declare const file: File
     const detail:SessionParseResult=(await parseDetail(file)).result
+    const search:TraceIndex = await createTraceIndex(file)
+    const hitCount:number = search.search("hello",{limit:0}).total
+    search.dispose()
     const equal:boolean=(await verifyCompaction(file)).equal
     const trace:TraceReport = await inspectTrace(file,{wasm,query:'hello'})
     const timeline = await createTimeline({wasm})
@@ -159,12 +162,20 @@ try {
           const timeline = await createTimeline()
           const nested=await timeline.analyze(new Blob([JSON.stringify({type:'response_item',payload:{type:'custom_tool_call',name:'exec',input:'await tools.read_file({})'}})]))
           if(nested.execCount!==1||nested.executions[0].names[0]!=='read_file')throw Error('exec')
-          timeline.put(timelineFile('one',await timeline.analyze(file)))
-          if(timeline.query().total.total!==150)throw Error('timeline')
+          const single=await timeline.analyze(file)
+          timeline.put(timelineFile('one',single))
+          const dashboard=timeline.query()
+          if(dashboard.total.total!==150||dashboard.cacheRate!==20/120||dashboard.outputPerStep!==30)throw Error('timeline')
+          if(single.activity.visibleOutputTokens!==20||single.performance.requestCount!==1)throw Error('single metrics')
           const [report]=await timeline.import([{sourceId:'two',input:file}])
           if(report.stepCount!==1 || timeline.query().storage.totalBytes!==file.size*2 || timeline.storageRanking({offset:1})[0].sourceId!=='two')throw Error('timeline import')
           timeline.dispose()
-          const pack=await createArchive([{id:'one',blob:file}])
+          const uri='data:image/png;base64,YWJj'
+          const media=new File([JSON.stringify({type:'compacted',payload:{replacement_history:[{image_url:uri}]}})],'picture.jsonl')
+          const scan=await audit.scanSessionCompression(media)
+          if(scan.rules.find(r=>r.id==='inline-media').candidateBytes!==uri.length||audit.presetPlan(scan.rows,'deep').get(1)?.length!==2)throw Error('compaction rules')
+          const pack=await createArchive([{id:'one',blob:file},{id:'a',blob:media},{id:'b',blob:media}])
+          if(pack.duplicateBytes!==uri.length)throw Error('shared image')
           const [restored]=await restoreArchive(pack.blob)
           if(await restored.blob.text()!==await file.text())throw Error('archive')
           const headers=await Array.fromAsync(indexedRecords(restored.blob))

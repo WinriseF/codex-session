@@ -6,19 +6,29 @@
 
 这里固定的是行为基线。博客尚未接入 SDK。下述迁移步骤供以后评估。新仓库不通过相对路径导入博客、不把真实历史作为测试数据，也不要求使用者取得博客检出目录。
 
-## 迁移清单
+## 15 项计算职责
 
-下表源码路径相对 `src/lib/codex-session/`，测试路径相对 `tests/codex-session/`。
+把原先七组对照按计算职责展开。编号用于验收，同一套 Rust 核心由多个入口复用。第一列的文件在参考仓库 `src/lib/codex-session/` 下。Rust 路径相对 `crates/session-core/src/`，测试列对应 SDK 的 `tests/*.test.mjs`。各行还需要运行时适配器，应用只需使用公开的 npm 接口。
 
-| 顺序 | 现有实现 | SDK 交付 | 参考测试 |
+| 编号与参考 JS | Rust / WASM 计算 | SDK 的 TS 或平台职责 | 回归测试 |
 | --- | --- | --- | --- |
-| 1 | `jsonl-reader.ts`、`record-utils.ts` | 分块读取、记录边界、错误恢复 | `jsonl-reader.test.ts` |
-| 2 | `session-metadata.ts`、`summary-parser.ts` | 字段提取、会话身份、分支与模型 | `summary-parser.test.ts` |
-| 3 | `token-usage.ts` | 步骤配对、计数来源、完整性 | `token-usage.test.ts` |
-| 4 | `activity-analysis.ts`、`tool-record.ts`、`process-tracker.ts`、`performance.ts` | 工具关联、并行区间、首响应与回合耗时 | `activity-analysis.test.ts`、`performance.test.ts`、`parser.test.ts` |
-| 5 | `collection.ts`、`storage.ts`、`performance.ts` | 从摘要计算分组统计、分位数、速率和文件占用 | `collection.test.ts`、`performance.test.ts` |
-| 6 | `trajectory.ts`、`trajectory-reader.ts`、`file-evidence.ts`、`patch-analysis.ts` | 轨迹、按需下钻、读写证据 | `trajectory.test.ts`、`file-evidence.test.ts`、`patch-analysis.test.ts` |
-| 7 | `archive/`、`session-compression.ts` | 存储诊断、媒体位置、归档校验 | `archive.test.ts`、`archive-audit.test.ts`、`session-compression.test.ts` |
+| 01 输入 · jsonl-reader | reader 分块校验、定位、恢复。浏览器 zstd.wasm 解码 | 流、取消、Gzip 和 Node 原生 Zstd | sdk、compression |
+| 02 元数据 · session-metadata / summary-parser | analysis 提取身份、模型、项目目录、继承关系和记录构成 | 输入身份与错误提示 | inspection、sdk |
+| 03 用量 · token-usage | analysis/usage 对账、累计回退、可见输出与未分配差额 | 将步骤映射到旧字段 | differential、sdk |
+| 04 响应性能 · performance | timeline/activity 和 timeline 关联回合、首响应、分位数、端到端速率 | 日期解析和显示 | timeline、inspection |
+| 05 步骤活动 · activity-analysis / parser | timeline/activity 裁剪并行区间，audit/tools 分配消息、推理条目和步骤工具 | 提交轻量标记并还原时间字符串 | timeline、audit |
+| 06 工具与进程 · exec-parser / tool-record / process-tracker | audit/tools 和 timeline/activity 判断命令与续接，关联乱序结果、执行批次、进程状态 | Acorn 静态展开，提取结果头、句柄和预览 | audit、timeline |
+| 07 Shell · shell-analysis / command-semantics | Tree-sitter WASM 生成语法树，audit/command 分词、判断类别与子命令 | 遍历树、选择方言、生成摘要 | audit、check-grammars.mjs |
+| 08 文件证据 · file-evidence / patch-analysis | audit/files 与 patch 展开路径、归并读写和移动、统计增删 | 还原 diff 原文、来源和显示顺序 | audit、trace |
+| 09 轨迹 · trajectory | audit/trajectory 按回合配对镜像、排序和建立父子关系 | 组装预览、附件和跳转目标 | audit |
+| 10 搜索与下钻 · trajectory-reader / detail | trace 和 audit/search 按字段匹配、行号去重、常驻分页 | 选择可见字段、按字节切片和展示原文 | trace、audit |
+| 11 多会话 · collection / summary-parser | database 与 timeline 常驻索引、模型日期筛选、项目主归属、分组和增量替换 | 输入版本、时区与项目键，验证追加保证 | database、timeline、tail、refresh |
+| 12 文件存储 · storage | database 与 timeline 分桶、P50/P95、大文件、前五/前十占用及七种排序 | 提供物理大小、选择筛选条件 | database、timeline |
+| 13 费用 · api-cost | audit/pricing 匹配别名与上下文分档、核算单步与累计费用 | 使用方传入价格，SDK 验证输入 | audit |
+| 14 媒体与原件归档 · archive 的扩展 | media 和 media/archive 计算双哈希、重复距离、跨文件复用、清单与还原校验 | 按范围组装 Blob 并校对整文件摘要 | archive |
+| 15 精简副本 · archive / session-compression | audit/archive 配对、判断规则、累计候选字节、生成预设、核对工具拓扑与空间分布 | 识别字段、保留选择、改写、对照正文、导出 JSONL 或 Markdown | audit |
+
+`npm run verify` 同时运行上述 SDK 测试、语法树对照、大流和安装包检查。安装包的 Worker 使用独立的时间线与详情搜索实例。多会话列表无需建立全文索引，搜索结束后应释放单独的索引。
 
 ## 不可丢失的行为
 
@@ -32,7 +42,7 @@
 
 ## 多会话计算边界
 
-`summarizeMany` 按文件返回结果。`createSessionDatabase` 已支持常驻摘要、按模型与目录聚合 Token、存储统计和分页查询。需要日期筛选时，宿主可在 Worker 中使用 `createTimeline` 的 import、query 和 storageRanking，日期、项目归一化及静态嵌套调用分析均可使用默认实现或由宿主覆盖。
+`summarizeMany` 按文件返回结果。`createSessionDatabase` 已支持常驻摘要、按模型与目录聚合 Token、存储统计和分页查询。需要日期筛选时，宿主可在 Worker 中使用 `createTimeline` 的 import、query 和 storageRanking，日期、项目键及静态嵌套调用分析均可使用默认实现或由宿主覆盖。
 
 1. 单文件读取时，Rust 投影字段和对账，TypeScript 生成轻量事件，Rust 关联回合和执行批次。适配器把步骤及回合写入可恢复摘要。
 2. 导入结束后，Worker 将摘要写入常驻索引，只向 UI 发送文件卡片和汇总。筛选时按文件、步骤、回合分别计算。仅移动日期范围时复用全时段图表，替换文件时使缓存失效。
@@ -46,7 +56,7 @@
 
 ## 留在宿主的内容
 
-`src/app/toolbox/codex-session/` 的页面、筛选交互、图表、虚拟列表、目录授权、缓存更新、文件下载和价格配置都保留。目录中的每个实际文件只统计一次，存储口径使用导入文件的实际字节数，压缩文件按压缩后的大小计。跨项目文件的唯一主项目归属由宿主决定。
+`src/app/toolbox/codex-session/` 的页面、筛选交互、图表、虚拟列表、目录授权、缓存更新、文件下载和价格配置都保留。目录中的每个实际文件只统计一次，存储口径使用导入文件的实际字节数，压缩文件按压缩后的大小计。宿主指定项目键。Rust 优先使用文件项目，未知时按已知项目的步骤数归属，并列时取最先达到最高计数的项目。
 
 SDK 默认用随包提供的 Acorn 按参考实现的规则静态展开嵌套工具调用，可用 decodeExec 提供宿主策略。根入口的 inspectTrace 仅确认有明确成功证据的 read_file 和补丁事件。需要镜像合并、命令分类、续接、完整轨迹和文件证据时，使用[单会话审计](api.md#单会话审计)。对应的 `/audit` 子入口还提供费用计算、精简副本检查和 Markdown 导出。宿主提供价格表、交互和显示策略。
 

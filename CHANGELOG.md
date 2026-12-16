@@ -4,6 +4,8 @@
 
 This local preview supports Node.js and desktop module Workers. The package is private. No registry release has been made.
 
+- Add single-session activity and performance, timeline cacheRate and outputPerStep, and a disposable createTraceIndex for repeated detail searches.
+- Compute primary project attribution, request message counts, shell tokenization, patch grouping, image reuse, CSAR1 plans and compaction presets in Rust. Preserve the existing archive byte layout.
 - Move tool and process joins, message ordering, command classification, read evidence, cost calculations and compaction checks into Rust. Keep audit state separate from resident queries.
 - Compile pinned Bash, PowerShell and Batch lexers as smaller functions. Check syntax tree shapes and source ranges against upstream binaries.
 - Add the optional `/audit` entry for streaming detail, source inspection, tool and message relationships, shell commands, patch counts, caller-supplied prices and JSONL compaction checks.

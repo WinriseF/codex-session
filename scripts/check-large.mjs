@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { performance } from 'node:perf_hooks'
-import { createEngine, createSessionDatabase, createSessionTail } from '../dist/index.js'
+import { createEngine, createSessionDatabase, createSessionTail, inspectTrace } from '../dist/index.js'
 
 const wasm = await WebAssembly.compile(await readFile(new URL('../dist/session.wasm', import.meta.url)))
 const mib = 1024 ** 2
@@ -169,3 +169,9 @@ try {
 } finally {
   WebAssembly.Instance = Instance
 }
+
+const trace = await inspectTrace(giantLine(), { wasm, query: 'absent' })
+assert.equal(trace.bytesRead, next + marker.length)
+assert.equal(trace.recordCount, 2)
+assert.equal(trace.truncatedRecords, 0)
+assert.equal(trace.matchingMessages, 0)

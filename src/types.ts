@@ -241,3 +241,18 @@ export interface SessionDatabase {
   clear(): void
   dispose(): void
 }
+
+export interface TraceReport {
+  bytesRead: number
+  recordCount: number
+  invalidRecords: number
+  truncatedRecords: number
+  matchingMessages: number
+  messages: { source: Location; role: 'user' | 'assistant' }[]
+  files: {
+    source: Location
+    result: Location | null
+    operation: 'read' | 'add' | 'update' | 'delete'
+    path: string
+  }[]
+}

@@ -14,6 +14,7 @@ enum Mode {
     Summary(Box<Analyzer>),
     Index(Box<Reader>),
     Headers(Box<Reader>),
+    Trace(Box<codex_session_core::trace::Trace>),
 }
 
 struct Bridge {
@@ -74,6 +75,19 @@ pub extern "C" fn begin_inspect(diagnostics: u32) -> *const u8 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn begin_trace(len: usize, max: usize) -> i32 {
+    respond(|b| {
+        b.output.clear();
+        let bytes = b.input.get(..len).ok_or(Error::Limit)?;
+        let query = str::from_utf8(bytes).map_err(|_| Error::Limit)?;
+        b.task = Some(Mode::Trace(Box::new(
+            codex_session_core::trace::Trace::new(query, max)?,
+        )));
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn begin_headers() -> *const u8 {
     start(Mode::Headers(Box::new(Reader::headers())), true)
 }
@@ -125,6 +139,15 @@ impl Bridge {
         let bytes = self.input.get(..len).ok_or(Error::Limit)?;
         self.output.clear();
         self.task = match self.task.take().ok_or(Error::Limit)? {
+            Mode::Trace(mut trace) => {
+                trace.push(bytes)?;
+                if last {
+                    serde_json::to_writer(&mut self.output, &trace.finish()?).unwrap();
+                    None
+                } else {
+                    Some(Mode::Trace(trace))
+                }
+            }
             Mode::Headers(reader) => {
                 index::headers(reader, bytes, last, &mut self.output)?.map(Mode::Headers)
             }

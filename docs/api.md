@@ -215,3 +215,18 @@ try {
   timeline.dispose()
 }
 ```
+
+## 消息定位与文件证据
+
+`await inspectTrace(input, { query, maxMatches, signal, onProgress, wasm })` 在 Rust 中单遍扫描。支持与摘要相同的流、Gzip 和 Zstd 输入。按 Unicode 小写后的字面子串搜索 user、assistant 消息及 user_message、agent_message 事件。query 为空时匹配所有非空可见消息。按物理记录返回位置，镜像事件分别保留。跳过推理密文、图片和历史替换快照。query 最多 4096 个 UTF-8 字节。matchingMessages 为命中行数，messages 默认最多返回 1000 条，可设为 0 到 100000。
+
+files 独立于搜索条件。仅关联具有唯一 call_id 且有结构化成功结果的 read_file，允许结果先到。补丁要求 patch_apply_end 带有明确成功标记及 changes 映射，支持 add、update、delete。不会从正文、Shell 命令或搜索命中推断访问。路径仅作不可信标签。source 指向读取调用或补丁事件，result 指向读取结果。所有位置均相对解压后的 JSONL。
+
+消息文本、拼接内容和参数以 256 KiB 为上限，单个补丁最多保留 1024 个路径，路径键原文最多 256 字节。检查 truncatedRecords 和 invalidRecords 以识别不完整结果。文件证据和关联标识使用 16 MiB 逻辑预算，超限返回 RESOURCE_LIMIT。
+
+```js
+import { inspectTrace } from '@winrisef/codex-session'
+const line = JSON.stringify({type: 'event_msg', payload: {type: 'user_message', message: 'Hello'}})
+const report = await inspectTrace(new Blob([line]), {query: 'hello'})
+console.log(report.messages[0].source.line)
+```

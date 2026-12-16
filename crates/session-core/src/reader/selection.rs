@@ -9,6 +9,7 @@ pub(crate) enum Selection {
     Combined,
     Timeline,
     Headers,
+    Trace,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -23,6 +24,7 @@ pub(super) enum Scope {
     Tool,
     Timing,
     Blocks,
+    Changes,
     Origin,
     Skip,
 }
@@ -38,7 +40,34 @@ impl Scope {
         match self {
             Self::Root => keys!("type" | "timestamp" | "payload"),
             Self::Item => keys!("type"),
-            Self::Blocks => None,
+            Self::Blocks | Self::Changes => None,
+            Self::Payload if selection == Selection::Trace => keys!(
+                "type"
+                    | "role"
+                    | "message"
+                    | "content"
+                    | "changes"
+                    | "name"
+                    | "call_id"
+                    | "arguments"
+                    | "input"
+                    | "success"
+                    | "status"
+                    | "is_error"
+                    | "exit_code"
+                    | "output"
+                    | "result"
+            ),
+            Self::Tool if selection == Selection::Trace => keys!(
+                "type"
+                    | "text"
+                    | "path"
+                    | "file_path"
+                    | "success"
+                    | "status"
+                    | "is_error"
+                    | "exit_code"
+            ),
             // Only the first nested result envelope contributes timing.
             // Do not recursively retain arbitrary data/output object trees.
             Self::Timing => keys!("wall_time_seconds" | "wallTimeSeconds"),
@@ -137,7 +166,8 @@ impl Scope {
             )
             | (Self::Blocks, _) => Self::Tool,
             (Self::Tool, "output" | "result" | "data") => Self::Timing,
-            (Self::Payload, "item") => Self::Item,
+            (Self::Payload, "changes") => Self::Changes,
+            (Self::Changes, _) | (Self::Payload, "item") => Self::Item,
             (Self::Payload, "git") => Self::Git,
             (Self::Payload, "thread_source") => Self::Thread,
             (Self::Payload, "source" | "originator") => Self::Origin,
@@ -155,6 +185,26 @@ impl Scope {
 pub(crate) struct Fields(Vec<(&'static str, FieldValue)>);
 
 impl Fields {
+    // A patch is a map keyed by untrusted path strings. Retain only a
+    // bounded list of path and operation pairs, never the diff bodies.
+    pub(super) fn change(&mut self, path: String, op: &str) {
+        if !self.0.iter().any(|(k, _)| *k == "changes") {
+            self.insert(
+                "changes",
+                FieldValue::Scalar(Value::Object(Default::default())),
+            );
+        }
+        if let Some((_, FieldValue::Scalar(Value::Object(paths)))) =
+            self.0.iter_mut().find(|(k, _)| *k == "changes")
+        {
+            if paths.len() < 1024 {
+                paths.insert(path, Value::String(op.into()));
+            } else {
+                self.insert("_truncated", FieldValue::Scalar(Value::Bool(true)))
+            }
+        }
+    }
+
     pub(super) fn append_text(&mut self, text: &str, limit: usize) {
         if let Some((_, FieldValue::Scalar(Value::String(body)))) =
             self.0.iter_mut().find(|(key, _)| *key == "text")

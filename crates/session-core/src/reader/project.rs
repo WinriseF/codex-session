@@ -38,6 +38,22 @@ struct Frame {
     phase: Phase,
     key: Option<&'static str>,
     fields: Fields,
+    path: Option<String>,
+}
+
+impl Frame {
+    fn select(&mut self, key: Option<&str>, selection: Selection) {
+        if self.scope == Scope::Changes {
+            self.path = key.map(str::to_owned);
+            if self.path.is_none() {
+                self.fields
+                    .insert("_truncated", FieldValue::Scalar(Value::Bool(true)));
+            }
+        } else {
+            self.key = key.and_then(|k| self.scope.select(k, selection));
+        }
+        self.phase = Phase::Colon;
+    }
 }
 
 #[derive(Clone, Default)]
@@ -83,9 +99,20 @@ impl Projection {
 
     fn accept(&mut self, value: FieldValue) {
         if let Some(parent) = self.stack.last_mut() {
-            if parent.scope == Scope::Blocks {
+            if parent.scope == Scope::Changes {
+                if let Some(path) = parent.path.take()
+                    && let Some(op @ ("add" | "delete" | "update")) = value["type"].as_str()
+                {
+                    parent.fields.change(path, op)
+                }
+            } else if parent.scope == Scope::Blocks {
                 // Result headers and process handles can be in separate blocks.
-                if let Some(text) = value["text"].as_str().or(value.as_str()) {
+                let visible = self.selection != Selection::Trace
+                    || matches!(
+                        value["type"].as_str(),
+                        None | Some("text" | "input_text" | "output_text")
+                    );
+                if visible && let Some(text) = value["text"].as_str().or(value.as_str()) {
                     parent.fields.append_text(text, MAX_TOOL_TEXT);
                 }
                 if value.get("_truncated").is_some() {
@@ -151,12 +178,12 @@ impl Projection {
         let text = || str::from_utf8(bytes).map_err(|_| Syntax);
         if key {
             let frame = self.stack.last_mut().ok_or(Syntax)?;
-            frame.key = if keep && bytes.len() <= MAX_KEY {
-                frame.scope.select(text()?, self.selection)
+            let name = if keep && bytes.len() <= MAX_KEY {
+                Some(text()?)
             } else {
                 None
             };
-            frame.phase = Phase::Colon;
+            frame.select(name, self.selection);
         } else if keep && !(self.selection == Selection::Index && self.stack.len() > 1) {
             self.accept(FieldValue::Scalar(Value::String(text()?.to_owned())));
         } else {
@@ -218,12 +245,21 @@ impl Projection {
         // must not change the diagnostic just because it shares this chunk.
         let tool_text = keep
             && !key
-            && self.selection == Selection::Timeline
+            && matches!(self.selection, Selection::Timeline | Selection::Trace)
             && self.stack.last().is_some_and(|frame| {
                 frame.scope == Scope::Blocks
                     || matches!(
                         frame.key,
-                        Some("arguments" | "input" | "output" | "result" | "params" | "text")
+                        Some(
+                            "arguments"
+                                | "input"
+                                | "output"
+                                | "result"
+                                | "params"
+                                | "text"
+                                | "content"
+                                | "message"
+                        )
                     )
             });
         let max = if tool_text { MAX_TOOL_TEXT } else { MAX_FIELD };
@@ -268,19 +304,18 @@ impl Projection {
         }
         if key {
             let frame = self.stack.last_mut().ok_or(Syntax)?;
-            frame.key = if !keep {
-                None
+            if !keep {
+                frame.select(None, self.selection);
             } else if self.bytes.contains(&b'\\') {
                 self.bytes.push(b'"');
                 let name: String = serde_json::from_slice(&self.bytes).map_err(|_| Syntax)?;
-                frame.scope.select(&name, self.selection)
+                frame.select(Some(&name), self.selection);
             } else {
-                frame.scope.select(
-                    str::from_utf8(&self.bytes[1..]).map_err(|_| Syntax)?,
+                frame.select(
+                    Some(str::from_utf8(&self.bytes[1..]).map_err(|_| Syntax)?),
                     self.selection,
                 )
-            };
-            frame.phase = Phase::Colon;
+            }
         } else if keep
             && self.selection == Selection::Index
             && self.stack.len() > 1
@@ -355,7 +390,10 @@ impl Projection {
                         if key {
                             f.scope != Scope::Skip
                         } else {
-                            f.key.is_some() || f.scope == Scope::Blocks
+                            f.scope == Scope::Blocks
+                                || (f.key.is_some()
+                                    && !(self.selection == Selection::Trace
+                                        && matches!(f.key, Some("output" | "result"))))
                         }
                     });
                     self.bytes.clear();
@@ -364,12 +402,14 @@ impl Projection {
                 }
                 (Value | ArrayStart, b'{' | b'[') => {
                     let scope = if ch == b'[' {
-                        if self.selection == Selection::Timeline
-                            && frame.as_ref().is_some_and(|f| {
-                                f.scope == Scope::Payload
-                                    && matches!(f.key, Some("output" | "result"))
-                            })
-                        {
+                        if frame.as_ref().is_some_and(|f| {
+                            f.scope == Scope::Payload
+                                && matches!(
+                                    (self.selection, f.key),
+                                    (Selection::Timeline, Some("output" | "result"))
+                                        | (Selection::Trace, Some("content" | "message"))
+                                )
+                        }) {
                             Scope::Blocks
                         } else {
                             Scope::Skip
@@ -387,6 +427,7 @@ impl Projection {
                         phase: if array { ArrayStart } else { ObjectStart },
                         key: None,
                         fields: Fields::default(),
+                        path: None,
                     });
                 }
                 (Value | ArrayStart, b'-' | b'0'..=b'9' | b'n' | b'f' | b't') => {

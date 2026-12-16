@@ -7,6 +7,7 @@ import {
   type Input,
   type IndexRecord,
   type Options,
+  type TraceReport,
   type ManyOptions,
   type SessionInput,
   type SessionResult,
@@ -300,4 +301,32 @@ export async function* indexedRecords(
     }
   options.onProgress?.(scheduler.bytesRead)
   check(signal)
+}
+
+/** Locate visible message text and explicitly confirmed file operations in one pass. */
+export async function inspectTrace(
+  input: Input,
+  options: Pick<Options, 'signal' | 'onProgress'> & {
+    wasm?: WasmSource
+    query?: string
+    maxMatches?: number
+  } = {}
+): Promise<TraceReport> {
+  const signal = options.signal ?? new AbortController().signal
+  check(signal)
+  const reader = bind(await loadModule(options), {}, 'summary')
+  reader.startTrace(options.query ?? '', options.maxMatches ?? 1000)
+  const scheduler = createScheduler()
+  try {
+    for await (const _ of pump(input, signal, reader, scheduler, options.onProgress))
+      throw new SessionError('WASM_RUNTIME')
+    const result = reader.finishTrace()
+    if (!result || !('matchingMessages' in result)) throw new SessionError('WASM_RUNTIME')
+    options.onProgress?.(scheduler.bytesRead)
+    check(signal)
+    return result
+  } catch (e) {
+    if (e instanceof SessionError) throw e
+    throw new SessionError(e instanceof WebAssembly.RuntimeError ? 'WASM_RUNTIME' : 'INPUT_READ')
+  }
 }

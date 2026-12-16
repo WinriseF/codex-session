@@ -6,6 +6,7 @@ import {
   type Options,
   type Step,
   type Inspection,
+  type TraceReport,
   type Summary,
   type WasmSource
 } from './types.js'
@@ -15,6 +16,7 @@ interface Binding {
   capacity(): number
   begin(index: number, samples: number, diagnostics: number): number
   timeline_v1?(len: number, first: number, last: number): number
+  begin_trace?(len: number, max: number): number
   begin_headers?(): number
   begin_events?(samples: number, diagnostics: number): number
   begin_combined?(samples: number, diagnostics: number): number
@@ -203,6 +205,18 @@ export function bind(
     return readResult<Summary | Inspection | IndexRecord[]>(length)
   }
 
+  function finishTrace() {
+    return readResult<TraceReport>(wasm.feed(0, 1))
+  }
+  function startTrace(query: string, max: number) {
+    if (!wasm.begin_trace) throw new SessionError('WASM_INIT')
+    if (typeof query !== 'string' || query.length > 4096 || /[\uD800-\uDFFF]/u.test(query))
+      throw new SessionError('RESOURCE_LIMIT')
+    const bytes = new TextEncoder().encode(query)
+    if (bytes.length > capacity) throw new SessionError('RESOURCE_LIMIT')
+    new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes)
+    readResult(wasm.begin_trace(bytes.length, limit(max, 100000)))
+  }
   function nextSteps(): Step[] | undefined {
     if (wasm.begin_v2) return readResult<Step[]>(wasm.next_steps!())
   }
@@ -226,5 +240,5 @@ export function bind(
     }
     return readResult<T>(length) as T
   }
-  return { capacity, feed, nextSteps, startFile, command, timeline }
+  return { capacity, feed, nextSteps, startFile, startTrace, finishTrace, command, timeline }
 }

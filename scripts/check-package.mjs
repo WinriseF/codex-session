@@ -69,9 +69,10 @@ try {
     join(cwd, 'web.ts'),
     `
     import {createEngine, createSessionDatabase, createSessionTail, summarizeMany, type Summary} from '@winrisef/codex-session'
-    import {createTimeline, type TimelineImport} from '@winrisef/codex-session'
+    import {createTimeline, type TimelineImport,inspectTrace,type TraceReport} from '@winrisef/codex-session'
     declare const wasm: WebAssembly.Module
     declare const file: File
+    const trace:TraceReport = await inspectTrace(file,{wasm,query:'hello'})
     const timeline = await createTimeline({wasm})
     const reports:TimelineImport[] = await timeline.import([{sourceId:'file',input:file}])
     const physical:number = timeline.query().storage.totalBytes
@@ -117,12 +118,14 @@ try {
       assert.ok(!wasm.includes(path), 'local build path embedded in installed WASM')
   }
   const workerScript = `
-      import {createEngine, createSessionDatabase, createSessionTail, summarizeMany,createTimeline,timelineFile,createArchive,restoreArchive,indexedRecords} from './sdk/index.js'
+      import {createEngine, createSessionDatabase, createSessionTail, summarizeMany,createTimeline,timelineFile,createArchive,restoreArchive,indexedRecords,inspectTrace} from './sdk/index.js'
       self.onmessage = async ({data}) => {
         try {
           const engine = await createEngine()
           const file = new File([data], 'test.jsonl')
           const summary = await engine.summarize(file)
+          const trace=await inspectTrace(new Blob([JSON.stringify({type:'event_msg',payload:{type:'user_message',message:'hello'}})]),{query:'HELLO'})
+          if(trace.messages[0].source.line!==1) throw Error('trace search')
           const timeline = await createTimeline()
           timeline.put(timelineFile('one',await timeline.analyze(file)))
           if(timeline.query().total.total!==150)throw Error('timeline')

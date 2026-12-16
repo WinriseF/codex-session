@@ -10,3 +10,4 @@ crate-type = ["cdylib"]
 [dependencies]
 codex-session-core = { path = "../session-core" }
 serde_json.workspace = true
+serde.workspace = true

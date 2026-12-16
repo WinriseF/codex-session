@@ -9,7 +9,7 @@ export async function serveSdk(root, worker) {
     ['/', ['text/html', '<!doctype html><title>Local SDK check</title>']],
     ['/worker.js', ['text/javascript', worker]]
   ])
-  for (const file of ['index.js', 'input.js', 'types.js', 'wasm.js', 'session.wasm']) {
+  for (const file of ['index.js', 'input.js', 'database.js', 'types.js', 'wasm.js', 'session.wasm']) {
     routes.set('/sdk/' + file, [
       file.endsWith('.wasm') ? 'application/wasm' : 'text/javascript',
       readFileSync(join(root, file))

@@ -134,3 +134,68 @@ export interface SessionTail {
   ): Promise<Summary | null>
   dispose(): void
 }
+
+export interface DatabaseSource {
+  /** Stable file identity. Importing the same key replaces its previous summary. */
+  sourceId: string
+  input: SessionInput
+  /** Original storage size, e.g. compressed bytes. Defaults to consumed bytes. */
+  sizeBytes?: number
+}
+
+export interface DatabaseFilter {
+  /** Exact cwd. */
+  project?: string
+  model?: string
+  minBytes?: number
+  /** Exclusive upper bound. */
+  maxBytes?: number
+}
+
+export interface DatabaseMetrics {
+  fileCount: number
+  missingUsageCount: number
+  incompleteCount: number
+  stepCount: number
+  stepTotals: Counts
+  unallocatedTokens: number
+  totalTokens: number | null
+  storage: {
+    totalBytes: number
+    averageBytes: number | null
+    medianBytes: number | null
+    p95Bytes: number | null
+    maxBytes: number | null
+    largeCount: number
+    largeBytes: number
+    buckets: { count: number; bytes: number }[]
+  }
+}
+
+export interface PageOptions {
+  offset?: number
+  limit?: number
+}
+
+export interface SessionDetail {
+  sourceId: string
+  sizeBytes: number
+  stepCount: number
+  offset: number
+  summary: Omit<Summary, 'tokenUsage'> & { tokenUsage: Omit<Summary['tokenUsage'], 'steps'> }
+  steps: Step[]
+}
+
+export interface SessionDatabase {
+  /** Serial, atomic per file. Earlier successful imports survive a later failure. */
+  import(
+    sources: readonly DatabaseSource[],
+    options?: Pick<ManyOptions, 'signal' | 'onProgress'>
+  ): Promise<void>
+  query(filter?: DatabaseFilter): DatabaseMetrics
+  storageRanking(options?: DatabaseFilter & PageOptions): { sourceId: string; sizeBytes: number }[]
+  sessionDetail(sourceId: string, options?: PageOptions): SessionDetail | null
+  remove(sourceId: string): boolean
+  clear(): void
+  dispose(): void
+}

@@ -22,7 +22,7 @@ try {
   for (const { path } of pack.files) {
     assert.match(
       path,
-      /^(dist\/(index|types|input|wasm)\.(js|d\.ts)|dist\/session\.wasm|README(\.zh-CN)?\.md|(GOALS|ROADMAP|CONTRIBUTING)\.md|docs\/(api|architecture|validation|migration)\.md|package\.json|LICENSE.*)$/
+      /^(dist\/(index|types|input|database|wasm)\.(js|d\.ts)|dist\/session\.wasm|README(\.zh-CN)?\.md|(GOALS|ROADMAP|CONTRIBUTING)\.md|docs\/(api|architecture|validation|migration)\.md|package\.json|LICENSE.*)$/
     )
   }
   writeFileSync(join(cwd, 'package.json'), '{"type":"module","private":true}')
@@ -54,11 +54,15 @@ try {
   writeFileSync(
     join(cwd, 'web.ts'),
     `
-    import {createEngine, createSessionTail, summarizeMany, type Summary} from '@winrisef/codex-session'
+    import {createEngine, createSessionDatabase, createSessionTail, summarizeMany, type Summary} from '@winrisef/codex-session'
     declare const wasm: WebAssembly.Module
     declare const file: File
     const engine = await createEngine({wasm})
     const s: Summary = await engine.summarize(file.stream())
+    const db = await createSessionDatabase({wasm})
+    await db.import([{sourceId:'a',input:file}])
+    const total: number | null = db.query().totalTokens
+    db.dispose()
     const tail = await createSessionTail({wasm})
     const prefix: Summary | null = await tail.append(tail.bytesRead, file)
     tail.dispose()
@@ -90,7 +94,7 @@ try {
       assert.ok(!wasm.includes(path), 'local build path embedded in installed WASM')
   }
   const workerScript = `
-      import {createEngine, createSessionTail, summarizeMany} from './sdk/index.js'
+      import {createEngine, createSessionDatabase, createSessionTail, summarizeMany} from './sdk/index.js'
       self.onmessage = async ({data}) => {
         try {
           const engine = await createEngine()
@@ -111,7 +115,17 @@ try {
           await tail.append(0, file.slice(0, file.size - 5))
           const incremental = await tail.append(tail.bytesRead, file.slice(tail.bytesRead))
           tail.dispose()
-          self.postMessage({summary,rows,other,many,incremental})
+          const db = await createSessionDatabase()
+          let reads = 0
+          async function* once() { reads++; yield data }
+          await db.import([{sourceId:'a',input:once()},{sourceId:'b',input:file,sizeBytes:1}])
+          const totals = [db.query().totalTokens,db.query({model:'model-a'}).totalTokens]
+          const first = db.storageRanking({limit:1})[0]
+          const steps = db.sessionDetail('a').steps
+          db.clear()
+          const remaining = db.query().fileCount
+          db.dispose()
+          self.postMessage({summary,rows,other,many,incremental,reads,totals,first,steps,remaining})
         } catch(e) { self.postMessage({error:String(e)}) }
       }`
   const local = await serveSdk(root, workerScript)
@@ -168,6 +182,11 @@ try {
   assert.deepEqual(result.incremental, expected)
   assert.deepEqual(result.other, expected)
   assert.deepEqual(result.many, [expected, expected])
+  assert.equal(result.reads, 1)
+  assert.deepEqual(result.totals, [300, 300])
+  assert.deepEqual(result.first, { sourceId: 'a', sizeBytes: fixture.length })
+  assert.deepEqual(result.steps, expected.tokenUsage.steps)
+  assert.equal(result.remaining, 0)
   assert.equal(result.rows.length, 4)
   assert.equal(result.rows.at(-1).lineEnd, fixture.length)
   console.log(

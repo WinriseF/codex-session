@@ -1,5 +1,5 @@
 import { bind, limits, loadModule } from './wasm.js'
-import { chunks } from './input.js'
+import { check, createScheduler, pump } from './input.js'
 import {
   SessionError,
   type Batch,
@@ -14,12 +14,7 @@ import {
   type WasmSource
 } from './types.js'
 export * from './types.js'
-
-const YIELD_INTERVAL_MS = 32
-
-function check(signal: AbortSignal) {
-  if (signal.aborted) throw new SessionError('ABORTED')
-}
+export { createSessionDatabase } from './database.js'
 
 export async function createEngine(options: { wasm?: WasmSource } = {}): Promise<Engine> {
   return makeEngine(await loadModule(options))
@@ -56,44 +51,25 @@ function createRunner(module: WebAssembly.Module, tail?: TailState) {
     try {
       const task = tail?.binding ?? bind(module, options, tail ? 'tail' : mode)
       if (tail) tail.binding = task
-      const { capacity, feed, nextSteps } = task
+      const { feed, nextSteps } = task
       const identity = options.sourceId === undefined ? {} : { sourceId: options.sourceId }
-      let bytesRead = tail?.bytesRead ?? 0
-      let lastYield = performance.now()
-      async function yieldControl() {
-        await new Promise((resolve) => setTimeout(resolve, 0))
-        lastYield = performance.now()
-      }
-      for await (const chunk of chunks(input, signal)) {
-        // Even an empty chunk must reach the cooperative scheduling check.
-        let pos = 0
-        do {
-          check(signal)
-          const part = chunk.subarray(pos, pos + capacity)
-          const output = part.length ? feed(part) : undefined
-          pos += part.length
-          bytesRead += part.length
-          if (Array.isArray(output)) {
-            yield { ...identity, records: output }
-            check(signal)
-          }
-          if (performance.now() - lastYield >= YIELD_INTERVAL_MS) {
-            options.onProgress?.(bytesRead)
-            await yieldControl()
-          }
-        } while (pos < chunk.length)
+      const scheduler = createScheduler(tail?.bytesRead)
+      for await (const records of pump(input, signal, task, scheduler, options.onProgress)) {
+        yield { ...identity, records }
+        check(signal)
       }
       check(signal)
       const result = feed()
       if (result && !Array.isArray(result)) {
         for (let page = nextSteps(); page; page = nextSteps()) {
           result.tokenUsage.steps.push(...page)
-          if (performance.now() - lastYield >= YIELD_INTERVAL_MS) {
-            await yieldControl()
+          if (scheduler.due()) {
+            await scheduler.pause()
             check(signal)
           }
         }
       }
+      const { bytesRead } = scheduler
       options.onProgress?.(bytesRead)
       check(signal)
       if (tail) tail.bytesRead = bytesRead

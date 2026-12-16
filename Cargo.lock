@@ -16,6 +16,7 @@ name = "codex-session-wasm"
 version = "0.1.0-alpha.0"
 dependencies = [
  "codex-session-core",
+ "serde",
  "serde_json",
 ]
 

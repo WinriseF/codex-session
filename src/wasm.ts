@@ -1,4 +1,4 @@
-// Private ABI shared by scans, summaries and append-only sessions.
+// Private ABI shared by scans, summaries and persistent instances.
 import {
   SessionError,
   type ErrorCode,
@@ -16,6 +16,7 @@ interface Binding {
   begin_v2?(index: number, samples: number, diagnostics: number): number
   next_steps?(): number
   snapshot?(): number
+  database_v1?(len: number): number
   feed(len: number, last: number): number
   output(): number
 }
@@ -83,7 +84,7 @@ async function compile(source: WasmSource): Promise<WebAssembly.Module> {
   return WebAssembly.compile(await response.arrayBuffer())
 }
 
-function limit(value: number, max: number) {
+export function limit(value: number, max: number) {
   if (!Number.isSafeInteger(value) || value < 0 || value > max) throw new SessionError('RESOURCE_LIMIT')
   return value
 }
@@ -123,12 +124,23 @@ export async function loadModule(options: { wasm?: WasmSource }, requireSnapshot
   return module
 }
 
-export function bind(module: WebAssembly.Module, options: Options, mode: 'index' | 'summary' | 'tail') {
+export function bind(
+  module: WebAssembly.Module,
+  options: Options,
+  mode: 'index' | 'summary' | 'tail' | 'database'
+) {
   const wasm = new WebAssembly.Instance(module).exports as unknown as Binding
   const capacity = wasm.capacity()
   if (capacity <= 0) throw new SessionError('WASM_INIT')
   const { maxSamples, maxDiagnostics } = limits(options)
-  const ptr = (wasm.begin_v2 ?? wasm.begin)(Number(mode === 'index'), maxSamples, maxDiagnostics)
+  if (mode === 'database' && typeof wasm.database_v1 !== 'function') throw new SessionError('WASM_INIT')
+  function begin() {
+    return (wasm.begin_v2 ?? wasm.begin)(Number(mode === 'index'), maxSamples, maxDiagnostics)
+  }
+  let ptr = begin()
+  function startFile() {
+    ptr = begin()
+  }
   const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
   let sequence = 0
 
@@ -154,5 +166,14 @@ export function bind(module: WebAssembly.Module, options: Options, mode: 'index'
     const size = wasm.begin_v2 ? wasm.next_steps!() : 0
     if (size) return JSON.parse(outputText(size))
   }
-  return { capacity, feed, nextSteps }
+  const encoder = mode === 'database' ? new TextEncoder() : undefined
+  function command<T>(value: unknown): T {
+    const bytes = encoder!.encode(JSON.stringify(value))
+    if (bytes.length > capacity) throw new SessionError('RESOURCE_LIMIT')
+    new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes)
+    const length = wasm.database_v1!(bytes.length)
+    if (length < 0) throw new SessionError(outputText(-length) as ErrorCode)
+    return (length ? JSON.parse(outputText(length)) : undefined) as T
+  }
+  return { capacity, feed, nextSteps, startFile, command }
 }

@@ -1,4 +1,4 @@
-import { SessionError, type Input } from './types.js'
+import { SessionError, type Input, type IndexRecord, type Summary } from './types.js'
 
 // Cancel pending reads even when upstream stops producing chunks. A rejected
 // iterator.return() on an abandoned producer must not hide the original error.
@@ -14,7 +14,7 @@ function next<T>(read: () => Promise<T>, signal: AbortSignal): Promise<T> {
   })
 }
 
-export async function* chunks(input: Input, signal: AbortSignal): AsyncGenerator<Uint8Array> {
+async function* chunks(input: Input, signal: AbortSignal): AsyncGenerator<Uint8Array> {
   if (input instanceof Uint8Array) {
     yield input
     return
@@ -47,4 +47,51 @@ export async function* chunks(input: Input, signal: AbortSignal): AsyncGenerator
     }
     reader?.releaseLock()
   }
+}
+
+const YIELD_INTERVAL_MS = 32
+
+export function check(signal: AbortSignal) {
+  if (signal.aborted) throw new SessionError('ABORTED')
+}
+
+export function createScheduler(bytesRead = 0) {
+  let lastYield = performance.now()
+  return {
+    bytesRead,
+    due: () => performance.now() - lastYield >= YIELD_INTERVAL_MS,
+    async pause() {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      lastYield = performance.now()
+    }
+  }
+}
+
+export async function* pump(
+  input: Input,
+  signal: AbortSignal,
+  { capacity, feed }: { capacity: number; feed(data: Uint8Array): Summary | IndexRecord[] | undefined },
+  scheduler: ReturnType<typeof createScheduler>,
+  onProgress?: (n: number) => void
+) {
+  for await (const chunk of chunks(input, signal)) {
+    // Even an empty chunk must reach the cooperative scheduling check.
+    let pos = 0
+    do {
+      check(signal)
+      const part = chunk.subarray(pos, pos + capacity)
+      const output = part.length ? feed(part) : undefined
+      pos += part.length
+      scheduler.bytesRead += part.length
+      if (Array.isArray(output)) {
+        yield output
+        check(signal)
+      }
+      if (scheduler.due()) {
+        onProgress?.(scheduler.bytesRead)
+        await scheduler.pause()
+      }
+    } while (pos < chunk.length)
+  }
+  check(signal)
 }

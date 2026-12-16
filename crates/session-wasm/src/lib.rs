@@ -1,5 +1,6 @@
-//! One WebAssembly instance per task, no host imports or JS-managed allocations.
+//! One WebAssembly instance per task or resident database, no host imports or JS-managed allocations.
 //! Only the designated input slice is writable. Output lives until the next call.
+mod database;
 mod index;
 
 use codex_session_core::{Analyzer, Error, Reader, Step, Summary};
@@ -16,6 +17,7 @@ struct Bridge {
     input: Vec<u8>,
     output: Vec<u8>,
     task: Option<Mode>,
+    database: codex_session_core::database::Database,
     v2: bool,
     steps: std::vec::IntoIter<Step>,
 }
@@ -25,6 +27,7 @@ thread_local! {
         input: vec![0; CAPACITY],
         output: Vec::new(),
         task: None,
+        database: Default::default(),
         v2: false,
         steps: Default::default(),
     });

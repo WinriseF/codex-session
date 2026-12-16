@@ -137,7 +137,18 @@ test('WASM drains exact output pages and verifies the last frame before committi
       assert.deepEqual(await unpack(packed, width), Buffer.concat([raw, sample]))
     await assert.rejects(unpack(packed.subarray(0, -1), 1), { code: 'DECOMPRESSION_FAILED' })
   }
-  await assert.rejects(unpack(Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0, 112, 0, 0, 0]), 1), {
-    code: 'RESOURCE_LIMIT'
-  })
+})
+
+test('native and WASM decoders report the same window budget failure', async () => {
+  const engine = await createEngine()
+  const input = Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0, 112, 0, 0, 0])
+  try {
+    for (const zstdWasm of [undefined, readFileSync('dist/zstd.wasm')])
+      await assert.rejects(engine.summarize({ input, compression: 'zstd', zstdWasm }), {
+        code: 'RESOURCE_LIMIT'
+      })
+    assert.equal((await engine.summarize(sample)).recordCount, 4)
+  } finally {
+    engine.dispose()
+  }
 })

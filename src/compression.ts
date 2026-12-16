@@ -58,6 +58,10 @@ async function* zstd(chunks: AsyncIterable<Uint8Array>, signal: AbortSignal, sou
       pipeline(src, decoder, () => {})
       try {
         for await (const part of decoder) yield part as Uint8Array
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'ZSTD_error_frameParameter_windowTooLarge')
+          throw new SessionError('RESOURCE_LIMIT')
+        throw error
       } finally {
         decoder.destroy()
         src.destroy()

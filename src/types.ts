@@ -208,6 +208,8 @@ export interface DatabaseMetrics {
     medianBytes: number | null
     p95Bytes: number | null
     maxBytes: number | null
+    top5Bytes: number
+    top10Bytes: number
     largeCount: number
     largeBytes: number
     buckets: { count: number; bytes: number }[]

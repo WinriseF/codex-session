@@ -152,6 +152,8 @@ pub struct Storage {
     pub median_bytes: Option<f64>,
     pub p95_bytes: Option<u64>,
     pub max_bytes: Option<u64>,
+    pub top5_bytes: u64,
+    pub top10_bytes: u64,
     pub large_count: usize,
     pub large_bytes: u64,
     pub buckets: [Bucket; 7],
@@ -330,6 +332,8 @@ impl StorageStats {
         if n > 0 {
             sizes.sort_unstable();
             storage.max_bytes = sizes.last().copied();
+            storage.top5_bytes = sizes.iter().rev().take(5).sum();
+            storage.top10_bytes = sizes.iter().rev().take(10).sum();
             storage.average_bytes = Some(storage.total_bytes as f64 / n as f64);
             storage.median_bytes = Some((sizes[(n - 1) / 2] + sizes[n / 2]) as f64 / 2.);
             storage.p95_bytes = Some(sizes[(n * 95).div_ceil(100) - 1]);

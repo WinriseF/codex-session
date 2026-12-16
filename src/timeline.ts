@@ -97,6 +97,7 @@ export interface TimelineFile {
     outputTokens: number
   }[]
 }
+export type SessionOrder = 'largest' | 'smallest' | 'newest' | 'oldest' | 'tokens' | 'duration' | 'steps'
 export interface TimelineFilter extends DatabaseFilter {
   dateFrom?: string
   dateTo?: string
@@ -356,6 +357,8 @@ function prepare(file: TimelineFile, options: TimelineOptions) {
     size: file.size,
     project: root,
     primary: root === unknown ? best : root,
+    startedMs: instant(file.startedAt ?? undefined),
+    endedMs: instant(file.endedAt ?? undefined),
     start: day(file.startedAt),
     end: day(file.endedAt),
     last: file.endedAt ?? file.startedAt,
@@ -626,9 +629,9 @@ export async function createTimeline(options: TimelineOptions = {}) {
     query(filter: TimelineFilter = {}) {
       return command<TimelineMetrics>({ query: validateFilter(filter) })
     },
-    storageRanking(options: TimelineFilter & PageOptions = {}) {
+    storageRanking(options: TimelineFilter & PageOptions & { order?: SessionOrder } = {}) {
       return command<{ sourceId: string; sizeBytes: number }[]>({
-        ranking: { filter: validateFilter(options), ...page(options, 10) }
+        ranking: { order: options.order ?? 'largest', filter: validateFilter(options), ...page(options, 10) }
       })
     },
     remove(id: string) {

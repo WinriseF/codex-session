@@ -461,3 +461,35 @@ test('bounded static expansion preserves logical call counts and shared wall tim
   await check("let a=['a'];" + 'a=a.concat(a);'.repeat(32) + 'tools.fake({a})', ['exec'])
   db.dispose()
 })
+
+test('timeline sorts whole files after filtering and exposes the top-five and top-ten byte totals', async () => {
+  const db = await createTimeline()
+  for (let n = 1; n <= 12; n++)
+    db.put({
+      id: String(n),
+      size: n,
+      models: [],
+      samples: [],
+      turns: [],
+      total: 13 - n,
+      startedAt: stamp(n),
+      endedAt: stamp(30 - n)
+    })
+  db.put({ id: 'undated', size: 0, models: [], samples: [], turns: [] })
+  const storage = db.query().storage
+  assert.equal(storage.top5Bytes, 50)
+  assert.equal(storage.top10Bytes, 75)
+  for (const [order, id] of Object.entries({
+    largest: '12',
+    newest: '12',
+    oldest: '1',
+    duration: '1',
+    steps: '12',
+    tokens: '1',
+    smallest: '1'
+  })) {
+    assert.equal(db.storageRanking({ order, minBytes: 1, limit: 1 })[0].sourceId, id)
+  }
+  assert.equal(db.storageRanking({ order: 'oldest', offset: 12 })[0].sourceId, 'undated')
+  db.dispose()
+})

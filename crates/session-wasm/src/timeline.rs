@@ -2,7 +2,7 @@ use super::respond;
 use codex_session_core::{
     Error,
     timeline::{
-        File, Filter, Timeline,
+        File, Filter, Order, Timeline,
         activity::{Event, Sample, analyze},
     },
 };
@@ -20,6 +20,8 @@ enum Command {
     Query(Filter),
     Ranking {
         filter: Filter,
+        #[serde(default)]
+        order: Order,
         offset: usize,
         limit: usize,
     },
@@ -67,13 +69,14 @@ pub extern "C" fn timeline_v1(len: usize, first: bool, last: bool) -> i32 {
                 }
                 Command::Ranking {
                     filter,
+                    order,
                     offset,
                     limit,
                 } => {
                     if limit > 1000 {
                         return Err(Error::Limit);
                     }
-                    serde_json::to_writer(out, &state.store.ranking(&filter, offset, limit))
+                    serde_json::to_writer(out, &state.store.ranking(&filter, order, offset, limit))
                         .unwrap()
                 }
                 Command::Remove(id) => {

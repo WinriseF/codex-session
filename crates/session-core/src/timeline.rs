@@ -38,6 +38,8 @@ pub struct File {
     projects: Vec<String>,
     models: Vec<String>,
     primary: String,
+    started_ms: Option<i64>,
+    ended_ms: Option<i64>,
     start: Option<String>,
     end: Option<String>,
     last: Option<String>,
@@ -45,6 +47,40 @@ pub struct File {
     total: Option<u64>,
     samples: Vec<Point>,
     turns: Vec<Turn>,
+}
+
+#[derive(Deserialize, Default, Clone, Copy)]
+#[serde(rename_all = "camelCase")]
+pub enum Order {
+    #[default]
+    Largest,
+    Smallest,
+    Newest,
+    Oldest,
+    Duration,
+    Tokens,
+    Steps,
+}
+
+impl File {
+    fn score(&self, order: Order) -> Option<i64> {
+        Some(match order {
+            Order::Largest => self.size as i64,
+            Order::Smallest => -(self.size as i64),
+            Order::Newest => self.started_ms?,
+            Order::Oldest => self.started_ms?.checked_neg()?,
+            Order::Duration => self.ended_ms?.checked_sub(self.started_ms?)?,
+            Order::Tokens => match self.total {
+                Some(value) => value as i64,
+                None => self
+                    .samples
+                    .iter()
+                    .try_fold(0i64, |a, s| a.checked_add(s.usage.total as i64))
+                    .filter(|n| *n > 0)?,
+            },
+            Order::Steps => self.samples.len() as i64,
+        })
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -305,7 +341,31 @@ impl Timeline {
         self.bytes = bytes;
         Ok(())
     }
-    pub fn ranking(&self, filter: &Filter, offset: usize, limit: usize) -> Vec<RankedFile<'_>> {
+    pub fn ranking(
+        &self,
+        filter: &Filter,
+        order: Order,
+        offset: usize,
+        limit: usize,
+    ) -> Vec<RankedFile<'_>> {
+        if !matches!(order, Order::Largest) {
+            let mut files: Vec<_> = self
+                .files
+                .values()
+                .filter(|(_, f)| filter.file(f))
+                .map(|(_, f)| f)
+                .collect();
+            files.sort_by_cached_key(|f| std::cmp::Reverse((f.score(order), f.size)));
+            return files
+                .into_iter()
+                .skip(offset)
+                .take(limit)
+                .map(|f| RankedFile {
+                    source_id: &f.id,
+                    size_bytes: f.size,
+                })
+                .collect();
+        }
         rank_files(
             self.files
                 .values()

@@ -83,3 +83,63 @@ export function turnBoundary(recordType: string | undefined, payloadType: unknow
   if (payloadType === 'task_complete') return 'end'
   if (payloadType === 'turn_aborted') return 'abort'
 }
+
+// Only used after Rust has validated the full row. Avoid decoding large image
+// strings for the text projection. Never modify the snapshot or a raw read.
+const imageKey = new TextEncoder().encode('"image_url"')
+const dataPrefix = new TextEncoder().encode('data:image/')
+function matches(bytes: Uint8Array, start: number, pattern: Uint8Array) {
+  for (let i = 0; i < pattern.length; i++) if (bytes[start + i] !== pattern[i]) return false
+  return true
+}
+function compactImages(bytes: Uint8Array, decoder: TextDecoder) {
+  let begin = 0,
+    text = ''
+  for (let i = bytes.indexOf(34); i >= 0; i = bytes.indexOf(34, i + 1)) {
+    if (bytes[i + 1] !== 105 || bytes[i - 1] === 92 || !matches(bytes, i, imageKey)) continue
+    let p = i + imageKey.length
+    while (bytes[p] <= 32) p++
+    if (bytes[p++] !== 58) continue
+    while (bytes[p] <= 32) p++
+    if (bytes[p++] !== 34 || !matches(bytes, p, dataPrefix)) continue
+    const end = bytes.indexOf(34, p)
+    if (end < 0 || bytes[end - 1] === 92) continue
+    if (end - p >= 4096) {
+      text += decoder.decode(bytes.subarray(begin, p))
+      begin = end
+    }
+    i = end
+  }
+  return begin ? text + decoder.decode(bytes.subarray(begin)) : undefined
+}
+
+export function parseBody(
+  bytes: Uint8Array<ArrayBuffer>,
+  decoder: TextDecoder,
+  kind?: string | null,
+  sub?: string | null
+) {
+  if (bytes.length >= 65536 && kind === 'response_item' && (sub === 'message' || sub?.endsWith('_output'))) {
+    const small = compactImages(bytes, decoder)
+    if (small !== undefined) {
+      const record = JSON.parse(small) as CodexRecord
+      if (sub === 'message') return record
+      // Non-image result blocks may be displayed as verbatim JSON. Fall back
+      // to the full body unless every block has an independent display field.
+      const p = recordPayload(record)
+      const blocks = p.output ?? p.result
+      if (
+        Array.isArray(blocks) &&
+        blocks.every(
+          (b) =>
+            b?.type === 'input_image' ||
+            b?.type === 'image' ||
+            typeof b?.text === 'string' ||
+            typeof b !== 'object'
+        )
+      )
+        return record
+    }
+  }
+  return JSON.parse(decoder.decode(bytes)) as CodexRecord
+}

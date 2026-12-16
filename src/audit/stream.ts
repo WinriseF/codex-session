@@ -1,7 +1,7 @@
 import { bind, limit, loadModule } from '../wasm.js'
 import { decodedViews } from '../input.js'
 import { SessionError, type Input, type IndexRecord } from '../types.js'
-import type { RecordEnvelope, CodexRecord } from './record-utils.js'
+import { parseBody, type RecordEnvelope, type CodexRecord } from './record-utils.js'
 import { projectDetailRecord } from './projection.js'
 
 // Browser Web IDL may reject resizable views in TextDecoder and Blob.
@@ -11,28 +11,29 @@ function fixed(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
   return new Uint8Array(bytes)
 }
 
-type Header = IndexRecord & { timestamp: string | null; payloadType: string | null }
+export type Header = IndexRecord & {
+  timestamp: string | null
+  payloadType: string | null
+  role?: string | null
+}
 function needsBody(r: Pick<Header, 'type' | 'payloadType'>) {
   return (
     r.type !== 'compacted' &&
     r.type !== 'world_state' &&
+    !(r.type === 'event_msg' && r.payloadType === 'item_completed') &&
     !(r.type === 'response_item' && r.payloadType === 'reasoning')
   )
 }
 
-// Share a single decoded stream with the timeline. The Rust header reader
-// owns validation and positions. Buffer at most one unfinished JSONL row.
-// Once over budget, a skipped history or reasoning row can still be indexed.
-export async function* detailChunks(
-  input: Input,
-  records: RecordEnvelope[],
-  onSourceBytes: (n: number) => void,
-  signal?: AbortSignal,
-  maxRecordBytes = 64 * 1024 ** 2,
-  snapshot?: Blob[]
+// Consume validated headers before the input page is reused. Only the
+// unfinished row may need a copy. A skipped row can exceed the body budget.
+export function recordSink(
+  visit: (row: RecordEnvelope) => void,
+  maxRecordBytes: number,
+  wanted: (header: Header) => boolean,
+  mode: 'detail' | 'search' | 'full'
 ) {
   const max = limit(maxRecordBytes, 512 * 1024 ** 2)
-  const headers = bind(await loadModule({}), {}, 'headers')
   const decoder = new TextDecoder('utf-8', { fatal: true })
   let offset = 0,
     used = 0
@@ -62,14 +63,13 @@ export async function* detailChunks(
     }
     used = size
   }
-  function consume(chunk?: Uint8Array) {
+  function consume(chunk: Uint8Array | undefined, rows?: Header[]) {
     const part = chunk ?? new Uint8Array()
-    const rows = headers.feed(chunk) as Header[] | undefined
     for (const row of rows ?? []) {
       const { sequence, line, byteStart, byteEnd, lineEnd, type, payloadType, timestamp } = row
       const e: RecordEnvelope = { sequence, lineEnd, sourceRef: { line, byteStart, byteEnd } }
       if (type === null) e.parseError = row.diagnostic
-      else if (!needsBody(row))
+      else if (!wanted(row))
         e.record = { type, timestamp: timestamp ?? undefined, payload: { type: payloadType ?? undefined } }
       else {
         if (byteEnd - byteStart > max) throw new SessionError('RESOURCE_LIMIT')
@@ -81,30 +81,64 @@ export async function* detailChunks(
           if (byteEnd > offset) add(part.subarray(0, byteEnd - offset))
           bytes = tail.subarray(start, start + byteEnd - byteStart)
         }
-        e.record = projectDetailRecord(
-          JSON.parse(decoder.decode(direct ? bytes : fixed(bytes))) as CodexRecord,
-          bytes.length
-        )
+        const view = direct ? (bytes as Uint8Array<ArrayBuffer>) : fixed(bytes)
+        const record =
+          mode === 'full'
+            ? (JSON.parse(decoder.decode(view)) as CodexRecord)
+            : parseBody(view, decoder, type, payloadType)
+        e.record = mode === 'detail' ? projectDetailRecord(record, bytes.length) : record
       }
-      records.push(e)
+      visit(e)
     }
-    const last = part.lastIndexOf(10)
-    if (last >= 0) used = 0
-    if (part.length > last + 1) add(part.subarray(last + 1))
+    // Rust already located the final record. Do not scan multi-MiB JSON
+    // strings backwards looking for a newline that is not there.
+    const end = rows?.at(-1)?.lineEnd
+    let start = 0
+    if (end !== undefined) {
+      used = 0
+      start = end - offset
+    }
+    // A line with more than a CR and an optional BOM cannot be blank.
+    if (used <= 4 && start < part.length && part.indexOf(10, start) !== -1) {
+      used = 0
+      start = part.lastIndexOf(10) + 1
+    }
+    if (start < part.length) add(start ? part.subarray(start) : part)
     offset += part.length
   }
+  return {
+    consume,
+    release() {
+      if (scratch.resizable) scratch.resize(0)
+    }
+  }
+}
+
+// Share a single decoded stream with the timeline. The Rust header reader
+// owns validation and positions. Buffer at most one unfinished JSONL row.
+// Once over budget, a skipped history or reasoning row can still be indexed.
+export async function* detailChunks(
+  input: Input,
+  records: RecordEnvelope[],
+  onSourceBytes: (n: number) => void,
+  signal?: AbortSignal,
+  maxRecordBytes = 64 * 1024 ** 2,
+  snapshot?: Blob[]
+) {
+  const headers = bind(await loadModule({}), {}, 'headers')
+  const sink = recordSink((row) => records.push(row), maxRecordBytes, needsBody, 'detail')
   try {
     for await (const bytes of decodedViews(input, { signal, onSourceBytes })) {
       // Disk-backed File slices may become unreadable after an append.
       if (snapshot && bytes.length) snapshot.push(new Blob([fixed(bytes)]))
       for (let start = 0; start < bytes.length; start += headers.capacity) {
         const page = bytes.subarray(start, start + headers.capacity)
-        consume(page)
+        sink.consume(page, headers.feed(page) as Header[] | undefined)
         yield page
       }
     }
-    consume()
+    sink.consume(undefined, headers.feed() as Header[] | undefined)
   } finally {
-    if (scratch.resizable) scratch.resize(0)
+    sink.release()
   }
 }

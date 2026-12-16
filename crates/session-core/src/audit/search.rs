@@ -13,11 +13,11 @@ pub struct Matches {
 }
 struct Field {
     line: u64,
-    end: usize,
+    text: Box<[u8]>,
 }
 pub struct Search {
     limit: usize,
-    data: Vec<u8>,
+    bytes: usize,
     fields: Vec<Field>,
     finder: Option<Finder<'static>>,
     hits: Vec<u64>,
@@ -30,7 +30,7 @@ impl Search {
         }
         Ok(Self {
             limit,
-            data: vec![],
+            bytes: 0,
             fields: vec![],
             pending: vec![],
             hits: vec![],
@@ -60,13 +60,13 @@ impl Search {
             }
         } else {
             let reserve = (self.fields.len() + 1) * std::mem::size_of::<Field>();
-            if self.data.len() + lower.len() + reserve > self.limit {
+            if self.bytes + lower.len() + reserve > self.limit {
                 return Err(Error::Limit);
             }
-            self.data.extend_from_slice(lower.as_bytes());
+            self.bytes += lower.len();
             self.fields.push(Field {
                 line,
-                end: self.data.len(),
+                text: lower.into_bytes().into_boxed_slice(),
             });
         }
         Ok(())
@@ -78,17 +78,15 @@ impl Search {
         let pattern = needle.to_lowercase();
         let search = Finder::new(&pattern);
         let mut result = Matches::default();
-        let mut start = 0;
         let mut previous = 0;
         for field in &self.fields {
-            if field.line != previous && search.find(&self.data[start..field.end]).is_some() {
+            if field.line != previous && search.find(&field.text).is_some() {
                 previous = field.line;
                 if result.total >= offset && result.lines.len() < limit {
                     result.lines.push(field.line)
                 }
                 result.total += 1;
             }
-            start = field.end;
         }
         result
     }

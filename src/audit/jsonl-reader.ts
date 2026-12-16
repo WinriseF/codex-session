@@ -1,5 +1,8 @@
-import { indexedRecords, type IndexedRecord } from '../index.js'
-import type { RecordEnvelope, CodexRecord } from './record-utils.js'
+import { SessionError } from '../types.js'
+import { bind, loadModule } from '../wasm.js'
+import { createScheduler, pump } from '../input.js'
+import type { RecordEnvelope } from './record-utils.js'
+import { recordSink, type Header } from './stream.js'
 export type Progress = (value: { bytesRead: number; records: number; diagnostics: number }) => void
 
 // Preserve the physical record index for joins even when the body is skipped.
@@ -8,29 +11,39 @@ export async function visitJsonlFile(
   visit: (record: RecordEnvelope) => void,
   progress?: Progress,
   signal?: AbortSignal,
-  body?: (row: IndexedRecord) => boolean
+  body?: (row: Header) => boolean
 ) {
+  const headers = bind(await loadModule({}), {}, 'headers')
+  const scheduler = createScheduler()
   let diagnosticCount = 0,
     records = 0
-  for await (const row of indexedRecords(file, {
-    signal,
-    maxRecordBytes: 512 * 1024 ** 2,
-    onProgress: (bytesRead) => progress?.({ bytesRead, records, diagnostics: diagnosticCount })
-  })) {
-    const { line, sequence, byteStart, byteEnd, lineEnd, type, timestamp, payloadType } = row
-    const envelope: RecordEnvelope = { sequence, lineEnd, sourceRef: { line, byteStart, byteEnd } }
-    if (type === null) {
-      diagnosticCount++
-      envelope.parseError = row.diagnostic
-    } else if (body && !body(row))
-      envelope.record = {
-        type,
-        timestamp: timestamp ?? undefined,
-        payload: { type: payloadType ?? undefined }
-      }
-    else envelope.record = (await row.read()) as CodexRecord
-    visit(envelope)
-    records++
+  const sink = recordSink(
+    (e) => {
+      if (!e.record) diagnosticCount++
+      visit(e)
+      records++
+    },
+    512 * 1024 ** 2,
+    body ?? (() => true),
+    body ? 'search' : 'full'
+  )
+  const notify = (bytesRead: number) => progress?.({ bytesRead, records, diagnostics: diagnosticCount })
+  function feed(bytes?: Uint8Array): undefined {
+    sink.consume(bytes, headers.feed(bytes) as Header[] | undefined)
   }
-  return { diagnosticCount }
+  try {
+    for await (const _ of pump(
+      { input: file, compression: 'none' },
+      signal ?? new AbortController().signal,
+      { feed, capacity: headers.capacity },
+      scheduler,
+      notify
+    ))
+      throw new SessionError('WASM_RUNTIME')
+    feed()
+    notify(scheduler.bytesRead)
+    return { diagnosticCount }
+  } finally {
+    sink.release()
+  }
 }

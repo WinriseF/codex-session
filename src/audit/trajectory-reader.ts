@@ -88,7 +88,7 @@ export async function createTraceIndex(
   file: File,
   options: { signal?: AbortSignal; maxBytes?: number } = {}
 ): Promise<TraceIndex> {
-  const max = limit(options.maxBytes ?? 64 * 1024 ** 2, 512 * 1024 ** 2)
+  const max = limit(options.maxBytes ?? 96 * 1024 ** 2, 512 * 1024 ** 2)
   return resident(await loadFields(file, options.signal, max))
 }
 

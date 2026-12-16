@@ -521,3 +521,50 @@ test('cross-page shell tokens preserve simple, quoted and dynamic source forms',
   assert.deepEqual(tokens[2], { raw: '"file name"', value: 'file name', dynamic: false, quoted: true })
   assert.equal(tokens[3].dynamic, true)
 })
+
+test('large image projections keep visible text, fallback JSON, offsets and raw attachments', async () => {
+  const media = 'data:image/png;base64,' + 'Z'.repeat(140000)
+  const image = { type: 'input_image', image_url: media }
+  const input = bytes(
+    item('message', { role: 'user', content: [image, { type: 'input_text', text: 'visible 🧪' }] }),
+    result('img', [image, { type: 'text', text: 'plain-text' }]),
+    result('json', [{ type: 'log', image_url: media }]),
+    item('message', { role: 'assistant', content: JSON.stringify(image) }),
+    step
+  )
+  const source = new File([input], 'media.jsonl')
+  const { snapshot, result: r } = await parseDetail(source, { shell: false })
+  assert.deepEqual(Buffer.from(await snapshot.arrayBuffer()), input)
+  const user = r.trajectory.find((e) => e.kind === 'user')
+  assert.match(user.preview, /visible/)
+  assert.equal(
+    JSON.parse(await source.slice(user.refs[0].byteStart, user.refs[0].byteEnd).text()).payload.content[0]
+      .image_url,
+    media
+  )
+  const index = await createTraceIndex(source)
+  assert.deepEqual(index.search('z'.repeat(100)).lines, [3, 4])
+  assert.deepEqual(index.search('plain-text').lines, [2])
+  assert.deepEqual(index.search('visible').lines, [1])
+  index.dispose()
+  assert.deepEqual(await searchTrace(source, 'z'.repeat(100)), [3, 4])
+})
+
+test('streamed search and compaction handle blank lines across pages without slicing', async () => {
+  const text = 'x'.repeat(65536 * 2) + '🌲'
+  const file = new File(
+    ['\ufeff\n\r\n', JSON.stringify(msg(text)), '\r\n\n!\n', JSON.stringify(msg('last'))],
+    'rows.jsonl'
+  )
+  file.slice = () => {
+    throw Error('second read')
+  }
+  assert.deepEqual(await searchTrace(file, '🌲'), [3])
+  const scan = await scanSessionCompression(file)
+  assert.equal(scan.invalidRecords, 1)
+  assert.deepEqual(
+    scan.rows.map((r) => r.line),
+    [3, 5, 6]
+  )
+  assert.equal(scan.rows.at(-1).end, file.size)
+})

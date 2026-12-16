@@ -18,6 +18,8 @@ cargo run --locked --quiet --example summary < tests/fixtures/usage.jsonl
 
 多文件可使用顶层异步生成器 `summarizeMany(files)`，默认同时处理两个输入，按完成顺序返回原下标和结果。需要串行处理时可设 `concurrency: 1`。参见[批量示例](docs/api.md#多文件处理)。
 
+反复筛选同一批文件时，用 [`createSessionDatabase()`](docs/api.md#常驻多会话查询) 在 Worker 中保留摘要。按模型、工作目录或大小查询 Token 和存储分布，按页获取文件排名或步骤。清空、关闭 Worker 或刷新页面后需重新导入。
+
 对宿主能够确认只追加的单个会话，可用 `createSessionTail()` 保留解析状态，再用 `tail.append(offset, suffix)` 传入新增字节。旧内容可能发生变化时须重建。参见[只追加会话接口](docs/api.md#只追加的活跃会话)。仓库中的 `examples/refresh.mjs` 演示如何由宿主按可靠的内容版本复用历史摘要。
 
 默认 WASM 产物使用 SIMD128。面向不支持该特性的运行环境，可用 `CODEX_SESSION_SIMD=0 npm run build` 构建同接口的标量版本。
@@ -38,7 +40,7 @@ try {
 }
 ```
 
-浏览器模块 Worker 可直接使用同一入口，传入 File 或 Blob。手动部署时请将 `dist/` 中的所有 JS 模块放在同一目录，包括 `wasm.js`。默认从该目录加载 `session.wasm`，也可通过 `createEngine({ wasm })` 指定 URL、字节或已编译模块。
+浏览器模块 Worker 可直接使用同一入口，传入 File 或 Blob。手动部署时请将 `dist/` 中的所有 JS 模块放在同一目录，包括 `wasm.js` 和 `database.js`。默认从该目录加载 `session.wasm`，也可通过 `createEngine({ wasm })` 指定 URL、字节或已编译模块。
 
 通过 `engine.scan(file)` 按批访问记录索引。每条记录的 `byteStart` 和 `byteEnd` 可直接用于原始文件切片。扫描与摘要各消费一次输入流。摘要保留步骤明细，受[资源限制](docs/api.md)约束。
 

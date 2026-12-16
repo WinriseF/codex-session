@@ -185,3 +185,39 @@ test('invalid keys, sizes and page options fail without consuming a source', asy
   assert.throws(() => db.query({ minBytes: Infinity }), { code: 'RESOURCE_LIMIT' })
   db.dispose()
 })
+
+test('resident budget failure preserves prior data and removing a file restores capacity', async () => {
+  // One shared 12-KiB model per file. Logical charges count every reference,
+  // so the test exercises the budget without allocating 128 MiB of strings.
+  const input = Buffer.from(
+    JSON.stringify({ type: 'turn_context', payload: { model: 'x'.repeat(12288) } }) +
+      '\n' +
+      Array.from({ length: 1000 }, (_, i) =>
+        JSON.stringify({
+          type: 'event_msg',
+          payload: {
+            type: 'token_count',
+            info: { total_token_usage: { total_tokens: i + 1 }, last_token_usage: { total_tokens: 1 } }
+          }
+        })
+      ).join('\n')
+  )
+  const db = await createSessionDatabase()
+  await db.import([source])
+  let committed = 0
+  for (; committed < 14; committed++) {
+    try {
+      await db.import([{ sourceId: String(committed), input }])
+    } catch (e) {
+      assert.equal(e.code, 'RESOURCE_LIMIT')
+      break
+    }
+  }
+  assert.ok(committed > 0 && committed < 14)
+  await assert.rejects(db.import([{ ...source, input }]), { code: 'RESOURCE_LIMIT' })
+  assert.equal(db.sessionDetail(source.sourceId).stepCount, 1)
+  assert.equal(db.remove('0'), true)
+  await db.import([{ ...source, input }])
+  assert.equal(db.sessionDetail(source.sourceId, { limit: 0 }).stepCount, 1000)
+  db.dispose()
+})

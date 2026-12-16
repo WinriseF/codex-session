@@ -18,6 +18,8 @@ cargo run --locked --quiet --example summary < tests/fixtures/usage.jsonl
 
 Use the top-level `summarizeMany(files)` async iterator for multiple inputs. Results arrive in completion order with an input index. Set `concurrency: 1` for serial processing. See the [batch example](docs/api.md).
 
+For repeated queries, keep a [`createSessionDatabase()` instance](docs/api.md#常驻多会话查询) in a Worker. Import each source once, filter token and storage metrics by model, working directory or size, and page through rankings and steps. Reimport after clearing the database, terminating the Worker or reloading the page.
+
 When the host can guarantee an unchanged prefix, call `createSessionTail()` once per active session and pass only new bytes to `tail.append(offset, suffix)`. Dispose and rebuild on replacement or truncation. See `examples/refresh.mjs` in the checkout for host-side reuse of versioned historical summaries.
 
 The default WASM build uses SIMD128. For a runtime without SIMD128, use `CODEX_SESSION_SIMD=0 npm run build` to produce a scalar binary with the same interface.
@@ -37,7 +39,7 @@ try {
 }
 ```
 
-For a browser, import the same entry in a module Worker and pass a File or Blob. When self-hosting, keep the JavaScript modules in `dist/` together, including `wasm.js`. Serve `session.wasm` beside them or pass a custom URL, bytes or compiled module to `createEngine({ wasm })`. To work offline, supply the module or bytes locally.
+For a browser, import the same entry in a module Worker and pass a File or Blob. When self-hosting, keep the JavaScript modules in `dist/` together, including `wasm.js` and `database.js`. Serve `session.wasm` beside them or pass a custom URL, bytes or compiled module to `createEngine({ wasm })`. To work offline, supply the module or bytes locally.
 
 ## Inspect records on demand
 

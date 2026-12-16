@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { performance } from 'node:perf_hooks'
-import { createEngine, createSessionTail } from '../dist/index.js'
+import { createEngine, createSessionDatabase, createSessionTail } from '../dist/index.js'
 
 const wasm = await WebAssembly.compile(await readFile(new URL('../dist/session.wasm', import.meta.url)))
 const mib = 1024 ** 2
@@ -147,3 +147,25 @@ assert.equal(summary.tokenUsage.total.total, 100000)
 assert.equal(summary.tokenUsage.steps.at(-1).sourceRef.lineEnd, 100 * block.length)
 console.log('SDK accepted 100000 samples and rejected 100001')
 engine.dispose()
+
+// A resident file can be larger than the entire wasm32 address space.
+let residentMemory
+WebAssembly.Instance = class extends Instance {
+  constructor(...args) {
+    super(...args)
+    residentMemory = this.exports.memory
+  }
+}
+try {
+  const db = await createSessionDatabase({ wasm })
+  await db.import([{ sourceId: 'giant', input: giantLine() }])
+  const expected = next + marker.length
+  assert.equal(db.query({ minBytes: 2 ** 32 }).storage.totalBytes, expected)
+  assert.equal(db.storageRanking()[0].sizeBytes, expected)
+  assert.equal(db.sessionDetail('giant').summary.recordCount, 2)
+  assert.ok(residentMemory.buffer.byteLength <= 64 * mib)
+  console.log({ mode: 'resident database', bytes: expected, memory: residentMemory.buffer.byteLength })
+  db.dispose()
+} finally {
+  WebAssembly.Instance = Instance
+}

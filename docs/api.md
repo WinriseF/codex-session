@@ -9,6 +9,7 @@
 | 入口 | 用途 | 约定 |
 | --- | --- | --- |
 | `createEngine` | 初始化运行时 | 可传 WASM 字节、模块或宿主指定地址。默认使用包内资源，允许离线运行 |
+| `createSessionDatabase` | 在同一个 WASM 实例内保存多个文件的摘要 | 串行导入，按条件查询，明细分页，支持删除与清空 |
 | `createSessionTail` | 对单个只追加来源持续更新摘要 | 保留解析状态，调用方提供连续的增量字节，使用完毕后 dispose |
 | `summarizeMany` | 批量获取独立输入的摘要 | 顶层异步生成器，默认同时处理两个输入，按完成顺序返回原下标和结果 |
 | `engine.summarize` | 分析一个输入 | 返回摘要、用量来源、完整性和诊断。默认不返回正文或媒体 |
@@ -61,6 +62,43 @@ async function readFiles(files: File[], signal: AbortSignal) {
 - `concurrency` 只接受 1 或 2。默认 2 可让一个文件等待输入期间处理另一个文件。多个任务共享编译模块，各自使用独立 WASM 实例，没有新建线程。按输入顺序启动，文件大小悬殊时建议让大文件先开始。需要按输入顺序返回或限制峰值内存时使用 1。
 - 返回项的 `index` 是输入数组的零基下标。文件错误只影响该项。全局选项非法、WASM 加载失败或主动取消会终止迭代。每项独立应用 `maxSamples` 和 `maxDiagnostics`，进度通过 `onProgress(index, bytesRead)` 报告。
 - 运行中与等待消费的任务总数不超过并发上限。暂停消费时不会无限预读。提前 break 会取消仍在读取的任务。工厂负责自己的上游清理，调用方已提前打开的未使用流由调用方处理。
+
+## 常驻多会话查询
+
+在桌面浏览器的模块 Worker 或 Node 中持有同一个数据库。导入异步执行，查询、排名、取页和删除同步返回。下例可在构建后的仓库根目录用 Node ESM 执行。
+
+```js
+import { createReadStream } from 'node:fs'
+import { createSessionDatabase } from '@winrisef/codex-session'
+
+const db = await createSessionDatabase()
+try {
+  await db.import([{
+    sourceId: 'demo',
+    input: () => createReadStream('tests/fixtures/usage.jsonl')
+  }])
+  console.log(db.query({ model: 'model-a' }).totalTokens) // 150
+  console.log(db.storageRanking({ limit: 10 }))
+  console.log(db.sessionDetail('demo', { offset: 0, limit: 20 })?.steps.length) // 1
+} finally {
+  db.dispose()
+}
+```
+
+### 导入与生命周期
+
+- 创建时可传 `wasm`、`maxSamples` 和 `maxDiagnostics`。自定义模块需导出 `database_v1`。每个文件独立应用样本和诊断限制。
+- `db.import(sources, { signal, onProgress })` 按顺序读取。每项提供非空的 `sourceId`（最多 4096 个 UTF-8 字节）和 `input`（单个输入或同步工厂）。可选 `sizeBytes` 表示实际存储大小，默认使用读取字节数。压缩文件请传原始大小和已解压的流。进度回调参数为文件下标和当前文件已读取字节数。
+- 相同标识成功导入后整份替换。遇到读取失败、取消或超限时停止该批次，保留之前成功的文件和失败项的旧版本。导入期间重入报 `ENGINE_BUSY`。需要只追加解析时单独使用 `createSessionTail`，当前数据库按文件整体更新。
+- `remove(sourceId)` 返回是否删除了记录。`clear()` 释放实例引用，下次使用时创建空库。`dispose()` 取消在途读取并永久关闭数据库。摘要仅在内存中保留，页面重载或 Worker 终止后需重新导入。
+- 最多 10,000 个来源。按结构体、向量容量和字符串计算 128 MiB 的摘要预算，共享字符串按步骤重复计费。解析临时空间、分配器开销、结果及 JS 堆另计。删除条目可复用空间，线性内存容量可能维持高水位。单条查询命令编码后最多 64 KiB。
+
+### 查询口径
+
+- `query(filter)` 和 `storageRanking(filter)` 接受可选的 `minBytes`（含）、`maxBytes`（不含）、`project`（完整工作目录）及 `model`，按原值精确匹配。文件按元数据和步骤中出现的项目、模型筛选，每个文件只计一次。步骤必须同时满足所有条件，缺少工作目录时回退到文件目录，缺少模型时不推断。
+- `stepTotals` 汇总匹配步骤。仅在未指定项目和模型时才计入 `unallocatedTokens`，两者的总量相加得到 `totalTokens`。缺少可用证据时返回 null。文件匹配但步骤不匹配时仍统计文件大小。`missingUsageCount` 表示没有可用总数的文件数，`incompleteCount` 表示用量记录不完整的文件数。
+- `storage` 提供总量、均值、中位数、最近秩 P95、最大文件大小和至少 100 MiB 的文件数量及字节数。分桶上界依次为 1、10、50、100、500、1024 MiB 和无穷大，左闭右开。空集合的均值、中位数、P95 和最大值均为 null。
+- `storageRanking` 按大小降序，同大小按标识的 UTF-8 字节升序，默认返回前 10 个标识和字节数。`sessionDetail(sourceId, options)` 返回文件摘要、步骤总数及指定页的 `steps`，默认 100 步，未知标识返回 null。两者都支持从零开始的 `offset` 和不超过 1000 的 `limit`。
 
 ## 返回值和限制
 

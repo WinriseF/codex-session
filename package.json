@@ -29,6 +29,7 @@
     "verify": "npm test && npm run test:large && npm run test:package",
     "bench:js": "node scripts/compare-js.mjs",
     "bench:profile": "node scripts/profile.mjs",
+    "bench:database": "node scripts/bench-database.mjs",
     "bench:append": "node scripts/bench-append.mjs"
   },
   "devDependencies": {

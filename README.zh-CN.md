@@ -2,7 +2,7 @@
 
 [![SDK checks](https://github.com/WinriseF/codex-session/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/WinriseF/codex-session/actions/workflows/ci.yml) · [English](README.md) · [接口](docs/api.md) · [架构](docs/architecture.md) · [更新记录](CHANGELOG.md) · [MIT](LICENSE)
 
-在 Node.js 或桌面浏览器 Worker 中本地分析 Codex 会话。按字节定位记录，核对新旧格式的 Token 用量，导入一次后反复筛选多份会话。Rust 负责计算，一个 ESM 包提供 WASM 和 TypeScript 声明，没有 npm 运行时依赖。
+在 Node.js 或桌面浏览器 Worker 中本地分析 Codex 会话。按字节定位记录，核对新旧格式的 Token 用量，导入一次后反复筛选多份会话。Rust 负责计算，一个 ESM 包提供两个 WASM 文件、TypeScript 声明和按需加载的 Acorn，无需另装运行时依赖。
 
 **当前为本地预览版 0.1.0-alpha.0，尚未发布到 npm。** 调用方传入 UTF-8 JSONL，File 的 `.jsonl.gz` 和 `.jsonl.zst` 后缀会自动触发流式解压。字节流可传 `{ input: stream, compression: 'zstd' }`。默认摘要跳过图片正文，不执行日志内命令，也不上传输入。摘要可能包含私有路径。本项目由社区独立维护，与 OpenAI 无隶属关系。
 
@@ -27,7 +27,8 @@ npm run demo
 | 按字节定位记录 | `engine.scan(input)` | 分批消费索引，按需读取正文 |
 | 一次处理多个文件 | [`summarizeMany(inputs)`](docs/api.md#多文件处理) | 最多两个任务，按完成顺序返回 |
 | 反复筛选、排行和查看明细 | [`createSessionDatabase()`](docs/api.md#常驻多会话查询) | 摘要与步骤保留在 WASM 内存中 |
-| 按日期、项目和模型汇总用量、性能与工具区间 | `createTimeline()` | 规范化的统计样本常驻 WASM |
+| 按日期、项目和模型汇总用量、性能、工具区间和存储 | `createTimeline()` → `import`、`query`、`storageRanking` | 规范化的统计样本常驻 WASM |
+| 搜索消息和定位已确认的文件操作 | `inspectTrace(input, {query})` | 记录位置、显式读取与成功补丁证据 |
 | 读取指定消息 | `indexedRecords(blob)` | 按需解码原始 JSONL 字节区间 |
 | 识别图片重复、打包和还原 | `scanImages`、`createArchive`、`restoreArchive` | 图片位置、哈希及 Blob 切片 |
 | 跟踪只追加的单个文件 | [`createSessionTail()`](docs/api.md#只追加的活跃会话) | 保留解析状态，宿主保证前缀不变 |
@@ -89,4 +90,4 @@ Apple M6，桌面 Chrome 158 Worker，使用合成内存文件。下表为 12 �
 
 运行 `npm run verify` 验证 Rust、JS、超大流、离线安装包、Chrome 页面与 Worker。参见[贡献指南](CONTRIBUTING.md)和[第三方声明](THIRD_PARTY_NOTICES.txt)。
 
-博客已在 Worker 中接入时间线、按需读取和单文件归档，保留原有解析器作为回退。见[迁移说明](docs/migration.md)与[发布进度](ROADMAP.md)。请仅用合成样本反馈问题。
+SDK 可独立构建和使用。博客仅作为行为对照，接入工作留待单独评估。见[迁移说明](docs/migration.md)与[发布进度](ROADMAP.md)。请仅用合成样本反馈问题。

@@ -4,6 +4,9 @@
 
 This local preview supports Node.js and desktop module Workers. The package is private. No registry release has been made.
 
+- Import streams directly into the timeline and query storage statistics and rankings with the same date, project and model filters.
+- Parse direct nested tool call sites with bundled Acorn, with an opt-out and an overridable decoder.
+- Locate visible messages, explicit reads and successful patch changes with inspectTrace. Cancel blocked media reads and invalidate stale provisional tail totals.
 - Correlate turns and tool execution windows, restore cached timeline facts, follow append-only sources and query daily and project groups.
 - Read selected JSONL bodies lazily. Audit embedded images and verify byte-exact single or multi-file CSAR1 archives.
 - Stream plain, Zstd or gzip Codex JSONL through Rust and WASM. Inspect byte ranges across chunk boundaries and recover after invalid lines.

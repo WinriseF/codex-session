@@ -27,7 +27,7 @@ For style and lints use `cargo fmt --all --check`, `cargo clippy --workspace --a
 
 ## Automation
 
-The SDK checks workflow runs on main pushes, pull requests and manual dispatch. It builds SIMD and scalar WASM separately, uses Playwright Chromium, and has read-only repository permissions. The workflow does not deploy or publish. After Cargo dependency changes, review upstream license files, run `npm run notices` and inspect the notice diff.
+The SDK checks workflow runs on main pushes, pull requests and manual dispatch. It builds SIMD and scalar WASM separately, uses Playwright Chromium, and has read-only repository permissions. The workflow does not deploy or publish. After changes to Cargo dependencies or bundled Acorn, review upstream license files, run `npm run notices` and inspect the notice diff.
 
 ## 样本与隐私
 

@@ -2,7 +2,7 @@
 
 [![SDK checks](https://github.com/WinriseF/codex-session/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/WinriseF/codex-session/actions/workflows/ci.yml) · [简体中文](README.zh-CN.md) · [Developer guide](docs/guide.en.md) · [Changelog](CHANGELOG.md) · [MIT](LICENSE)
 
-Read Codex rollout JSONL locally in Node.js or a desktop browser Worker. Reconcile token counters, locate records by byte range and query many sessions without reopening files. Rust handles the computation. One ESM package ships the WASM binary and TypeScript declarations with no npm runtime dependencies.
+Read Codex rollout JSONL locally in Node.js or a desktop browser Worker. Reconcile token counters, locate records by byte range and query many sessions without reopening files. Rust handles the computation. One ESM package includes both WASM binaries, TypeScript declarations and the optional Acorn parser. No separate runtime packages are needed.
 
 **Local alpha · 0.1.0-alpha.0** is unpublished. Supply UTF-8 JSONL, gzip or Zstandard. Files ending in `.jsonl.gz` or `.jsonl.zst` are decoded automatically. For byte streams, pass `{ input: stream, compression: 'zstd' }`. Default summaries skip image bodies. The SDK never runs logged commands or uploads input. Results can contain private paths. This community project is independent of OpenAI.
 
@@ -27,7 +27,8 @@ Open the printed loopback URL in desktop Chrome. Choose **Load sample** to see 4
 | Locate records without loading bodies | `engine.scan(input)` | Batches as consumed |
 | Process independent files once | `summarizeMany(inputs)` | Up to two outstanding tasks |
 | Repeatedly filter and rank files | `createSessionDatabase()` | Per-file summaries and steps in WASM |
-| Query daily usage, turns and tool intervals | `createTimeline()` | Normalized timeline samples in WASM |
+| Query daily usage, turns, tool intervals and storage | `createTimeline()` → `import`, `query`, `storageRanking` | Normalized timeline samples in WASM |
+| Locate messages and confirmed file operations | `inspectTrace(input, {query})` | Source ranges and explicit file evidence |
 | Load selected messages from decoded JSONL | `indexedRecords(blob)` | One small read window and requested bodies |
 | Find repeated inline images and restore original bytes | `scanImages`, `createArchive`, `restoreArchive` | Image positions, hashes and Blob slices |
 | Follow a verified append-only stream | `createSessionTail()` | Parser state for one source |
@@ -89,4 +90,4 @@ With 100 synthetic files and 100,000 steps, median model filtering took 0.2 ms a
 
 Run `npm run verify` for Rust and JS tests, large streams, an offline tarball install and Chrome page and Worker checks. See [contributing](CONTRIBUTING.md) and [third-party notices](THIRD_PARTY_NOTICES.txt).
 
-The [blog adapter](docs/migration.md) uses the resident timeline in a Worker and retains its original parser for fallback. See the [roadmap](ROADMAP.md) for release checks. Include only synthetic fixtures in issue reports.
+The [migration guide](docs/migration.md) describes a reference application and optional integration steps. The SDK builds and runs independently. See the [roadmap](ROADMAP.md) for release checks. Include only synthetic fixtures in issue reports.

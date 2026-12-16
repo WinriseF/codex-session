@@ -42,6 +42,8 @@ M3 的工具、性能和聚合计算优先放在 `session-core` 内的独立模�
 | 流式解压 | `src/compression.ts`、`crates/session-compression/src/decoder.rs` | 根据输入和运行环境选择解压器，按块向解析器提供解压数据 |
 | WASM 通信 | `src/wasm.ts`、`crates/session-wasm/src/{lib,index}.rs` | 加载、实例管理、步骤分页和索引编解码。变更索引格式时须同步检查两端 |
 | JSONL 解析 | `crates/session-core/src/reader.rs`、`reader/{selection,project,ascii}.rs` | 分行、字段提取、字符串校验和普通 ASCII 扫描 |
+| 轨迹证据 | `crates/session-core/src/trace.rs` | 流式定位可见消息、配对读取结果、确认成功补丁 |
+| 时间线 | `src/{timeline,exec}.ts`、核心 `timeline.rs` 与 `timeline/activity.rs` | 静态调用分析、回合与工具关联、日期分组、排行 |
 | 常驻查询 | `src/database.ts`、核心与绑定的 `src/database.rs` | 按文件提交，按条件聚合，分页读取 |
 | 文件构成与显式耗时 | `crates/session-core/src/analysis/inspection.rs` | 单独检查、仅摘要或单遍联合统计，由字段选择器限定提取范围 |
 | Token 对账 | `crates/session-core/src/analysis/usage.rs` | 分别读取两类用量记录，按出现顺序配对，再选择累计值 |
@@ -92,7 +94,7 @@ M3 的工具、性能和聚合计算优先放在 `session-core` 内的独立模�
 | --- | --- | --- |
 | JSONL、用量、证据位置 | Rust 核心 | 一次扫描共享状态，减少大对象跨边界传递 |
 | WASM 初始化、流桥接、取消 | TypeScript 与绑定层 | 不同运行环境提供的资源访问方式不同 |
-| Shell 与嵌套 JavaScript 语法 | 可选适配器 | 现有 Tree-sitter 和 Acorn 可作为对照，普通摘要不加载语法包 |
+| Shell 与嵌套 JavaScript 语法 | 宿主扩展与内置静态解析 | 普通摘要不加载 Acorn，时间线默认解析直接工具调用，Shell 语义由宿主决定 |
 | 价格、项目分组、时区、语言 | 使用方 | 这些策略会随站点和用户变化 |
 | 原文归档、压缩 | Rust 流式哈希、宿主 Blob 切片和独立解压器 | 与只读统计具有不同的内存预算和完整性要求 |
 
@@ -100,7 +102,7 @@ M3 的工具、性能和聚合计算优先放在 `session-core` 内的独立模�
 
 轻量数据库适合精确目录查询和步骤分页。时间线单独选择工具证据，在同一遍读取中完成用量扫描。TypeScript 将选中的结果头、时间戳和静态语法分析结果转成事件，Rust 关联回合、执行与步骤，裁剪区间并合并重叠时间。事件和步骤在分析期间会跨越 JS 与 WASM 边界，内存随证据数增长。常驻索引保存按本地日期和项目归一化的步骤与回合。日期筛选无需重新解析原文。
 
-只读详情索引返回记录头与字节范围。调用方自行保存解压后的不可变快照，可按需读取单条正文。博客复用现有的消息投影、文件证据、补丁和静态语法分析。检查搜索结果时只读取可展示的类型，历史替换快照不会进入全文搜索。
+只读详情索引返回记录头与字节范围。调用方自行保存解压后的不可变快照，可按需读取单条正文。独立的 inspectTrace 通过 Rust 读取消息文本和文件操作证据，跳过历史替换快照、推理密文和图片字段。匹配按物理行返回，便于直接查验原始字节。
 
 ## 存储分析与还原
 

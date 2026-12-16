@@ -1,3 +1,4 @@
+import { filter as baseFilter, key, page } from './database.js'
 import { bind, limit, loadModule } from './wasm.js'
 import { check, combineSignals, createScheduler, pump } from './input.js'
 import {
@@ -8,6 +9,10 @@ import {
   type Summary,
   type WasmSource,
   type Location,
+  type PageOptions,
+  type DatabaseMetrics,
+  type DatabaseSource,
+  type ManyOptions,
   type DatabaseFilter
 } from './types.js'
 
@@ -95,7 +100,22 @@ export interface TimelineFilter extends DatabaseFilter {
   dateFrom?: string
   dateTo?: string
 }
+export interface TimelineImport {
+  sourceId: string
+  sizeBytes: number
+  bytesRead: number
+  recordCount: number
+  invalidRecords: number
+  stepCount: number
+  turnCount: number
+  truncatedFields: number
+  opaqueExecs: number
+  unlinkedResults: number
+  unlinkedContinuations: number
+  complete: boolean
+}
 export interface TimelineMetrics {
+  storage: DatabaseMetrics['storage']
   sourceIds: string[]
   total: Counts
   unallocatedTokens: number
@@ -376,14 +396,42 @@ export function timelineFile(id: string, result: TimelineAnalysis): TimelineFile
   }
 }
 
+function validateFilter(filter: TimelineFilter) {
+  for (const d of [filter.dateFrom, filter.dateTo])
+    if (
+      d !== undefined &&
+      (typeof d !== 'string' ||
+        !/^\d{4}-\d\d-\d\d$/.test(d) ||
+        !Number.isFinite(Date.parse(d)) ||
+        new Date(d).toISOString().slice(0, 10) !== d)
+    )
+      throw new SessionError('RESOURCE_LIMIT')
+
+  if (filter.dateFrom && filter.dateTo && filter.dateFrom > filter.dateTo)
+    throw new SessionError('RESOURCE_LIMIT')
+  return { ...baseFilter(filter), dateFrom: filter.dateFrom, dateTo: filter.dateTo }
+}
+
 /** Keep the index in one Worker. Analysis and cache restoration share the same query path. */
 export async function createTimeline(options: TimelineOptions = {}) {
-  const module = await loadModule(options)
+  const module = await loadModule(options, true)
+  const exports = new Set(
+    WebAssembly.Module.exports(module)
+      .filter((e) => e.kind === 'function')
+      .map((e) => e.name)
+  )
+  if (!exports.has('timeline_v1') || !exports.has('begin_events')) throw new SessionError('WASM_INIT')
   let store: ReturnType<typeof bind> | undefined = bind(module, {}, 'database')
   const life = new AbortController()
   function command<T>(message: unknown): T {
     if (!store) throw new SessionError('DISPOSED')
     return store.timeline<T>(message)
+  }
+  let importing = false,
+    activeTails = 0
+  function writable() {
+    if (!store) throw new SessionError('DISPOSED')
+    if (importing) throw new SessionError('ENGINE_BUSY')
   }
   function stream(opts: Omit<Options, 'includeInspection'>, live = false) {
     if (!store) throw new SessionError('DISPOSED')
@@ -420,11 +468,13 @@ export async function createTimeline(options: TimelineOptions = {}) {
       async append(expected: number, input: Input, callbacks: Pick<Options, 'signal' | 'onProgress'> = {}) {
         const reader = parser
         if (!store || !reader || controller.signal.aborted) throw new SessionError('DISPOSED')
+        if (live) writable()
         if (active) throw new SessionError('ENGINE_BUSY')
         if (expected !== offset) throw new SessionError('OFFSET_MISMATCH')
         const signal = combineSignals(AbortSignal.any([life.signal, controller.signal]), callbacks.signal)
         check(signal)
         active = true
+        if (live) activeTails++
         const scheduler = createScheduler(offset)
         try {
           for await (const _ of pump(input, signal, reader, scheduler, callbacks.onProgress))
@@ -469,7 +519,10 @@ export async function createTimeline(options: TimelineOptions = {}) {
             events.length = count
             weight = priorWeight
             Object.assign(stats, prior)
-            command<void>({ put: prepare(timelineFile(opts.sourceId!, answer), options) })
+            const file = prepare(timelineFile(opts.sourceId!, answer), options)
+            check(signal)
+            writable()
+            command<void>({ put: file })
           }
           size = answer.sizeBytes
           offset = scheduler.bytesRead
@@ -479,6 +532,7 @@ export async function createTimeline(options: TimelineOptions = {}) {
           if (e instanceof SessionError) throw e
           throw new SessionError(e instanceof WebAssembly.RuntimeError ? 'WASM_RUNTIME' : 'INPUT_READ')
         } finally {
+          if (live) activeTails--
           active = false
         }
       }
@@ -490,30 +544,81 @@ export async function createTimeline(options: TimelineOptions = {}) {
       if (!value) throw new SessionError('NO_CODEX_RECORDS')
       return value
     },
+    /** Read sources serially. Each successful file replaces its previous revision atomically. */
+    async import(
+      sources: readonly DatabaseSource[],
+      opts: Pick<ManyOptions, 'signal' | 'onProgress' | 'maxSamples' | 'maxDiagnostics'> = {}
+    ): Promise<TimelineImport[]> {
+      writable()
+      if (activeTails) throw new SessionError('ENGINE_BUSY')
+      const signal = combineSignals(life.signal, opts.signal)
+      importing = true
+      const reports: TimelineImport[] = []
+      try {
+        check(signal)
+        for (const [index, source] of sources.entries()) {
+          check(signal)
+          const id = key(source.sourceId)
+          if (source.sizeBytes !== undefined) limit(source.sizeBytes, Number.MAX_SAFE_INTEGER)
+          const input = typeof source.input === 'function' ? source.input(signal) : source.input
+          const a = await stream({
+            sourceId: id,
+            maxDiagnostics: opts.maxDiagnostics,
+            maxSamples: opts.maxSamples
+          }).append(0, input, { signal, onProgress: (n) => opts.onProgress?.(index, n) })
+          if (!a) throw new SessionError('NO_CODEX_RECORDS')
+          const sizeBytes = source.sizeBytes ?? a.sizeBytes
+          const file = prepare({ ...timelineFile(id, a), size: sizeBytes }, options)
+          check(signal)
+          command<void>({ put: file })
+          const { bytesRead, recordCount, invalidRecords, tokenUsage } = a.summary
+          const { truncatedFields, opaqueExecs, unlinkedResults, unlinkedContinuations } = a
+          reports.push({
+            sourceId: id,
+            sizeBytes,
+            bytesRead,
+            recordCount,
+            invalidRecords,
+            stepCount: a.requests.length,
+            turnCount: a.turns.length,
+            truncatedFields,
+            opaqueExecs,
+            unlinkedResults,
+            unlinkedContinuations,
+            complete: tokenUsage.complete
+          })
+        }
+        return reports
+      } catch (e) {
+        if (e instanceof SessionError) throw e
+        throw new SessionError('INPUT_READ')
+      } finally {
+        importing = false
+      }
+    },
     follow(sourceId: string, opts: Pick<Options, 'maxSamples' | 'maxDiagnostics'> = {}) {
-      if (!sourceId) throw new SessionError('RESOURCE_LIMIT')
+      key(sourceId)
       return stream({ ...opts, sourceId }, true)
     },
     put(file: TimelineFile) {
+      writable()
+      key(file.id)
       command<void>({ put: prepare(file, options) })
     },
     query(filter: TimelineFilter = {}) {
-      for (const n of [filter.minBytes, filter.maxBytes])
-        if (n !== undefined) limit(n, Number.MAX_SAFE_INTEGER)
-      for (const d of [filter.dateFrom, filter.dateTo])
-        if (
-          d !== undefined &&
-          (!/^\d{4}-\d\d-\d\d$/.test(d) ||
-            !Number.isFinite(Date.parse(d)) ||
-            new Date(d).toISOString().slice(0, 10) !== d)
-        )
-          throw new SessionError('RESOURCE_LIMIT')
-      return command<TimelineMetrics>({ query: filter })
+      return command<TimelineMetrics>({ query: validateFilter(filter) })
+    },
+    storageRanking(options: TimelineFilter & PageOptions = {}) {
+      return command<{ sourceId: string; sizeBytes: number }[]>({
+        ranking: { filter: validateFilter(options), ...page(options, 10) }
+      })
     },
     remove(id: string) {
-      return command<boolean>({ remove: id })
+      writable()
+      return command<boolean>({ remove: key(id) })
     },
     clear() {
+      writable()
       command<void>('clear')
     },
     dispose() {

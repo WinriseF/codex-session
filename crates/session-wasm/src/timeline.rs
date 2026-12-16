@@ -18,6 +18,11 @@ enum Command {
     },
     Put(File),
     Query(Filter),
+    Ranking {
+        filter: Filter,
+        offset: usize,
+        limit: usize,
+    },
     Remove(String),
     Clear,
 }
@@ -59,6 +64,17 @@ pub extern "C" fn timeline_v1(len: usize, first: bool, last: bool) -> i32 {
                 Command::Put(file) => state.store.insert(file, size)?,
                 Command::Query(filter) => {
                     serde_json::to_writer(out, &state.store.query(&filter)?).unwrap()
+                }
+                Command::Ranking {
+                    filter,
+                    offset,
+                    limit,
+                } => {
+                    if limit > 1000 {
+                        return Err(Error::Limit);
+                    }
+                    serde_json::to_writer(out, &state.store.ranking(&filter, offset, limit))
+                        .unwrap()
                 }
                 Command::Remove(id) => {
                     serde_json::to_writer(out, &state.store.remove(&id)).unwrap()

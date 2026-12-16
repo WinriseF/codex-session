@@ -256,3 +256,83 @@ test('result blocks allow plain strings and only the direct nested timing envelo
   )
   db.dispose()
 })
+
+test('standalone timeline imports mixed sources once and ranks physical files under the same filters', async () => {
+  const db = await createTimeline({ day: utc })
+  const raw = bytes(context(), step(1))
+  const gz = gzipSync(raw)
+  const zst = zstdCompressSync(bytes(context(86400000, 'two', 'n'), step(86400001, 'two', 'n')))
+  let reads = 0
+  const sources = [
+    { sourceId: 'z', input: { input: zst, compression: 'zstd' } },
+    { sourceId: 'g', input: { input: gz, compression: 'gzip' } },
+    { sourceId: 'b', input: raw, sizeBytes: 100 * 1024 ** 2 },
+    { sourceId: 'a', input: raw, sizeBytes: 100 * 1024 ** 2 }
+  ]
+  const report = await db.import(
+    sources.map((s) => ({
+      ...s,
+      input() {
+        reads++
+        return s.input
+      }
+    }))
+  )
+  assert.equal(report.length, 4)
+  assert.equal(report[1].bytesRead, raw.length)
+  assert.equal(report[1].sizeBytes, gz.length)
+  assert.equal(report[1].stepCount, 1)
+  const all = db.query()
+  assert.equal(all.storage.totalBytes, zst.length + gz.length + 200 * 1024 ** 2)
+  assert.equal(all.storage.largeCount, 2)
+  assert.equal(all.storage.p95Bytes, 100 * 1024 ** 2)
+  assert.equal(all.storage.buckets[4].count, 2)
+  assert.equal(all.storage.medianBytes, (Math.max(gz.length, zst.length) + 100 * 1024 ** 2) / 2)
+  assert.deepEqual(db.storageRanking({ limit: 1, offset: 1 }), [
+    { sourceId: 'b', sizeBytes: 100 * 1024 ** 2 }
+  ])
+  const day = { dateFrom: '2026-01-02' }
+  assert.equal(db.query(day).storage.totalBytes, zst.length)
+  assert.deepEqual(db.storageRanking(day), [{ sourceId: 'z', sizeBytes: zst.length }])
+  assert.equal(db.query({ model: 'none' }).storage.averageBytes, null)
+  assert.throws(() => db.storageRanking({ limit: 1001 }), { code: 'RESOURCE_LIMIT' })
+  assert.throws(() => db.query({ dateTo: '2026-01-01', ...day }), { code: 'RESOURCE_LIMIT' })
+  assert.equal(reads, 4)
+  db.dispose()
+})
+
+test('timeline refuses competing mutations, cancelled imports and unsafe cached counts without replacing good data', async () => {
+  const db = await createTimeline()
+  const raw = bytes(context(), step(1))
+  const file = timelineFile('a', await db.analyze(raw))
+  db.put(file)
+  file.samples[0].output = 2 ** 53
+  assert.throws(() => db.put(file), { code: 'RESOURCE_LIMIT' })
+  const ctrl = new AbortController()
+  let checked = false
+  await assert.rejects(
+    db.import([{ sourceId: 'a', input: raw, sizeBytes: 1 }], {
+      signal: ctrl.signal,
+      onProgress() {
+        assert.throws(() => db.clear(), { code: 'ENGINE_BUSY' })
+        checked = true
+        ctrl.abort()
+      }
+    }),
+    { code: 'ABORTED' }
+  )
+  assert.equal(checked, true)
+  await assert.rejects(
+    db.import([
+      { sourceId: 'b', input: raw },
+      { sourceId: 'a', input: Buffer.from('!') }
+    ]),
+    { code: 'NO_CODEX_RECORDS' }
+  )
+  assert.equal(db.query().storage.totalBytes, 2 * raw.length)
+  const tail = db.follow('a')
+  const running = db.import([{ sourceId: 'a', input: new ReadableStream() }])
+  await assert.rejects(tail.append(0, raw), { code: 'ENGINE_BUSY' })
+  db.dispose()
+  await assert.rejects(running, { code: 'ABORTED' })
+})

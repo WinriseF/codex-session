@@ -4,7 +4,7 @@
 
 参考仓库为 [WinriseF/2025-blog-public](https://github.com/WinriseF/2025-blog-public)，固定对照提交 `6e4cc131498edea36d2181e00b0c95b8969329ea`。在包含该提交的检出目录中，用 `git show 6e4cc13:src/lib/codex-session/token-usage.ts` 即可核对当时的用量逻辑。
 
-这里固定的是行为基线。新仓库不通过相对路径导入博客、不把真实历史作为测试数据，也不要求使用者取得博客检出目录。
+这里固定的是行为基线。博客尚未接入 SDK。下述迁移步骤供以后评估。新仓库不通过相对路径导入博客、不把真实历史作为测试数据，也不要求使用者取得博客检出目录。
 
 ## 迁移清单
 
@@ -32,13 +32,13 @@
 
 ## 多会话计算边界
 
-`summarizeMany` 按文件返回结果。`createSessionDatabase` 已支持常驻摘要、按模型与目录聚合 Token、存储统计和分页查询。博客的目录 Worker 使用独立的 `createTimeline`，由宿主提供本地日期、项目归一化和静态嵌套调用分析。
+`summarizeMany` 按文件返回结果。`createSessionDatabase` 已支持常驻摘要、按模型与目录聚合 Token、存储统计和分页查询。需要日期筛选时，宿主可在 Worker 中使用 `createTimeline` 的 import、query 和 storageRanking，由宿主提供本地日期、项目归一化和静态嵌套调用分析。
 
 1. 单文件读取时，Rust 投影字段和对账，TypeScript 生成轻量事件，Rust 关联回合和执行批次。适配器把步骤及回合写入可恢复摘要。
 2. 导入结束后，Worker 将摘要写入常驻索引，只向 UI 发送文件卡片和汇总。筛选时按文件、步骤、回合分别计算。仅移动日期范围时复用全时段图表，替换文件时使缓存失效。
 3. 刷新目录时按相对路径、文件大小和修改时间复用未变化摘要。普通目录无法证明旧前缀未变，变更文件整份重读。有可靠追加保证的宿主可以用 timeline.follow 只读后缀。
 
-适配器需保留以下差异的处理依据。
+可直接调用 timeline.import 依次导入文件。需要缓存或明细时可使用 analyze、timelineFile 和 put。适配器需保留以下差异的处理依据。
 
 - 旧版 `meta.models` 只收集 `turn_context`，SDK 还收集会话和响应记录中的模型。使用 `meta.turnModelIndices?.map(i => meta.models[i])` 还原旧版顺序，最后一项作为默认模型。
 - 旧版 `warningCount` 排除信息提示。读取 `diagnostics.warningCount`，在样例截断前累计，`TOKEN_TOTAL_DECREASED` 仅计为信息。不可直接拿 `diagnostics.count` 作为警告数。
@@ -53,7 +53,7 @@
 ## 切换和回退
 
 1. 用新编写的合成样本分别跑旧版和 SDK，比较稳定字段、位置和诊断。不要把本地路径、随机 ID 或中文提示文案当作等价条件。
-2. 在测试中并行对照两套结果。博客正常路径使用 SDK。投影截断、损坏行或分析失败时按文件回退。常驻索引不可用时将完整摘要交给旧版聚合器。Zstd 文件仍需要解压模块。
+2. 在测试中并行对照两套结果。如决定切换，正常路径可使用 SDK。投影截断、损坏行或分析失败时按文件回退。常驻索引不可用时将完整摘要交给旧版聚合器。Zstd 文件仍需要解压模块。
 3. 更换摘要结构或统计口径时更新缓存版本。对同一输入保留一个明确的解析版本，避免混用新旧计数。
 4. 单文件详情和搜索使用 indexedRecords，必要时回退到原有 JSONL 解析器。单文件 CSAR1 归档以解压后的 JSONL 为输入，导出前重新校验。多文件联合归档由 SDK 提供。源文件始终保持只读。
 

@@ -12,7 +12,7 @@ import {
 } from './types.js'
 
 const encoder = new TextEncoder()
-function key(id: string) {
+export function key(id: string) {
   if (
     !id ||
     typeof id !== 'string' ||
@@ -24,7 +24,7 @@ function key(id: string) {
   return id
 }
 
-function filter({ project, model, minBytes, maxBytes }: DatabaseFilter) {
+export function filter({ project, model, minBytes, maxBytes }: DatabaseFilter) {
   for (const value of [minBytes, maxBytes]) if (value !== undefined) limit(value, Number.MAX_SAFE_INTEGER)
   for (const value of [project, model])
     if (value !== undefined && (typeof value !== 'string' || value.length > 16384))
@@ -32,7 +32,7 @@ function filter({ project, model, minBytes, maxBytes }: DatabaseFilter) {
   return { project, model, minBytes, maxBytes }
 }
 
-function page({ offset = 0, limit: count }: PageOptions, fallback: number) {
+export function page({ offset = 0, limit: count }: PageOptions, fallback: number) {
   return { offset: limit(offset, 0xffff_ffff), limit: limit(count ?? fallback, 1000) }
 }
 

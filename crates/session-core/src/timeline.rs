@@ -1,6 +1,7 @@
 //! Per-file timeline facts are replaceable. Only derived metrics cross the
 //! worker boundary on repeated queries. Dates use the caller's local calendar.
 pub mod activity;
+use crate::database::{RankedFile, Storage as StorageMetrics, StorageStats, rank_files};
 use crate::{Counts, Error, MAX_SAFE, checked_sum};
 use activity::Activity;
 use serde::{Deserialize, Serialize};
@@ -234,6 +235,7 @@ struct Storage<'a> {
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Analytics<'a> {
+    storage: StorageMetrics,
     source_ids: Vec<&'a str>,
     total: Counts,
     unallocated_tokens: u64,
@@ -274,13 +276,26 @@ impl Timeline {
             return Err(Error::Limit);
         }
         if f.samples.iter().any(|p| {
-            p.activity.tool_execution_count > 250000
+            [
+                p.usage.input,
+                p.usage.fresh_input,
+                p.usage.cached_input,
+                p.usage.cache_write_input,
+                p.usage.output,
+                p.usage.reasoning_output,
+                p.usage.total,
+                p.usage.visible_output,
+            ]
+            .into_iter()
+            .any(|n| n > MAX_SAFE)
+                || p.activity.tool_execution_count > 250000
                 || p.activity.timed_tool_execution_count > p.activity.tool_execution_count
                 || p.activity.tool_call_count > 250000
                 || p.activity.tool_duration_ms < 0.
                 || p.activity.span_ms.is_some_and(|v| v < 0.)
         }) || f.turns.iter().any(|t| {
-            t.request_count > 100000
+            t.output_tokens > MAX_SAFE
+                || t.request_count > 100000
                 || t.first_response_latency_ms.is_some_and(|v| v < 0.)
                 || t.duration_ms.is_some_and(|v| v < 0.)
         }) {
@@ -290,14 +305,25 @@ impl Timeline {
         self.bytes = bytes;
         Ok(())
     }
+    pub fn ranking(&self, filter: &Filter, offset: usize, limit: usize) -> Vec<RankedFile<'_>> {
+        rank_files(
+            self.files
+                .values()
+                .filter(|(_, f)| filter.file(f))
+                .map(|(_, f)| (f.id.as_str(), f.size)),
+            offset,
+            limit,
+        )
+    }
+
     pub fn query<'a>(&'a self, filter: &Filter) -> Result<Analytics<'a>, Error> {
         let mut out = Analytics::default();
         let mut daily = BTreeMap::new();
         let mut projects = BTreeMap::new();
         let mut files = BTreeMap::<&str, Storage>::new();
-        let mut size = 0;
+        let mut storage = StorageStats::default();
         for (_, f) in self.files.values().filter(|(_, f)| filter.file(f)) {
-            size = checked_sum(size, f.size)?;
+            storage.push(f.size)?;
             let file = files.entry(&f.primary).or_default();
             file.key = &f.primary;
             file.count += 1;
@@ -363,6 +389,7 @@ impl Timeline {
                 }
             }
         }
+        out.storage = storage.finish();
         out.performance.finish();
         out.activity.finish();
         out.active_days = daily.len();

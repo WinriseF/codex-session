@@ -256,38 +256,19 @@ impl Database {
         if limit == 0 || offset >= self.files.len() {
             return vec![];
         }
-        let mut rows: Vec<_> = self
-            .files
-            .iter()
-            .filter(|(_, e)| filter.file(e))
-            .map(|(id, e)| RankedFile {
-                source_id: id,
-                size_bytes: e.size,
-            })
-            .collect();
-        if offset >= rows.len() {
-            return vec![];
-        }
-        let key = |a: &RankedFile, b: &RankedFile| {
-            b.size_bytes
-                .cmp(&a.size_bytes)
-                .then_with(|| a.source_id.cmp(b.source_id))
-        };
-        if offset > 0 {
-            rows.select_nth_unstable_by(offset, key);
-            rows.drain(..offset);
-        }
-        if limit < rows.len() {
-            rows.select_nth_unstable_by(limit, key);
-            rows.truncate(limit);
-        }
-        rows.sort_unstable_by(key);
-        rows
+        rank_files(
+            self.files
+                .iter()
+                .filter(|(_, e)| filter.file(e))
+                .map(|(id, e)| (id.as_str(), e.size)),
+            offset,
+            limit,
+        )
     }
 
     pub fn query(&self, filter: &Filter) -> Result<Metrics, Error> {
         let mut result = Metrics::default();
-        let mut sizes = Vec::new();
+        let mut storage = StorageStats::default();
 
         let by_step = filter.model.is_some() || filter.project.is_some();
         for file in self.files.values().filter(|e| filter.file(e)) {
@@ -304,19 +285,9 @@ impl Database {
                     usage.unallocated_tokens.unwrap_or(0),
                 )?;
             }
-            let storage = &mut result.storage;
-            let size = file.size;
-            storage.total_bytes = checked_sum(storage.total_bytes, size)?;
-            sizes.push(size);
-            let idx = [1, 10, 50, 100, 500, 1024].partition_point(|&upper| size >= upper * MIB);
-            storage.buckets[idx].count += 1;
-            storage.buckets[idx].bytes += size;
-            if size >= 100 * MIB {
-                storage.large_count += 1;
-                storage.large_bytes += size;
-            }
+            storage.push(file.size)?;
         }
-        let n = sizes.len();
+        let n = storage.sizes.len();
         result.file_count = n;
         if result.step_count > 0 || (!by_step && result.missing_usage_count < n) {
             result.total_tokens = Some(checked_sum(
@@ -324,7 +295,38 @@ impl Database {
                 result.unallocated_tokens,
             )?);
         }
-        let storage = &mut result.storage;
+        result.storage = storage.finish();
+        Ok(result)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct StorageStats {
+    sizes: Vec<u64>,
+    totals: Storage,
+}
+
+impl StorageStats {
+    pub(crate) fn push(&mut self, size: u64) -> Result<(), Error> {
+        let storage = &mut self.totals;
+        storage.total_bytes = checked_sum(storage.total_bytes, size)?;
+        self.sizes.push(size);
+        let idx = [1, 10, 50, 100, 500, 1024].partition_point(|&upper| size >= upper * MIB);
+        storage.buckets[idx].count += 1;
+        storage.buckets[idx].bytes += size;
+        if size >= 100 * MIB {
+            storage.large_count += 1;
+            storage.large_bytes += size;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish(self) -> Storage {
+        let Self {
+            mut sizes,
+            totals: mut storage,
+        } = self;
+        let n = sizes.len();
         if n > 0 {
             sizes.sort_unstable();
             storage.max_bytes = sizes.last().copied();
@@ -332,6 +334,40 @@ impl Database {
             storage.median_bytes = Some((sizes[(n - 1) / 2] + sizes[n / 2]) as f64 / 2.);
             storage.p95_bytes = Some(sizes[(n * 95).div_ceil(100) - 1]);
         }
-        Ok(result)
+        storage
     }
+}
+
+pub(crate) fn rank_files<'a>(
+    files: impl Iterator<Item = (&'a str, u64)>,
+    offset: usize,
+    limit: usize,
+) -> Vec<RankedFile<'a>> {
+    if limit == 0 {
+        return Vec::new();
+    }
+    let mut rows: Vec<_> = files
+        .map(|(source_id, size_bytes)| RankedFile {
+            source_id,
+            size_bytes,
+        })
+        .collect();
+    if offset >= rows.len() {
+        return vec![];
+    }
+    let key = |a: &RankedFile, b: &RankedFile| {
+        b.size_bytes
+            .cmp(&a.size_bytes)
+            .then_with(|| a.source_id.cmp(b.source_id))
+    };
+    if offset > 0 {
+        rows.select_nth_unstable_by(offset, key);
+        rows.drain(..offset);
+    }
+    if limit < rows.len() {
+        rows.select_nth_unstable_by(limit, key);
+        rows.truncate(limit);
+    }
+    rows.sort_unstable_by(key);
+    rows
 }

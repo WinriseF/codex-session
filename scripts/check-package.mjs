@@ -69,8 +69,14 @@ try {
     join(cwd, 'web.ts'),
     `
     import {createEngine, createSessionDatabase, createSessionTail, summarizeMany, type Summary} from '@winrisef/codex-session'
+    import {createTimeline, type TimelineImport} from '@winrisef/codex-session'
     declare const wasm: WebAssembly.Module
     declare const file: File
+    const timeline = await createTimeline({wasm})
+    const reports:TimelineImport[] = await timeline.import([{sourceId:'file',input:file}])
+    const physical:number = timeline.query().storage.totalBytes
+    const ranked:string = timeline.storageRanking({dateFrom:'2025-01-01',limit:1})[0].sourceId
+    timeline.dispose()
     const engine = await createEngine({wasm})
     const s: Summary = await engine.summarize(file.stream())
     const inspection = await engine.inspect({input:file,compression:'zstd'})
@@ -120,6 +126,8 @@ try {
           const timeline = await createTimeline()
           timeline.put(timelineFile('one',await timeline.analyze(file)))
           if(timeline.query().total.total!==150)throw Error('timeline')
+          const [report]=await timeline.import([{sourceId:'two',input:file}])
+          if(report.stepCount!==1 || timeline.query().storage.totalBytes!==file.size*2 || timeline.storageRanking({offset:1})[0].sourceId!=='two')throw Error('timeline import')
           timeline.dispose()
           const pack=await createArchive([{id:'one',blob:file}])
           const [restored]=await restoreArchive(pack.blob)

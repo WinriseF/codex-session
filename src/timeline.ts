@@ -213,13 +213,6 @@ function result(p: Record<string, unknown>) {
     handle: handle(p) ?? handle(data) ?? (linked ? linked[1].toLowerCase() + ':' + linked[2] : undefined)
   }
 }
-const continuation = (name: string) =>
-  ['poll', 'wait', 'write_stdin'].includes(
-    name
-      .toLowerCase()
-      .split(/__|[.:/]/)
-      .at(-1)!
-  )
 function evidence(
   row: Row,
   options: TimelineOptions,
@@ -280,17 +273,12 @@ function evidence(
     if (nested?.length) calls = nested
     else stats.opaqueExecs++
   }
-  const links = calls.filter((c) => continuation(c.name)).map((c) => handle(c.input))
-  const names = calls.filter((c) => !continuation(c.name)).map((c) => c.name)
   return {
     ...base,
     kind: 'call',
-    names,
     call,
     web: type === 'web_search_call',
-    links,
-    continuation: names.length === 0,
-    handle: calls.length === 1 ? handle(calls[0].input) : undefined
+    calls: calls.map((c) => [c.name, handle(c.input)])
   }
 }
 function localDay(s: string) {

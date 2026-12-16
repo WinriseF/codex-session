@@ -474,3 +474,38 @@ test('rule counters, preset priority and media multiplicity survive page boundar
   assert.deepEqual(plan.get(4096), ['reasoning'])
   assert.deepEqual(plan.get(4097), ['compaction-history', 'inline-media'])
 })
+
+test('request boundaries are per turn and previous samples reset only their own segment', async () => {
+  const usage = (id) =>
+    line('token_usage_record', {
+      ...step.payload,
+      turn_id: id,
+      usage: { ...step.payload.usage, reasoning_output_tokens: 4 }
+    })
+  const { result: r } = await analyzeDetail(
+    bytes(
+      context,
+      item('reasoning', {}),
+      event('task_started', { turn_id: 'b', started_at: '2025-12-31T23:59:59.000Z' }),
+      item('message', { role: 'assistant', content: 'hello' }),
+      usage('b'),
+      context,
+      usage('t'),
+      usage('t')
+    )
+  )
+  assert.deepEqual(
+    r.activity.requests.map((q) => [
+      q.startedAt,
+      q.reasoningItemCount,
+      q.assistantMessageCount,
+      q.visibleOutputTokens,
+      q.reasoningShareOfOutput
+    ]),
+    [
+      ['2025-12-31T23:59:59.000Z', 0, 1, 6, 0.4],
+      ['2026-01-01T00:00:00.000Z', 1, 0, 6, 0.4],
+      ['2026-01-01T00:00:06.000Z', 0, 0, 6, 0.4]
+    ]
+  )
+})

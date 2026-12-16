@@ -66,14 +66,22 @@ pub struct Fact {
     duration: Option<f64>,
     #[serde(default)]
     synthetic: bool,
+    // Only request facts have usage (output, reasoning, timestamp present).
+    usage: Option<(u64, u64, bool)>,
 }
 
-fn leaf(lower: &str) -> &str {
+pub(crate) fn leaf(lower: &str) -> &str {
     lower
         .rsplit(['.', ':', '/'])
         .flat_map(|v| v.rsplit("__"))
         .find(|n| !n.is_empty())
         .unwrap_or(lower)
+}
+pub(crate) fn continuation(leaf: &str) -> bool {
+    matches!(leaf, "wait" | "write_stdin" | "poll")
+}
+pub(crate) fn command(leaf: &str) -> bool {
+    matches!(leaf, "exec_command" | "shell_command" | "local_shell_call")
 }
 fn category(lower: &str, leaf: &str) -> &'static str {
     let has = |words: &[&str]| words.iter().any(|v| leaf.contains(v));
@@ -248,11 +256,31 @@ struct Bucket {
     timed_call_count: usize,
     duration_ms: f64,
 }
+// Message markers are much smaller than tool facts and never own strings.
+// A request consumes only the markers belonging to its own turn.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Role {
+    Start,
+    User,
+    Reasoning,
+    Assistant,
+}
+#[derive(Deserialize)]
+pub struct Marker(Row, Option<Id>, Role);
+#[derive(Serialize, Default)]
+struct Segment {
+    start: Option<Row>,
+    reasoning: u32,
+    assistant: u32,
+    share: Option<f64>,
+}
 #[derive(Serialize, Default)]
 pub struct Graph {
     tools: Vec<Tool>,
     processes: Vec<Process>,
     requests: Vec<Vec<usize>>,
+    segments: Vec<Segment>,
     categories: Vec<Bucket>,
     // (row, warning code, tool index or count)
     diagnostics: Vec<(Row, &'static str, usize)>,
@@ -274,7 +302,7 @@ impl State {
         let direct = matches!(e.kind, Kind::Call);
         let lower = c.name.trim().to_lowercase();
         let leaf = leaf(&lower);
-        let wait = matches!(leaf, "wait" | "write_stdin" | "poll");
+        let wait = continuation(leaf);
         let target = if wait {
             self.links.resolve(&c.handle, e.turn)
         } else {
@@ -291,7 +319,7 @@ impl State {
             call: c.id,
             logical,
             category: category(&lower, leaf),
-            command: matches!(leaf, "exec_command" | "shell_command" | "local_shell_call"),
+            command: command(leaf),
             refs: vec![e.seq],
             at: if direct { e.at } else { None },
             status: e.status,
@@ -518,7 +546,9 @@ impl State {
         self.graph
     }
 }
-pub fn analyze(facts: Vec<Fact>) -> Result<Graph, Error> {
+pub fn analyze(facts: Vec<Fact>, markers: Vec<Marker>) -> Result<Graph, Error> {
+    let mut markers = markers.into_iter().peekable();
+    let mut segments = HashMap::<Option<Id>, Segment>::new();
     let mut state = State::default();
     let mut pending: IndexMap<Id, Vec<&Fact>> = IndexMap::new();
     let mut links = 0usize;
@@ -583,10 +613,29 @@ pub fn analyze(facts: Vec<Fact>) -> Result<Graph, Error> {
                     }
                 }
             }
-            Kind::Request => state
-                .graph
-                .requests
-                .push(state.steps.remove(&e.turn).unwrap_or_default()),
+            Kind::Request => {
+                while let Some(Marker(n, turn, role)) = markers.next_if(|m| m.0 <= e.seq) {
+                    let segment = segments.entry(turn).or_default();
+                    match role {
+                        Role::Start => segment.start = segment.start.or(Some(n)),
+                        Role::User => segment.start = Some(n),
+                        Role::Reasoning => segment.reasoning += 1,
+                        Role::Assistant => segment.assistant += 1,
+                    }
+                }
+                let (output, reasoning, timestamped) = e.usage.unwrap_or_default();
+                let next = Segment {
+                    start: timestamped.then_some(e.seq),
+                    ..Default::default()
+                };
+                let mut current = segments.insert(e.turn, next).unwrap_or_default();
+                current.share = (output != 0).then(|| reasoning as f64 / output as f64);
+                state.graph.segments.push(current);
+                state
+                    .graph
+                    .requests
+                    .push(state.steps.remove(&e.turn).unwrap_or_default());
+            }
         }
     }
     let mut graph = state.finish();
@@ -608,7 +657,7 @@ pub fn analyze(facts: Vec<Fact>) -> Result<Graph, Error> {
 mod tests {
     use super::*;
     fn run(input: serde_json::Value) -> Graph {
-        analyze(serde_json::from_value(input).unwrap()).unwrap()
+        analyze(serde_json::from_value(input).unwrap(), vec![]).unwrap()
     }
     #[test]
     fn ordered_joins_and_handles() {

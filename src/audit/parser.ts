@@ -46,6 +46,7 @@ interface Graph {
   tools: Link[]
   processes: ProcessLink[]
   requests: number[][]
+  segments: { start: number | null; assistant: number; reasoning: number; share: number | null }[]
   categories: ToolCategoryMetrics[]
   diagnostics: [number, string, number][]
   reads: [number, EventStatus][]
@@ -61,7 +62,6 @@ interface Descriptor {
   children?: Descriptor[]
   origin: ToolActivity['origin']
 }
-type Segment = { startedAt?: string; assistantMessages: number; reasoningItems: number }
 
 export function parseCodexSession(
   source: Omit<SessionSource, 'recordCount'>,
@@ -105,16 +105,8 @@ export function parseCodexSession(
     })
   }
   let cwd: string | undefined, turnId: string | undefined
-  const requests: RequestActivity[] = []
-  const segments = new Map<string | undefined, Segment>()
-  function segment(id = turnId) {
-    let s = segments.get(id)
-    if (!s) {
-      s = { assistantMessages: 0, reasoningItems: 0 }
-      segments.set(id, s)
-    }
-    return s
-  }
+  const markers: [number, number | undefined, string][] = []
+  const turns: (string | undefined)[] = []
   function describe(name: string, id: string, input: unknown, parentCallId?: string): Descriptor {
     return {
       name,
@@ -144,15 +136,15 @@ export function parseCodexSession(
       cwd = asString(p.cwd) ?? cwd
       if (record.type === 'turn_context') {
         turnId = asString(p.turn_id) ?? turnId
-        segment().startedAt ??= timestamp
+        if (timestamp !== undefined) markers.push([seq, intern(turnId), 'start'])
       }
       continue
     }
     if (record.type === 'response_item') {
       if (type === 'message') {
-        if (p.role === 'user') segment().startedAt = timestamp ?? segment().startedAt
-        if (p.role === 'assistant') segment().assistantMessages++
-      } else if (type === 'reasoning') segment().reasoningItems++
+        if (p.role === 'user' && timestamp !== undefined) markers.push([seq, intern(turnId), 'user'])
+        if (p.role === 'assistant') markers.push([seq, intern(turnId), 'assistant'])
+      } else if (type === 'reasoning') markers.push([seq, intern(turnId), 'reasoning'])
       else if (isResponseToolCallType(type) || type === 'tool_search_call') {
         const id = toolCallId(p, seq),
           name = type === 'tool_search_call' ? 'tool_search' : (asString(p.name) ?? type)
@@ -204,8 +196,8 @@ export function parseCodexSession(
     if (record.type !== 'event_msg' && record.type !== 'token_usage_record') continue
     if (type === 'task_started') {
       turnId = asString(p.turn_id) ?? turnId
-      segment().startedAt ??= asString(p.started_at) ?? timestamp
-    } else if (type === 'user_message') segment().startedAt = timestamp ?? segment().startedAt
+      if ((asString(p.started_at) ?? timestamp) !== undefined) markers.push([seq, intern(turnId), 'start'])
+    } else if (type === 'user_message' && timestamp !== undefined) markers.push([seq, intern(turnId), 'user'])
     else if (type === 'turn_aborted') facts.push({ kind: 'abort', seq })
     else if (
       type === 'exec_command_end' ||
@@ -246,38 +238,20 @@ export function parseCodexSession(
             : undefined
       })
     }
-    const sample = tokenUsage.samples[requests.length]
+    const sample = tokenUsage.samples[turns.length]
     if (sample?.sequence !== seq) continue
-    const key = sample.turnId ?? turnId,
-      s = segment(key),
-      step = analysis.requests[requests.length]
-    requests.push({
-      id: 'request-' + sample.id,
-      tokenSampleId: sample.id,
-      sequence: seq,
-      timestamp: sample.timestamp,
-      startedAt: s.startedAt,
-      turnId: key,
-      cwd: sample.cwd,
-      model: sample.model,
-      totalTokens: sample.total,
-      outputTokens: sample.output,
-      reasoningOutputTokens: sample.reasoningOutput,
-      visibleOutputTokens: Math.max(0, sample.output - sample.reasoningOutput),
-      reasoningShareOfOutput: sample.output ? sample.reasoningOutput / sample.output : undefined,
-      ...step,
-      spanMs: step.spanMs ?? undefined,
-      reasoningItemCount: s.reasoningItems,
-      assistantMessageCount: s.assistantMessages,
-      toolCallIds: [],
-      sourceRef
+    const key = sample.turnId ?? turnId
+    turns.push(key)
+    facts.push({
+      kind: 'request',
+      seq,
+      turn: intern(key),
+      usage: [sample.output, sample.reasoningOutput, sample.timestamp !== undefined]
     })
-    facts.push({ kind: 'request', seq, turn: intern(key) })
-    segments.set(key, { reasoningItems: 0, assistantMessages: 0, startedAt: sample.timestamp })
   }
   memo.clear()
-  const graph = auditTask()<Graph>({ tools: facts })
-  facts.length = 0
+  const graph = auditTask()<Graph>({ tools: [facts, markers] })
+  facts.length = markers.length = 0
   ids.clear()
   const descriptor = (t: Link) => {
     const d = descriptions.get(t.seq)!
@@ -347,8 +321,37 @@ export function parseCodexSession(
       t && isCommandTool(t.name) && code !== 'DUPLICATE_TOOL_CALL' ? 'process-' + id : undefined
     )
   }
-  for (const [i, request] of requests.entries())
-    request.toolCallIds = graph.requests[i].map((n) => tools[n].id)
+  const requests = turns.map((turnId, i): RequestActivity => {
+    const sample = tokenUsage.samples[i]
+    const step = analysis.requests[i]
+    const { start, reasoning, assistant, share } = graph.segments[i]
+    const opener = start === null ? undefined : rows[start - 1].record
+    const startedAt =
+      opener?.type === 'event_msg'
+        ? (asString(recordPayload(opener).started_at) ?? opener.timestamp)
+        : opener?.timestamp
+    return {
+      id: 'request-' + sample.id,
+      tokenSampleId: sample.id,
+      sequence: sample.sequence,
+      timestamp: sample.timestamp,
+      startedAt,
+      turnId,
+      cwd: sample.cwd,
+      model: sample.model,
+      totalTokens: sample.total,
+      outputTokens: sample.output,
+      reasoningOutputTokens: sample.reasoningOutput,
+      visibleOutputTokens: analysis.summary.tokenUsage.steps[i].usage.visibleOutput,
+      reasoningShareOfOutput: share ?? undefined,
+      ...step,
+      spanMs: step.spanMs ?? undefined,
+      reasoningItemCount: reasoning,
+      assistantMessageCount: assistant,
+      toolCallIds: graph.requests[i].map((n) => tools[n].id),
+      sourceRef: sample.sourceRef
+    }
+  })
   const activity = {
     requests,
     tools,

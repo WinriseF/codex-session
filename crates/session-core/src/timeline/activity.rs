@@ -1,4 +1,5 @@
 //! Correlate evidence by source order. Timestamps affect intervals, never pairing.
+use crate::audit::tools::{command, continuation, leaf};
 use crate::{Error, Location, checked_sum};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -20,9 +21,7 @@ pub struct Event {
     handle: Option<String>,
     cell: Option<String>,
     #[serde(default)]
-    continuation: bool,
-    #[serde(default)]
-    links: Vec<Option<String>>,
+    calls: Vec<(String, Option<String>)>,
     #[serde(default)]
     web: bool,
     #[serde(default)]
@@ -242,15 +241,7 @@ impl<'a> Tools<'a> {
         self.units[i].apply(e, continued);
         if !self.units[i].shared
             && self.units[i].names.len() == 1
-            && self.units[i].names[0]
-                .rsplit(['.', '/', ':'])
-                .next()
-                .is_some_and(|name| {
-                    matches!(
-                        name.rsplit("__").next(),
-                        Some("exec_command" | "shell_command" | "local_shell_call")
-                    )
-                })
+            && command(leaf(&self.units[i].names[0].trim().to_ascii_lowercase()))
         {
             let running = self.running.entry(self.owners[i]).or_default();
             if e.running {
@@ -293,7 +284,14 @@ impl<'a> Tools<'a> {
             }
         }
         let mut linked = None;
-        for link in &e.links {
+        let mut names = e.names.clone();
+        let mut resumes = 0;
+        for (name, link) in &e.calls {
+            if !continuation(leaf(&name.trim().to_ascii_lowercase())) {
+                names.push(name.clone());
+                continue;
+            }
+            resumes += 1;
             let target = match link.as_deref() {
                 Some(key) => self.handles.get(key),
                 None => self
@@ -312,9 +310,10 @@ impl<'a> Tools<'a> {
                 .push((e.source.sequence, turn.map(str::to_owned)));
             linked = Some(i)
         }
-        let i = if e.continuation {
+        let continued = resumes > 0 && names.is_empty();
+        let i = if continued {
             // A shared response cannot settle several independent processes.
-            let Some(i) = linked.filter(|_| e.links.len() == 1) else {
+            let Some(i) = linked.filter(|_| resumes == 1) else {
                 return;
             };
             i
@@ -323,8 +322,8 @@ impl<'a> Tools<'a> {
             let mut unit = Execution {
                 call_id: e.call.clone(),
                 turn_id: turn.map(str::to_owned),
-                names: e.names.clone(),
-                shared: e.names.len() + e.links.len() > 1,
+                shared: names.len() + resumes > 1,
+                names,
                 ..Default::default()
             };
             if e.kind == Kind::ToolEnd {
@@ -342,9 +341,9 @@ impl<'a> Tools<'a> {
             i
         };
         if let Some(id) = id {
-            self.calls.insert(id, (i, e.continuation));
+            self.calls.insert(id, (i, continued));
             for result in self.pending.remove(id).unwrap_or_default() {
-                self.result(i, e.continuation, result)
+                self.result(i, continued, result)
             }
         }
     }
@@ -448,7 +447,7 @@ pub fn analyze(events: Vec<Event>, samples: Vec<Sample>) -> Result<Analysis, Err
                     .flatten()
                     .map(str::to_owned),
                 names: e.names.clone(),
-                shared: e.names.len() + e.links.len() > 1,
+                shared: e.names.len() > 1,
                 ..Default::default()
             };
             for end in pending {

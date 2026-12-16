@@ -26,7 +26,7 @@ enum Command {
     Links(Vec<archive::Link>, Vec<archive::Link>),
     Breakdown(u64, Vec<archive::Size>),
     Trajectory(Vec<trajectory::Row>),
-    Tools(Vec<tools::Fact>),
+    Tools(Vec<tools::Fact>, Vec<tools::Marker>),
     Classify(String),
     Subcommand(command::Invocation),
     Tokenize(String, String),
@@ -90,8 +90,8 @@ pub extern "C" fn audit_v1(len: usize, first: bool, last: bool) -> i32 {
                 Command::Trajectory(rows) => {
                     serde_json::to_writer(out, &trajectory::plan(rows)?).unwrap()
                 }
-                Command::Tools(facts) => {
-                    serde_json::to_writer(out, &tools::analyze(facts)?).unwrap()
+                Command::Tools(facts, markers) => {
+                    serde_json::to_writer(out, &tools::analyze(facts, markers)?).unwrap()
                 }
                 Command::Classify(name) => {
                     serde_json::to_writer(out, &command::classify(&name)).unwrap()

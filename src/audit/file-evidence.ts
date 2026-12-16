@@ -1,27 +1,10 @@
 // Adapted from the MIT reference. See vendor/README.md.
-// Work with lexical paths only. Never consult the host filesystem.
-function normalize(value: string) {
-  const root = value.match(/^(?:[a-z]:\/|\/\/?)/i)?.[0] ?? ''
-  const parts: string[] = []
-  for (const part of value.slice(root.length).split('/')) {
-    if (!part || part === '.') continue
-    if (part === '..') {
-      if (parts.length && parts.at(-1) !== '..') {
-        parts.pop()
-        continue
-      }
-      if (root) continue
-    }
-    parts.push(part)
-  }
-  return root + parts.join('/')
-}
+import { auditTask, smallCommand } from './core.js'
 import {
   isReadCommandName,
   isSearchCommandName,
   normalizeCommandName,
-  tokenizeCommand,
-  type CommandToken
+  tokenizeCommand
 } from './command-semantics.js'
 import type { PatchAnalyzer } from './patch-analysis.js'
 import { asObject, asString, isObject } from './record-utils.js'
@@ -49,24 +32,6 @@ type EvidenceContext = {
 const PATH_KEYS = ['path', 'file_path', 'filePath', 'filepath', 'absolute_path', 'absolutePath']
 const READ_TOOL_NAMES = new Set(['read_file', 'read_text_file', 'read_media_file', 'view_image'])
 const SEARCH_TOOL_NAMES = new Set(['search_files', 'search_file', 'find_files', 'glob', 'grep'])
-const READ_VALUE_OPTIONS = new Set([
-  '-encoding',
-  '-delimiter',
-  '-filter',
-  '-include',
-  '-exclude',
-  '-totalcount',
-  '-tail',
-  '-readcount',
-  '-stream',
-  '-n',
-  '--lines',
-  '-c',
-  '--bytes'
-])
-const MAX_BRACE_ARGUMENT_LENGTH = 16_384
-const MAX_EXPANDED_PATHS = 256
-
 function cleanPath(value: string) {
   return value
     .trim()
@@ -75,23 +40,7 @@ function cleanPath(value: string) {
 }
 
 function normalizedPath(value: string, cwd?: string) {
-  const original = cleanPath(value)
-  if (!original || /^(?:https?:|data:|--|-$)/i.test(original) || /[$*?]|%[^%]+%|![^!]+!/.test(original))
-    return
-  const slashed = original.replace(/\\/g, '/')
-  const base = cleanPath(cwd ?? '')
-    .replace(/\\/g, '/')
-    .replace(/\/$/, '')
-  const path = normalize(
-    base && !/^(?:[A-Za-z]:\/|\/)/.test(slashed) ? `${base}/${slashed}` : slashed
-  ).replace(/\/$/, '')
-  if (!path || path === '.' || path === '..') return
-  const looksLikePath =
-    /[\\/]/.test(original) ||
-    /\.[A-Za-z0-9_-]{1,16}$/.test(original) ||
-    /^(?:Dockerfile|Makefile|LICENSE|README)$/i.test(original)
-  if (!looksLikePath) return
-  return { original, path, key: /^[A-Za-z]:\//.test(path) ? path.toLowerCase() : path }
+  return smallCommand<{ key: string; path: string } | null>({ path: { value, cwd } })
 }
 
 function operationFromPatchType(type: string): FileChangeOperation {
@@ -111,78 +60,14 @@ function structuredPaths(input: unknown) {
   })
 }
 
-// Only expand literal comma lists. Bound the product of consecutive groups in untrusted logs.
-function expandReadArgument(token: CommandToken) {
-  const { value } = token
-  if (token.dynamic || token.quoted || token.raw !== value || !value.includes('{')) return [value]
-  if (value.length > MAX_BRACE_ARGUMENT_LENGTH) return []
-  let paths = ['']
-  let offset = 0
-  for (const match of value.matchAll(/\{([^{}]*)\}/g)) {
-    if (!match[1].includes(',')) continue
-    const prefix = value.slice(offset, match.index)
-    if (/[{}]/.test(prefix)) return [value]
-    const choices = match[1].split(',')
-    if (paths.length * choices.length > MAX_EXPANDED_PATHS) return []
-    paths = paths.flatMap((path) => choices.map((choice) => path + prefix + choice))
-    offset = match.index + match[0].length
-  }
-  return paths.map((path) => path + value.slice(offset))
-}
-
-function readCommandPaths(process: ProcessRun, raw: string, commandName: string) {
-  const dialect = process.analysis?.dialect ?? 'generic'
-  const tokens = tokenizeCommand(raw, dialect)
-  const expand = process.executionMode !== 'argv' && (dialect === 'bash' || dialect === 'generic')
-  const commandIndex = tokens.findIndex((token) => normalizeCommandName(token.value) === commandName)
-  const args = tokens.slice(commandIndex >= 0 ? commandIndex + 1 : 1)
-  const paths = new Set<string>()
-  const add = (token: CommandToken | undefined) => {
-    if (!token) return
-    for (const path of expand ? expandReadArgument(token) : [token.value]) {
-      if (path) paths.add(path)
-    }
-  }
-
-  let scriptSeen = false
-  for (let index = 0; index < args.length; index++) {
-    const { value } = args[index]
-    if (commandName === 'sed') {
-      // sed consumes the first positional argument as a script unless -e or -f supplies one.
-      if (value === '-e' || value === '--expression') {
-        scriptSeen = true
-        index++
-        continue
-      }
-      if (value === '-f' || value === '--file') {
-        add(args[++index])
-        scriptSeen = true
-        continue
-      }
-      if (value.startsWith('-')) continue
-      if (!scriptSeen) {
-        scriptSeen = true
-        continue
-      }
-    } else {
-      const lower = value.toLowerCase()
-      if (lower === '-path' || lower === '-literalpath') {
-        add(args[++index])
-        continue
-      }
-      if (READ_VALUE_OPTIONS.has(lower)) {
-        index++
-        continue
-      }
-      if (value.startsWith('-') || value === '>' || value === '>>') continue
-    }
-    add(args[index])
-  }
-  return paths
-}
+type ReadInput = { id: string; cwd?: string; command?: string; args: [string, boolean][] }
+type Group = { key: string; path: string; indices: number[] }
 
 export class FileEvidenceCollector {
   private reads = new Map<string, FileRead>()
+  private inputs: ReadInput[] = []
+  private sources: { context: EvidenceContext; status: EventStatus }[] = []
+  private byCall = new Map<string, number[]>()
   private changes = new Map<string, FileChange>()
   private readOperations = 0
   private searchOperations = 0
@@ -209,46 +94,37 @@ export class FileEvidenceCollector {
     this.failedPatchAttempts = seed.failedPatchAttempts
   }
 
-  private addRead(pathValue: string, status: EventStatus, context: EvidenceContext) {
-    const normalized = normalizedPath(pathValue, context.cwd)
-    if (!normalized) return
-    const read = this.reads.get(normalized.key) ?? {
-      key: normalized.key,
-      path: normalized.path,
-      count: 0,
-      occurrences: []
+  private addRead(context: EvidenceContext, status: EventStatus, args: ReadInput['args'], command?: string) {
+    const id = context.operationId ?? context.callId ?? String(context.sequence)
+    const i = this.inputs.length
+    this.inputs.push({ id, cwd: context.cwd, args, command })
+    this.sources.push({ context, status })
+    if (context.callId && !command) {
+      const indices = this.byCall.get(context.callId) ?? []
+      indices.push(i)
+      this.byCall.set(context.callId, indices)
     }
-    const operationId = context.operationId ?? context.callId ?? String(context.sequence)
-    if (read.occurrences.some((item) => item.id === `read-${operationId}-${normalized.key}`)) return
-    read.occurrences.push({
-      id: `read-${operationId}-${normalized.key}`,
-      sequence: context.sequence,
-      timestamp: context.timestamp,
-      callId: context.callId,
-      status,
-      sourceRef: context.sourceRefs[0]
-    })
-    read.count = read.occurrences.length
-    this.reads.set(normalized.key, read)
   }
 
   addToolCall(name: string, input: unknown, context: EvidenceContext) {
     const leaf = toolLeafName(name)
     if (READ_TOOL_NAMES.has(leaf)) {
       this.readOperations++
-      for (const path of structuredPaths(input)) this.addRead(path, 'pending', context)
+      this.addRead(
+        context,
+        'pending',
+        structuredPaths(input).map((path) => [path, false])
+      )
     } else if (SEARCH_TOOL_NAMES.has(leaf)) this.searchOperations++
   }
 
   applyCallStatus(callId: string, status: EventStatus) {
-    for (const read of this.reads.values())
-      for (const occurrence of read.occurrences) if (occurrence.callId === callId) occurrence.status = status
+    for (const i of this.byCall.get(callId) ?? []) this.sources[i].status = status
   }
 
   markUnsettled(status: 'unknown' | 'interrupted') {
-    for (const read of this.reads.values())
-      for (const occurrence of read.occurrences)
-        if (occurrence.status === 'pending' || occurrence.status === 'running') occurrence.status = status
+    for (const source of this.sources)
+      if (source.status === 'pending' || source.status === 'running') source.status = status
   }
 
   addProcesses(processes: ProcessRun[]) {
@@ -268,8 +144,21 @@ export class FileEvidenceCollector {
           sourceRefs: process.sourceRefs,
           operationId: command.id
         }
-        for (const path of readCommandPaths(process, command.raw, command.normalizedName))
-          this.addRead(path, process.status, context)
+        const dialect = process.analysis?.dialect ?? 'generic'
+        const expand = process.executionMode !== 'argv' && (dialect === 'bash' || dialect === 'generic')
+        const tokens = tokenizeCommand(command.raw, dialect)
+        const index = Math.max(
+          0,
+          tokens.findIndex((t) => normalizeCommandName(t.value) === command.normalizedName)
+        )
+        this.addRead(
+          context,
+          process.status,
+          tokens
+            .slice(index + 1)
+            .map((t) => [t.value, expand && !t.dynamic && !t.quoted && t.raw === t.value]),
+          command.normalizedName
+        )
       }
     }
   }
@@ -325,6 +214,28 @@ export class FileEvidenceCollector {
   }
 
   result(): FileAudit {
+    if (this.inputs.length) {
+      const groups = auditTask()<Group[]>({ reads: this.inputs })
+      for (const { key, path, indices } of groups) {
+        const read = this.reads.get(key) ?? { key, path, count: 0, occurrences: [] }
+        for (const i of indices) {
+          const { context, status } = this.sources[i]
+          read.occurrences.push({
+            id: 'read-' + this.inputs[i].id + '-' + key,
+            sequence: context.sequence,
+            timestamp: context.timestamp,
+            callId: context.callId,
+            status,
+            sourceRef: context.sourceRefs[0]
+          })
+        }
+        read.count = read.occurrences.length
+        this.reads.set(key, read)
+      }
+      this.inputs = []
+      this.sources = []
+      this.byCall.clear()
+    }
     return {
       reads: [...this.reads.values()]
         .map((read) => ({

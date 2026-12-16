@@ -8,173 +8,25 @@ export type CommandToken = {
   dynamic: boolean
 }
 
-const PACKAGE_COMMANDS = new Set(['npm', 'pnpm', 'yarn', 'bun', 'pip', 'pip3', 'uv'])
-const BUILD_COMMANDS = new Set([
-  'cargo',
-  'go',
-  'dotnet',
-  'mvn',
-  'mvnw',
-  'gradle',
-  'gradlew',
-  'make',
-  'cmake',
-  'tsc',
-  'rustc'
-])
-const RUNTIME_COMMANDS = new Set(['node', 'deno', 'python', 'python3', 'py', 'ruby', 'php', 'java'])
-const SEARCH_COMMANDS = new Set(['rg', 'grep', 'findstr', 'select-string', 'find'])
-const READ_COMMANDS = new Set(['get-content', 'gc', 'cat', 'head', 'tail', 'sed', 'type'])
-const FILE_MUTATION_COMMANDS = new Set([
-  'set-content',
-  'add-content',
-  'out-file',
-  'copy-item',
-  'move-item',
-  'remove-item',
-  'new-item',
-  'cp',
-  'mv',
-  'rm',
-  'touch',
-  'mkdir',
-  'rmdir',
-  'del',
-  'erase',
-  'ren',
-  'rename'
-])
-const FILE_COMMANDS = new Set([...READ_COMMANDS, ...FILE_MUTATION_COMMANDS, 'get-childitem', 'ls', 'dir'])
-const NETWORK_COMMANDS = new Set([
-  'curl',
-  'wget',
-  'invoke-webrequest',
-  'invoke-restmethod',
-  'ssh',
-  'scp',
-  'ping',
-  'netstat',
-  'get-nettcpconnection',
-  'get-netipaddress'
-])
-const SYSTEM_COMMANDS = new Set([
-  'pwsh',
-  'powershell',
-  'bash',
-  'sh',
-  'zsh',
-  'cmd',
-  'start-process',
-  'get-process',
-  'stop-process',
-  'taskkill',
-  'write-output',
-  'select-object',
-  'where-object',
-  'foreach-object',
-  'sort-object',
-  'measure-object',
-  'format-table',
-  'format-list',
-  'test-path',
-  'join-path'
-])
-const INSPECTION_COMMANDS = new Set([
-  'get-childitem',
-  'ls',
-  'dir',
-  'tree',
-  'pwd',
-  'get-location',
-  'test-path',
-  'where',
-  'which',
-  'stat',
-  'wc'
-])
-const HELPER_COMMANDS = new Set([
-  'write-output',
-  'echo',
-  'printf',
-  'select-object',
-  'where-object',
-  'foreach-object',
-  'sort-object',
-  'measure-object',
-  'format-table',
-  'format-list',
-  'join-path',
-  'split-path',
-  'convertfrom-json',
-  'convertto-json',
-  'cd',
-  'pushd',
-  'popd',
-  'set-location',
-  'sleep',
-  'start-sleep',
-  'true',
-  'false',
-  'source',
-  '.',
-  'export',
-  'set',
-  'unset',
-  'alias',
-  'unalias',
-  'awk',
-  'cut',
-  'tr',
-  'sort',
-  'uniq',
-  'jq',
-  'tee'
-])
-const SHELL_WRAPPERS = new Set([
-  'pwsh',
-  'powershell',
-  'bash',
-  'sh',
-  'zsh',
-  'cmd',
-  'wsl',
-  'env',
-  'command',
-  'exec',
-  'nohup',
-  'time',
-  'xargs'
-])
-const IMPORTANT_SYSTEM_COMMANDS = new Set([
-  'start-process',
-  'stop-process',
-  'taskkill',
-  'kill',
-  'killall',
-  'systemctl',
-  'service',
-  'chmod',
-  'chown',
-  'winget',
-  'choco',
-  'scoop'
-])
-const CONTROL_WORDS = new Set([
-  'if',
-  'then',
-  'else',
-  'elseif',
-  'fi',
-  'for',
-  'foreach',
-  'while',
-  'do',
-  'done',
-  'case',
-  'esac',
-  'function',
-  'return'
-])
+import { smallCommand } from './core.js'
+type Flags = {
+  category: CommandCategory
+  read: boolean
+  search: boolean
+  visibility: 'show' | 'hide' | 'category'
+  simple: boolean
+}
+const cache = new Map<string, Flags>()
+function flags(name: string) {
+  const hit = cache.get(name)
+  if (hit) return hit
+  const value = smallCommand<Flags>({ classify: name })
+  if (name.length <= 96) {
+    if (cache.size >= 256) cache.clear()
+    cache.set(name, value)
+  }
+  return value
+}
 
 const GIT_SUMMARIES: Record<string, string> = {
   status: '查看工作区状态',
@@ -343,93 +195,13 @@ export function normalizeCommandName(value: string) {
 }
 
 export function commandCategory(name: string): CommandCategory {
-  if (name === 'git') return 'git'
-  if (name === 'docker' || name === 'docker-compose') return 'docker'
-  if (PACKAGE_COMMANDS.has(name)) return 'package'
-  if (BUILD_COMMANDS.has(name)) return 'build'
-  if (RUNTIME_COMMANDS.has(name)) return 'runtime'
-  if (SEARCH_COMMANDS.has(name)) return 'search'
-  if (FILE_COMMANDS.has(name)) return 'file'
-  if (NETWORK_COMMANDS.has(name)) return 'network'
-  if (SYSTEM_COMMANDS.has(name)) return 'system'
-  if (/^[a-z]+-[a-z][a-z0-9-]*$/.test(name)) return 'system'
-  return 'other'
-}
-
-function firstArgument(tokens: CommandToken[], commandIndex: number) {
-  return tokens
-    .slice(commandIndex + 1)
-    .find((token) => token.value !== '--' && !token.value.startsWith('-') && !token.value.startsWith('/'))
-    ?.value.toLowerCase()
-}
-
-function gitSubcommand(tokens: CommandToken[], commandIndex: number) {
-  const args = tokens.slice(commandIndex + 1)
-  for (let index = 0; index < args.length; index++) {
-    const value = args[index].value.toLowerCase()
-    if (['-c', '-C', '--git-dir', '--work-tree', '--namespace', '--config-env'].includes(args[index].value)) {
-      index++
-      continue
-    }
-    if (value === '--' || value.startsWith('-')) continue
-    return value
-  }
-}
-
-function dockerSubcommand(tokens: CommandToken[], commandIndex: number) {
-  const args = tokens
-    .slice(commandIndex + 1)
-    .map((token) => token.value.toLowerCase())
-    .filter(Boolean)
-  const valueOptions = new Set([
-    '-c',
-    '--config',
-    '--context',
-    '-h',
-    '--host',
-    '-l',
-    '--log-level',
-    '--tlscacert',
-    '--tlscert',
-    '--tlskey',
-    '-f',
-    '--file',
-    '--project-directory',
-    '-p',
-    '--project-name',
-    '--profile'
-  ])
-  const nextPositional = (start: number) => {
-    for (let index = start; index < args.length; index++) {
-      const value = args[index]
-      if (valueOptions.has(value)) {
-        index++
-        continue
-      }
-      if (value === '--' || value.startsWith('-')) continue
-      return { value, index }
-    }
-  }
-  const first = nextPositional(0)
-  if (!first) return
-  if (first.value !== 'compose') return first.value
-  const action = nextPositional(first.index + 1)?.value
-  return action ? `compose ${action}` : 'compose'
+  return flags(name).category
 }
 
 export function commandSubcommand(name: string, tokens: CommandToken[], commandIndex: number) {
-  if (name === 'git') return gitSubcommand(tokens, commandIndex)
-  if (name === 'docker' || name === 'docker-compose') return dockerSubcommand(tokens, commandIndex)
-  if (PACKAGE_COMMANDS.has(name)) {
-    const action = firstArgument(tokens, commandIndex)
-    if (action === 'run') {
-      const script = tokens.slice(commandIndex + 2).find((token) => !token.value.startsWith('-'))?.value
-      return script ? `run ${script}` : action
-    }
-    return action
-  }
-  if (BUILD_COMMANDS.has(name)) return firstArgument(tokens, commandIndex)
-  return firstArgument(tokens, commandIndex)
+  const args = tokens.slice(commandIndex + 1).map((t) => t.value)
+  if (!args.length) return
+  return smallCommand<string | null>({ subcommand: { name, args } }) ?? undefined
 }
 
 export function commandSummary(name: string, subcommand?: string) {
@@ -439,7 +211,7 @@ export function commandSummary(name: string, subcommand?: string) {
     return (
       DOCKER_SUMMARIES[subcommand ?? ''] ?? (subcommand ? `运行 Docker ${subcommand}` : '运行 Docker 命令')
     )
-  if (PACKAGE_COMMANDS.has(name)) {
+  if (commandCategory(name) === 'package') {
     if (subcommand?.startsWith('run ')) return `运行项目脚本 ${subcommand.slice(4)}`
     if (subcommand === 'install' || subcommand === 'add') return '安装项目依赖'
     if (subcommand === 'remove' || subcommand === 'uninstall') return '移除项目依赖'
@@ -455,29 +227,18 @@ export function commandSummary(name: string, subcommand?: string) {
 }
 
 export function isReadCommandName(name: string) {
-  return READ_COMMANDS.has(normalizeCommandName(name))
+  return flags(normalizeCommandName(name)).read
 }
 
 export function isSearchCommandName(name: string) {
-  return SEARCH_COMMANDS.has(normalizeCommandName(name))
+  return flags(normalizeCommandName(name)).search
 }
 
 export function isAuditCommand(command: { normalizedName: string; category: CommandCategory }) {
-  const name = normalizeCommandName(command.normalizedName)
-  if (
-    !name ||
-    READ_COMMANDS.has(name) ||
-    SEARCH_COMMANDS.has(name) ||
-    INSPECTION_COMMANDS.has(name) ||
-    HELPER_COMMANDS.has(name) ||
-    SHELL_WRAPPERS.has(name) ||
-    CONTROL_WORDS.has(name)
-  )
-    return false
-  if (FILE_MUTATION_COMMANDS.has(name) || IMPORTANT_SYSTEM_COMMANDS.has(name)) return true
+  const { visibility, simple } = flags(normalizeCommandName(command.normalizedName))
+  if (visibility !== 'category') return visibility === 'show'
   if (['git', 'docker', 'package', 'build', 'runtime', 'network'].includes(command.category)) return true
-  if (command.category === 'system') return false
-  return /^[a-z0-9_.@+-]+$/i.test(name)
+  return command.category !== 'system' && simple
 }
 
 export function commandSignature(command: { normalizedName: string; subcommand?: string }) {

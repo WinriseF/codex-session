@@ -1,4 +1,5 @@
 use super::respond;
+use codex_session_core::audit::{command, files};
 use codex_session_core::{
     Error,
     timeline::{
@@ -16,6 +17,13 @@ enum Command {
         events: Vec<Event>,
         samples: Vec<Sample>,
     },
+    Classify(String),
+    Subcommand(command::Invocation),
+    Path {
+        value: String,
+        cwd: Option<String>,
+    },
+    Reads(Vec<files::Read>),
     Patch(codex_session_core::patch::Patch),
     Put(File),
     Query(Filter),
@@ -64,6 +72,14 @@ pub extern "C" fn timeline_v1(len: usize, first: bool, last: bool) -> i32 {
                 Command::Analyze { events, samples } => {
                     serde_json::to_writer(out, &analyze(events, samples)?).unwrap()
                 }
+                Command::Classify(name) => {
+                    serde_json::to_writer(out, &command::classify(&name)).unwrap()
+                }
+                Command::Subcommand(inv) => serde_json::to_writer(out, &inv.subcommand()).unwrap(),
+                Command::Path { value, cwd } => {
+                    serde_json::to_writer(out, &files::normalize(&value, cwd.as_deref())).unwrap()
+                }
+                Command::Reads(rows) => serde_json::to_writer(out, &files::reads(rows)?).unwrap(),
                 Command::Patch(patch) => serde_json::to_writer(out, &patch.analyze()).unwrap(),
                 Command::Put(file) => state.store.insert(file, size)?,
                 Command::Query(filter) => {

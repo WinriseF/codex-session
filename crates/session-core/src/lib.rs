@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod analysis;
+pub mod audit;
 pub mod database;
 pub mod media;
 pub mod patch;

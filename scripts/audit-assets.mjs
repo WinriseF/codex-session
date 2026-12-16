@@ -4,6 +4,7 @@ const modules = [
   'adapt',
   'api-cost',
   'command-semantics',
+  'core',
   'file-evidence',
   'index',
   'jsonl-reader',

@@ -1,0 +1,311 @@
+//! Static command semantics. Never spawn a process or resolve a path.
+use serde::{Deserialize, Serialize};
+const PACKAGE_COMMANDS: &[&str] = &["npm", "pnpm", "yarn", "bun", "pip", "pip3", "uv"];
+const BUILD_COMMANDS: &[&str] = &[
+    "cargo", "go", "dotnet", "mvn", "mvnw", "gradle", "gradlew", "make", "cmake", "tsc", "rustc",
+];
+const RUNTIME_COMMANDS: &[&str] = &[
+    "node", "deno", "python", "python3", "py", "ruby", "php", "java",
+];
+const SEARCH_COMMANDS: &[&str] = &["rg", "grep", "findstr", "select-string", "find"];
+const READ_COMMANDS: &[&str] = &["get-content", "gc", "cat", "head", "tail", "sed", "type"];
+const FILE_MUTATION_COMMANDS: &[&str] = &[
+    "set-content",
+    "add-content",
+    "out-file",
+    "copy-item",
+    "move-item",
+    "remove-item",
+    "new-item",
+    "cp",
+    "mv",
+    "rm",
+    "touch",
+    "mkdir",
+    "rmdir",
+    "del",
+    "erase",
+    "ren",
+    "rename",
+];
+const NETWORK_COMMANDS: &[&str] = &[
+    "curl",
+    "wget",
+    "invoke-webrequest",
+    "invoke-restmethod",
+    "ssh",
+    "scp",
+    "ping",
+    "netstat",
+    "get-nettcpconnection",
+    "get-netipaddress",
+];
+const SYSTEM_COMMANDS: &[&str] = &[
+    "pwsh",
+    "powershell",
+    "bash",
+    "sh",
+    "zsh",
+    "cmd",
+    "start-process",
+    "get-process",
+    "stop-process",
+    "taskkill",
+    "write-output",
+    "select-object",
+    "where-object",
+    "foreach-object",
+    "sort-object",
+    "measure-object",
+    "format-table",
+    "format-list",
+    "test-path",
+    "join-path",
+];
+const INSPECTION_COMMANDS: &[&str] = &[
+    "get-childitem",
+    "ls",
+    "dir",
+    "tree",
+    "pwd",
+    "get-location",
+    "test-path",
+    "where",
+    "which",
+    "stat",
+    "wc",
+];
+const HELPER_COMMANDS: &[&str] = &[
+    "write-output",
+    "echo",
+    "printf",
+    "select-object",
+    "where-object",
+    "foreach-object",
+    "sort-object",
+    "measure-object",
+    "format-table",
+    "format-list",
+    "join-path",
+    "split-path",
+    "convertfrom-json",
+    "convertto-json",
+    "cd",
+    "pushd",
+    "popd",
+    "set-location",
+    "sleep",
+    "start-sleep",
+    "true",
+    "false",
+    "source",
+    ".",
+    "export",
+    "set",
+    "unset",
+    "alias",
+    "unalias",
+    "awk",
+    "cut",
+    "tr",
+    "sort",
+    "uniq",
+    "jq",
+    "tee",
+];
+const SHELL_WRAPPERS: &[&str] = &[
+    "pwsh",
+    "powershell",
+    "bash",
+    "sh",
+    "zsh",
+    "cmd",
+    "wsl",
+    "env",
+    "command",
+    "exec",
+    "nohup",
+    "time",
+    "xargs",
+];
+const IMPORTANT_SYSTEM_COMMANDS: &[&str] = &[
+    "start-process",
+    "stop-process",
+    "taskkill",
+    "kill",
+    "killall",
+    "systemctl",
+    "service",
+    "chmod",
+    "chown",
+    "winget",
+    "choco",
+    "scoop",
+];
+const CONTROL_WORDS: &[&str] = &[
+    "if", "then", "else", "elseif", "fi", "for", "foreach", "while", "do", "done", "case", "esac",
+    "function", "return",
+];
+
+#[derive(Serialize)]
+pub struct Flags {
+    category: &'static str,
+    pub read: bool,
+    pub search: bool,
+    visibility: &'static str,
+    simple: bool,
+}
+
+fn cmdlet(name: &str) -> bool {
+    name.split_once('-').is_some_and(|(verb, noun)| {
+        !verb.is_empty()
+            && verb.bytes().all(|b| b.is_ascii_lowercase())
+            && noun.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+            && noun
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    })
+}
+
+pub fn classify(name: &str) -> Flags {
+    let read = READ_COMMANDS.contains(&name);
+    let search = SEARCH_COMMANDS.contains(&name);
+    let change = FILE_MUTATION_COMMANDS.contains(&name);
+    let category = match name {
+        "git" => "git",
+        "docker" | "docker-compose" => "docker",
+        n if PACKAGE_COMMANDS.contains(&n) => "package",
+        n if BUILD_COMMANDS.contains(&n) => "build",
+        n if RUNTIME_COMMANDS.contains(&n) => "runtime",
+        _ if search => "search",
+        "get-childitem" | "ls" | "dir" => "file",
+        _ if read || change => "file",
+        n if NETWORK_COMMANDS.contains(&n) => "network",
+        n if SYSTEM_COMMANDS.contains(&n) || cmdlet(n) => "system",
+        _ => "other",
+    };
+    let visibility = if name.is_empty()
+        || read
+        || search
+        || [
+            INSPECTION_COMMANDS,
+            HELPER_COMMANDS,
+            SHELL_WRAPPERS,
+            CONTROL_WORDS,
+        ]
+        .iter()
+        .any(|set| set.contains(&name))
+    {
+        "hide"
+    } else if change || IMPORTANT_SYSTEM_COMMANDS.contains(&name) {
+        "show"
+    } else {
+        "category"
+    };
+    Flags {
+        category,
+        read,
+        search,
+        visibility,
+        simple: name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.@+-".contains(&b)),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct Invocation {
+    name: String,
+    args: Vec<String>,
+}
+
+impl Invocation {
+    pub fn subcommand(&self) -> Option<String> {
+        let mut args = self.args.iter().map(String::as_str);
+        if self.name == "git" {
+            while let Some(arg) = args.next() {
+                if matches!(
+                    arg,
+                    "-c" | "-C" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env"
+                ) {
+                    args.next();
+                } else if !arg.starts_with('-') {
+                    return Some(arg.to_lowercase());
+                }
+            }
+            return None;
+        }
+        if matches!(self.name.as_str(), "docker" | "docker-compose") {
+            let mut words = args.filter(|s| !s.is_empty()).map(str::to_lowercase);
+            let mut next = || {
+                while let Some(arg) = words.next() {
+                    if matches!(
+                        arg.as_str(),
+                        "-c" | "--config"
+                            | "--context"
+                            | "-h"
+                            | "--host"
+                            | "-l"
+                            | "--log-level"
+                            | "--tlscacert"
+                            | "--tlscert"
+                            | "--tlskey"
+                            | "-f"
+                            | "--file"
+                            | "--project-directory"
+                            | "-p"
+                            | "--project-name"
+                            | "--profile"
+                    ) {
+                        words.next();
+                    } else if !arg.starts_with('-') {
+                        return Some(arg);
+                    }
+                }
+                None
+            };
+            let first = next()?;
+            if first == "compose"
+                && let Some(action) = next()
+            {
+                return Some(format!("compose {action}"));
+            }
+            return Some(first);
+        }
+        let action = args.find(|s| !s.starts_with(['-', '/']))?.to_lowercase();
+        if action == "run"
+            && PACKAGE_COMMANDS.contains(&self.name.as_str())
+            && let Some(script) = self.args.iter().skip(1).find(|s| !s.starts_with('-'))
+            && !script.is_empty()
+        {
+            return Some(format!("run {script}"));
+        }
+        Some(action)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn semantics() {
+        assert_eq!(classify("get-content").visibility, "hide");
+        assert_eq!(classify("read-host").category, "system");
+        assert_eq!(classify("remove-item").visibility, "show");
+        for (name, args, expected) in [
+            ("git", "-C dir status", "status"),
+            ("docker", "compose -f f up", "compose up"),
+            ("npm", "run Build", "run Build"),
+        ] {
+            assert_eq!(
+                Invocation {
+                    name: name.into(),
+                    args: args.split_whitespace().map(String::from).collect()
+                }
+                .subcommand()
+                .as_deref(),
+                Some(expected)
+            );
+        }
+    }
+}

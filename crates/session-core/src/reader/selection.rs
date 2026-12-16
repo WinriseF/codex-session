@@ -149,6 +149,21 @@ impl Scope {
 pub(crate) struct Fields(Vec<(&'static str, FieldValue)>);
 
 impl Fields {
+    pub(super) fn append_text(&mut self, text: &str, limit: usize) {
+        if let Some((_, FieldValue::Scalar(Value::String(body)))) =
+            self.0.iter_mut().find(|(key, _)| *key == "text")
+        {
+            if body.len() + text.len() + 1 <= limit {
+                body.push('\n');
+                body.push_str(text)
+            } else {
+                self.insert("_truncated", FieldValue::Scalar(Value::Bool(true)))
+            }
+        } else {
+            self.insert("text", FieldValue::Scalar(Value::String(text.to_owned())))
+        }
+    }
+
     pub(super) fn insert(&mut self, key: &'static str, value: FieldValue) {
         if let Some((_, v)) = self.0.iter_mut().find(|(k, _)| *k == key) {
             *v = value;

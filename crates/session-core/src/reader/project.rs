@@ -8,6 +8,7 @@ use serde_json::Value;
 
 const MAX_DEPTH: usize = 128;
 const MAX_FIELD: usize = 16 * 1024;
+const MAX_TOOL_TEXT: usize = 256 * 1024;
 const MAX_KEY: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,14 +84,14 @@ impl Projection {
     fn accept(&mut self, value: FieldValue) {
         if let Some(parent) = self.stack.last_mut() {
             if parent.scope == Scope::Blocks {
-                // Retain only the first text block. Never project inline images.
-                if parent.key.is_none()
-                    && let Some(text) = value["text"].as_str().or(value.as_str())
-                {
+                // Result headers and process handles can be in separate blocks.
+                if let Some(text) = value["text"].as_str().or(value.as_str()) {
+                    parent.fields.append_text(text, MAX_TOOL_TEXT);
+                }
+                if value.get("_truncated").is_some() {
                     parent
                         .fields
-                        .insert("text", FieldValue::Scalar(Value::String(text.to_owned())));
-                    parent.key = Some("text");
+                        .insert("_truncated", FieldValue::Scalar(Value::Bool(true)))
                 }
             } else if let Some(key) = parent.key.take() {
                 match (parent.scope, key) {
@@ -215,8 +216,18 @@ impl Projection {
     fn string(&mut self, input: &[u8], key: bool, mut keep: bool) -> Result<usize> {
         // Stop at the first byte beyond the field budget. A later bad escape
         // must not change the diagnostic just because it shares this chunk.
+        let tool_text = keep
+            && !key
+            && self.selection == Selection::Timeline
+            && self.stack.last().is_some_and(|frame| {
+                matches!(
+                    frame.key,
+                    Some("arguments" | "input" | "output" | "result" | "params" | "text")
+                )
+            });
+        let max = if tool_text { MAX_TOOL_TEXT } else { MAX_FIELD };
         let input = if keep && !key {
-            &input[..input.len().min(MAX_FIELD + 2 - self.bytes.len())]
+            &input[..input.len().min(max + 2 - self.bytes.len())]
         } else {
             input
         };
@@ -237,18 +248,11 @@ impl Projection {
                 // Even escaped, no recognized field name reaches this length.
                 keep = false;
                 self.token = Token::String { key, keep };
-            } else if len > MAX_FIELD {
-                // Tool bodies are optional evidence. Dropping an oversized body
-                // must never invalidate the enclosing record or the token ledger.
-                let frame = self.stack.last_mut().ok_or(Syntax)?;
-                if self.selection != Selection::Timeline
-                    || !matches!(
-                        frame.key,
-                        Some("arguments" | "input" | "output" | "result" | "params" | "text")
-                    )
-                {
+            } else if len > max {
+                if !tool_text {
                     return Err(Invalid::Field);
                 }
+                let frame = self.stack.last_mut().ok_or(Syntax)?;
                 frame
                     .fields
                     .insert("_truncated", FieldValue::Scalar(Value::Bool(true)));
@@ -350,11 +354,7 @@ impl Projection {
                         if key {
                             f.scope != Scope::Skip
                         } else {
-                            if f.scope == Scope::Blocks {
-                                false
-                            } else {
-                                f.key.is_some()
-                            }
+                            f.key.is_some()
                         }
                     });
                     self.bytes.clear();
@@ -374,13 +374,7 @@ impl Projection {
                             Scope::Skip
                         }
                     } else {
-                        frame.map_or(Scope::Root, |f| {
-                            if f.scope == Scope::Blocks && f.key.is_some() {
-                                Scope::Skip
-                            } else {
-                                f.scope.child(f.key.unwrap_or(""))
-                            }
-                        })
+                        frame.map_or(Scope::Root, |f| f.scope.child(f.key.unwrap_or("")))
                     };
                     if self.stack.len() >= MAX_DEPTH {
                         return Err(Invalid::Depth);

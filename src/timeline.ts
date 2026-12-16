@@ -164,9 +164,25 @@ function result(p: Record<string, unknown>) {
       .map((v) => positive(v.wall_time_seconds ?? v.wallTimeSeconds))
       .find((v) => v !== undefined) ??
     positive(Number(body.match(/(?:^|\n)Wall time\s*:?\s+([0-9]+(?:\.[0-9]+)?)\s+seconds?\b/i)?.[1]))
-  const linked = body.match(/\b(session|cell)[_ ]id["'=:\s]+([\w.-]+)/i)
+  const cell = body.match(/cell[_ ]id["'=:\s]+([\w.-]+)/i)
+  const linked = body.match(/(session)[_ ]id["'=:\s]+([\w.-]+)/i)
+  const running =
+    !/[\s"']?(?:exit[_ ]code|exited with code)["'=:\s]+-?\d+/i.test(body) &&
+    data.exit_code === undefined &&
+    data.exitCode === undefined &&
+    data.status !== 'failed' &&
+    Boolean(
+      handle(p) ||
+      handle(data) ||
+      linked ||
+      cell ||
+      data.status === 'running' ||
+      /process running|script running/i.test(body)
+    )
   return {
+    running,
     duration: seconds === undefined ? undefined : positive(seconds * 1000),
+    cell: cell ? 'cell:' + cell[1] : undefined,
     handle: handle(p) ?? handle(data) ?? (linked ? linked[1].toLowerCase() + ':' + linked[2] : undefined)
   }
 }
@@ -234,6 +250,7 @@ function evidence(
     if (nested?.length) calls = nested
     else stats.opaqueExecs++
   }
+  const links = calls.filter((c) => continuation(c.name)).map((c) => handle(c.input))
   const names = calls.filter((c) => !continuation(c.name)).map((c) => c.name)
   return {
     ...base,
@@ -241,6 +258,7 @@ function evidence(
     names,
     call,
     web: type === 'web_search_call',
+    links,
     continuation: names.length === 0,
     handle: calls.length === 1 ? handle(calls[0].input) : undefined
   }

@@ -1,7 +1,7 @@
 //! Correlate evidence by source order. Timestamps affect intervals, never pairing.
 use crate::{Error, Location, checked_sum};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -18,10 +18,15 @@ pub struct Event {
     #[serde(default)]
     names: Vec<String>,
     handle: Option<String>,
+    cell: Option<String>,
     #[serde(default)]
     continuation: bool,
     #[serde(default)]
+    links: Vec<Option<String>>,
+    #[serde(default)]
     web: bool,
+    #[serde(default)]
+    running: bool,
 }
 
 #[derive(Deserialize, PartialEq, Eq, Copy, Clone)]
@@ -141,13 +146,17 @@ struct Execution {
     duration_source: Option<&'static str>,
     #[serde(skip)]
     explicit_end: bool,
+    #[serde(skip)]
+    shared: bool,
+    #[serde(skip)]
+    resumes: Vec<(u64, Option<String>)>,
 }
 impl Execution {
     fn apply(&mut self, e: &Event, continued: bool) {
         self.source_refs.push(e.source);
         if continued {
             let start = match (self.end, self.duration_ms) {
-                (Some(end), Some(duration)) => Some(end as f64 - duration),
+                (Some(end), Some(duration)) => Some((end as f64 - duration).trunc()),
                 _ => self.start.map(|v| v as f64),
             };
             if let (Some(start), Some(end)) = (start, e.at)
@@ -215,6 +224,8 @@ struct Tools<'a> {
     units: Vec<Execution>,
     calls: HashMap<&'a str, (usize, bool)>,
     handles: HashMap<&'a str, usize>,
+    owners: Vec<Option<&'a str>>,
+    running: HashMap<Option<&'a str>, HashSet<usize>>,
     pending: HashMap<&'a str, Vec<&'a Event>>,
     web: HashMap<Option<&'a str>, Vec<usize>>,
     unlinked: usize,
@@ -225,8 +236,30 @@ struct Tools<'a> {
 impl<'a> Tools<'a> {
     fn result(&mut self, i: usize, continued: bool, e: &'a Event) {
         self.units[i].apply(e, continued);
-        if let Some(handle) = e.handle.as_deref() {
-            self.handles.insert(handle, i);
+        if !self.units[i].shared
+            && self.units[i].names.len() == 1
+            && self.units[i].names[0]
+                .rsplit(['.', '/', ':'])
+                .next()
+                .is_some_and(|name| {
+                    matches!(
+                        name.rsplit("__").next(),
+                        Some("exec_command" | "shell_command" | "local_shell_call")
+                    )
+                })
+        {
+            let running = self.running.entry(self.owners[i]).or_default();
+            if e.running {
+                running.insert(i);
+            } else {
+                running.remove(&i);
+            }
+            for handle in [e.handle.as_deref(), e.cell.as_deref()]
+                .into_iter()
+                .flatten()
+            {
+                self.handles.insert(handle, i);
+            }
         }
     }
     fn observe(&mut self, e: &'a Event, turn: Option<&'a str>) {
@@ -255,12 +288,31 @@ impl<'a> Tools<'a> {
                 return;
             }
         }
-        let i = if e.continuation {
-            let Some(&i) = e.handle.as_deref().and_then(|key| self.handles.get(key)) else {
+        let mut linked = None;
+        for link in &e.links {
+            let target = match link.as_deref() {
+                Some(key) => self.handles.get(key),
+                None => self
+                    .running
+                    .get(&turn)
+                    .filter(|set| set.len() == 1)
+                    .and_then(|set| set.iter().next()),
+            };
+            let Some(&i) = target else {
                 self.continuations += 1;
-                return;
+                continue;
             };
             self.units[i].source_refs.push(e.source);
+            self.units[i]
+                .resumes
+                .push((e.source.sequence, turn.map(str::to_owned)));
+            linked = Some(i)
+        }
+        let i = if e.continuation {
+            // A shared response cannot settle several independent processes.
+            let Some(i) = linked.filter(|_| e.links.len() == 1) else {
+                return;
+            };
             i
         } else {
             let i = self.units.len();
@@ -268,6 +320,7 @@ impl<'a> Tools<'a> {
                 call_id: e.call.clone(),
                 turn_id: turn.map(str::to_owned),
                 names: e.names.clone(),
+                shared: e.names.len() + e.links.len() > 1,
                 ..Default::default()
             };
             if e.kind == Kind::ToolEnd {
@@ -280,6 +333,7 @@ impl<'a> Tools<'a> {
                     unit.start = e.at;
                 }
             }
+            self.owners.push(turn);
             self.units.push(unit);
             i
         };
@@ -390,6 +444,7 @@ pub fn analyze(events: Vec<Event>, samples: Vec<Sample>) -> Result<Analysis, Err
                     .flatten()
                     .map(str::to_owned),
                 names: e.names.clone(),
+                shared: e.names.len() + e.links.len() > 1,
                 ..Default::default()
             };
             for end in pending {
@@ -419,19 +474,34 @@ pub fn analyze(events: Vec<Event>, samples: Vec<Sample>) -> Result<Analysis, Err
         if let Some(interval) = u.interval() {
             by_turn.entry(key).or_insert_with(Vec::new).push(interval)
         }
-        let Some(indices) = request_index.get(&key) else {
-            continue;
-        };
-        let pos = indices.partition_point(|v| v.0 < u.source_refs[0].sequence);
-        let Some(&(_, i, _, _)) = indices.get(pos) else {
-            continue;
-        };
-        let request = &mut requests[i];
-        request.tool_call_count += u.names.len();
-        request.tool_execution_count += 1;
-        if let Some(interval) = u.interval() {
-            request.timed_tool_execution_count += 1;
-            windows[i].push(interval)
+        // A continuation contributes the same execution to another model
+        // window, but never creates another logical call or a second batch
+        // inside a single step.
+        let mut previous = None;
+        let calls = std::iter::once((u.source_refs[0].sequence, key, u.names.len())).chain(
+            u.resumes
+                .iter()
+                .map(|(seq, turn)| (*seq, turn.as_deref(), 0)),
+        );
+        for (sequence, turn, count) in calls {
+            let Some(indices) = request_index.get(&turn) else {
+                continue;
+            };
+            let pos = indices.partition_point(|v| v.0 < sequence);
+            let Some(&(_, i, _, _)) = indices.get(pos) else {
+                continue;
+            };
+            if previous == Some(i) {
+                continue;
+            }
+            previous = Some(i);
+            let request = &mut requests[i];
+            request.tool_call_count += count;
+            request.tool_execution_count += 1;
+            if let Some(interval) = u.interval() {
+                request.timed_tool_execution_count += 1;
+                windows[i].push(interval)
+            }
         }
     }
     for (_, i, start, end) in request_index.into_values().flatten() {

@@ -175,3 +175,49 @@ test('public decoded chunks outlive subsequent WASM pages and enforce a per-inpu
     code: 'RESOURCE_LIMIT'
   })
 })
+
+test('continuations contribute once per touched step and do not invent another logical call', async () => {
+  const db = await createTimeline({ decodeExec: () => [{ name: 'exec_command' }] })
+  const data = bytes(
+    context(),
+    item(1, 'custom_tool_call', { name: 'exec', input: 'opaque', call_id: 'x' }),
+    item(3, 'custom_tool_call_output', {
+      call_id: 'x',
+      output: [{ text: 'Wall time 0.002 seconds' }, { text: 'Process running with session ID 17' }]
+    }),
+    step(4),
+    call(5, 'next', 'write_stdin'),
+    result(9, 'next', 'Process exited with code 0'),
+    step(10)
+  )
+  const a = await db.analyze(data)
+  assert.equal(a.unlinkedContinuations, 0)
+  assert.equal(a.executions.length, 1)
+  assert.deepEqual(
+    a.requests.map((r) => [r.toolCallCount, r.toolExecutionCount, r.toolDurationMs]),
+    [
+      [1, 1, 3],
+      [0, 1, 5]
+    ]
+  )
+  db.dispose()
+})
+test('shared output cannot bind a continuation to one of several possible commands', async () => {
+  const db = await createTimeline({
+    decodeExec: () => [{ name: 'exec_command' }, { name: 'write_stdin', input: { session_id: 99 } }]
+  })
+  const a = await db.analyze(
+    bytes(
+      context(),
+      item(1, 'custom_tool_call', { name: 'exec', input: 'opaque', call_id: 'x' }),
+      result(3, 'x', { session_id: 17 }),
+      step(4),
+      call(5, 'next', 'write_stdin', '{"session_id":17}'),
+      result(9, 'next', {}),
+      step(10)
+    )
+  )
+  assert.equal(a.unlinkedContinuations, 2)
+  assert.equal(a.requests[1].toolExecutionCount, 0)
+  db.dispose()
+})

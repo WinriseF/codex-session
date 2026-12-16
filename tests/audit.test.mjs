@@ -311,3 +311,61 @@ test('archive pairing and duplicate rules survive batch boundaries without cross
   for (const rule of scan.rules)
     assert.equal(rule.affectedRecords, scan.rows.filter((r) => r.actions.includes(rule.id)).length)
 })
+
+test('independent audit tasks preserve category namespaces, orphan order and precise durations', async () => {
+  const elapsed = 0.30000000000000004
+  const data = bytes(
+    context,
+    result('orphan-b', 'unlinked'),
+    result('orphan-a', 'unlinked'),
+    result('web', { exit_code: 0, wall_time_seconds: elapsed }),
+    call('web__run', 'web', {}),
+    call('mcp__files__read_file', 'file', { path: 'sub/../README' }),
+    result('file', { exit_code: 0 }),
+    step
+  )
+  const [a, b] = await Promise.all([
+    analyzeDetail(data, { shell: false }),
+    analyzeDetail(raw, { shell: false })
+  ])
+  assert.equal(a.result.activity.tools[0].durationMs, elapsed * 1000)
+  assert.deepEqual(
+    a.result.activity.tools.map((t) => t.category),
+    ['web', 'mcp']
+  )
+  assert.deepEqual(
+    a.result.diagnostics.filter((d) => d.code === 'TOOL_CALL_MISSING').map((d) => d.sourceRef.line),
+    [2, 3]
+  )
+  assert.equal(a.result.fileAudit.reads[0].path, '/repo/README')
+  assert.equal(b.result.fileAudit.reads.length, 2)
+})
+
+test('large audit commands span pages and do not mutate a resident timeline', async () => {
+  const db = await createTimeline()
+  try {
+    await db.import([{ sourceId: 'keep', input: raw }])
+    const expected = db.query()
+    const loops = 1250
+    const data = bytes(
+      context,
+      ...Array.from({ length: loops }, (_, i) => [
+        call('read_file', 'file-' + i, { path: './shared.ts' }),
+        result('file-' + i, { exit_code: i % 2 })
+      ]).flat(),
+      step
+    )
+    const { result: r } = await analyzeDetail(data, { shell: false })
+    assert.equal(r.activity.tools.length, loops)
+    assert.equal(r.activity.requests[0].toolCallIds.length, loops)
+    assert.equal(r.fileAudit.reads[0].count, loops)
+    assert.equal(r.fileAudit.reads[0].occurrences.at(-1).status, 'failed')
+    assert.equal(
+      r.trajectory.findIndex((e) => e.kind === 'model'),
+      1
+    )
+    assert.deepEqual(db.query(), expected)
+  } finally {
+    db.dispose()
+  }
+})

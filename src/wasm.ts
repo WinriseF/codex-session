@@ -15,6 +15,7 @@ interface Binding {
   memory: WebAssembly.Memory
   capacity(): number
   begin(index: number, samples: number, diagnostics: number): number
+  audit_v1?(len: number, first: number, last: number): number
   timeline_v1?(len: number, first: number, last: number): number
   begin_trace?(len: number, max: number): number
   begin_headers?(): number
@@ -227,18 +228,20 @@ export function bind(
     new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes)
     return readResult<T>(wasm.database_v1!(bytes.length)) as T
   }
-  function timeline<T>(message: unknown): T {
-    if (!wasm.timeline_v1) throw new SessionError('WASM_INIT')
+  function send<T>(entry: Binding['timeline_v1'], message: unknown): T {
+    if (!entry) throw new SessionError('WASM_INIT')
     const bytes = encoder!.encode(JSON.stringify(message))
     if (bytes.length > 64 * 1024 ** 2) throw new SessionError('RESOURCE_LIMIT')
     let length = 0
     for (let i = 0; i < bytes.length; i += capacity) {
       const part = bytes.subarray(i, i + capacity)
       new Uint8Array(wasm.memory.buffer, ptr, part.length).set(part)
-      length = wasm.timeline_v1(part.length, Number(i === 0), Number(i + part.length === bytes.length))
+      length = entry(part.length, Number(i === 0), Number(i + part.length === bytes.length))
       if (length < 0) break
     }
     return readResult<T>(length) as T
   }
-  return { capacity, feed, nextSteps, startFile, startTrace, finishTrace, command, timeline }
+  const timeline = <T>(message: unknown) => send<T>(wasm.timeline_v1, message)
+  const audit = <T>(message: unknown) => send<T>(wasm.audit_v1, message)
+  return { capacity, feed, nextSteps, startFile, startTrace, finishTrace, command, timeline, audit }
 }

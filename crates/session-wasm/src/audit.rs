@@ -1,0 +1,70 @@
+//! Audit calls have independent state and cannot mutate a resident timeline.
+use super::respond;
+use codex_session_core::audit::{archive, command, files, pricing, tools, trajectory};
+use serde::Deserialize;
+use std::cell::RefCell;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Command {
+    Pricing(pricing::Pricing),
+    Compaction(Vec<archive::Record>),
+    Links(Vec<archive::Link>, Vec<archive::Link>),
+    Breakdown(u64, Vec<archive::Size>),
+    Trajectory(Vec<trajectory::Row>),
+    Tools(Vec<tools::Fact>),
+    Classify(String),
+    Subcommand(command::Invocation),
+    Path { value: String, cwd: Option<String> },
+    Reads(Vec<files::Read>),
+    Patch(codex_session_core::patch::Patch),
+}
+
+#[derive(Default)]
+struct State {
+    scan: archive::Scan,
+    pending: Vec<u8>,
+}
+thread_local! {static STATE:RefCell<State>=RefCell::new(State::default());}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn audit_v1(len: usize, first: bool, last: bool) -> i32 {
+    respond(|bridge| {
+        STATE.with_borrow_mut(|state| {
+            let Some((cmd, _)) =
+                super::receive::<Command>(bridge, &mut state.pending, len, first, last)?
+            else {
+                return Ok(());
+            };
+            let out = &mut bridge.output;
+            match cmd {
+                Command::Pricing(p) => serde_json::to_writer(out, &p.estimate()).unwrap(),
+                Command::Compaction(rows) => {
+                    serde_json::to_writer(out, &state.scan.push(rows)?).unwrap()
+                }
+                Command::Links(a, b) => {
+                    serde_json::to_writer(out, &archive::compare_links(a, b)).unwrap()
+                }
+                Command::Breakdown(size, rows) => {
+                    serde_json::to_writer(out, &archive::breakdown(size, rows)?).unwrap()
+                }
+                Command::Trajectory(rows) => {
+                    serde_json::to_writer(out, &trajectory::plan(rows)?).unwrap()
+                }
+                Command::Tools(facts) => {
+                    serde_json::to_writer(out, &tools::analyze(facts)?).unwrap()
+                }
+                Command::Classify(name) => {
+                    serde_json::to_writer(out, &command::classify(&name)).unwrap()
+                }
+                Command::Subcommand(inv) => serde_json::to_writer(out, &inv.subcommand()).unwrap(),
+                Command::Path { value, cwd } => {
+                    serde_json::to_writer(out, &files::normalize(&value, cwd.as_deref())).unwrap()
+                }
+                Command::Reads(rows) => serde_json::to_writer(out, &files::reads(rows)?).unwrap(),
+                Command::Patch(patch) => serde_json::to_writer(out, &patch.analyze()).unwrap(),
+            }
+            Ok(())
+        })
+    })
+}

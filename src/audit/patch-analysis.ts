@@ -11,5 +11,5 @@ export type PatchAnalysis = {
 export type PatchAnalyzer = (patch: PatchInput) => PatchAnalysis
 export async function createPatchAnalyzer(options: { wasm?: WasmSource } = {}): Promise<PatchAnalyzer> {
   const task = bind(await loadModule(options), {}, 'database')
-  return (patch) => task.timeline<PatchAnalysis>({ patch })
+  return (patch) => task.audit<PatchAnalysis>({ patch })
 }

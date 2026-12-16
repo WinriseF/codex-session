@@ -1,5 +1,6 @@
 //! One WebAssembly instance per task or resident database, no host imports or JS-managed allocations.
 //! Only the designated input slice is writable. Output lives until the next call.
+mod audit;
 mod database;
 mod index;
 mod timeline;
@@ -191,6 +192,38 @@ pub extern "C" fn feed(len: usize, last: bool) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn snapshot() -> i32 {
     respond(Bridge::snapshot)
+}
+
+// Decode a complete private command before touching the store. Small
+// commands borrow the input page without allocating an assembly buffer.
+fn receive<T: serde::de::DeserializeOwned>(
+    bridge: &mut Bridge,
+    pending: &mut Vec<u8>,
+    len: usize,
+    first: bool,
+    last: bool,
+) -> Result<Option<(T, usize)>, Error> {
+    bridge.output.clear();
+    if first {
+        pending.clear();
+    }
+    let bytes = bridge.input.get(..len).ok_or(Error::Limit)?;
+    if first && last {
+        return serde_json::from_slice(bytes)
+            .map(|value| Some((value, len)))
+            .map_err(|_| Error::Limit);
+    }
+    if pending.len() + len > 64 * 1024 * 1024 {
+        return Err(Error::Limit);
+    }
+    pending.extend_from_slice(bytes);
+    if !last {
+        return Ok(None);
+    }
+    let bytes = std::mem::take(pending);
+    serde_json::from_slice(&bytes)
+        .map(|value| Some((value, bytes.len())))
+        .map_err(|_| Error::Limit)
 }
 
 fn respond(action: impl FnOnce(&mut Bridge) -> Result<(), Error>) -> i32 {

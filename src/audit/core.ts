@@ -4,6 +4,6 @@
 import { bind, loadModule } from '../wasm.js'
 const module = await loadModule({})
 export function auditTask() {
-  return bind(module, {}, 'database').timeline
+  return bind(module, {}, 'database').audit
 }
 export const smallCommand = auditTask()

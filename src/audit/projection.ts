@@ -87,25 +87,18 @@ function auditPayload(record: CodexRecord) {
   if (isResponseToolCallType(type) || type === 'tool_search_call') return payload
   if (isResponseToolOutputType(type) || type === 'tool_search_output') {
     const value = toolResultValue(payload)
-    const { status, exitCode, sessionId, cellId, output } = parseToolResult(value)
-    const duration = recordedDurationMs(value, output)
-    const result = {
-      output: processOutputPreview(output),
-      status,
-      is_error: status === 'failed',
-      exit_code: exitCode,
-      session_id: sessionId,
-      cell_id: cellId,
-      wall_time_seconds: duration === undefined ? undefined : duration / 1000
-    }
-    return { type, call_id: payload.call_id, id: payload.id, result }
+    const parsed = parseToolResult(value)
+    const duration = recordedDurationMs(value, parsed.output)
+    parsed.output = processOutputPreview(parsed.output)
+    return { type, call_id: payload.call_id, id: payload.id, parsed, duration }
   }
   if (type === 'web_search_call')
     return { type, action: payload.action, status: parseToolResult(payload).status }
   return { type, role: asString(payload.role) }
 }
 
-export function projectDetailRecord(record: CodexRecord): CodexRecord {
+export function projectDetailRecord(record: CodexRecord, bytes: number): CodexRecord {
   // Detach projected strings from the backing JSON line, including large snapshots.
-  return structuredClone({ type: record.type, timestamp: record.timestamp, payload: auditPayload(record) })
+  const row = { type: record.type, timestamp: record.timestamp, payload: auditPayload(record) }
+  return bytes > 16384 ? structuredClone(row) : row
 }

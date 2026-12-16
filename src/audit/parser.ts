@@ -2,7 +2,7 @@
 // command arguments and output previews never cross the graph ABI.
 import { buildTrajectory } from './trajectory.js'
 import { decodeExecSource, type ExecDecodeResult } from '../exec.js'
-import { activityMetrics, durationObjectMs, eventStatus, recordedDurationMs } from './activity-analysis.js'
+import { activityMetrics, durationObjectMs, eventStatus } from './activity-analysis.js'
 import { FileEvidenceCollector } from './file-evidence.js'
 import type { TimelineAnalysis } from '../timeline.js'
 import { adapt } from './adapt.js'
@@ -18,8 +18,7 @@ import {
   toolCallId,
   toolCallInput,
   toolLeafName,
-  toolIdentifiers,
-  toolResultValue
+  toolIdentifiers
 } from './tool-record.js'
 import type {
   EventStatus,
@@ -69,7 +68,8 @@ export function parseCodexSession(
   source: Omit<SessionSource, 'recordCount'>,
   rows: RecordEnvelope[],
   analysis: TimelineAnalysis,
-  patch: PatchAnalyzer
+  patch: PatchAnalyzer,
+  memo: Map<string, { source: string; batch: ExecDecodeResult }>
 ): SessionParseResult {
   const { meta, tokenUsage, performance, warnings } = adapt(analysis, rows)
   const diagnostics: ParseDiagnostic[] = []
@@ -161,7 +161,9 @@ export function parseCodexSession(
         const input = toolCallInput(p, type)
         const d = describe(name, id, input)
         if (type === 'custom_tool_call' && name.toLowerCase() === 'exec' && typeof input === 'string') {
-          const batch = decodeExecSource(input, id)
+          const cached = memo.get(id)
+          const batch = cached?.source === input ? cached.batch : decodeExecSource(input, id)
+          memo.delete(id)
           decoded.set(id, batch)
           for (const message of batch.diagnostics) diagnostic(seq, 'EXEC_STATIC_ANALYSIS', message)
           d.children = batch.calls.map((c) => describe(c.name, c.id, c.input ?? c.inputSource, id))
@@ -177,8 +179,7 @@ export function parseCodexSession(
           synthetic: type === 'tool_search_call'
         })
       } else if (isResponseToolOutputType(type) || type === 'tool_search_output') {
-        const value = toolResultValue(p),
-          parsed = parseToolResult(value)
+        const parsed = p.parsed as ReturnType<typeof parseToolResult>
         results.set(seq, parsed)
         facts.push({
           kind: 'result',
@@ -186,7 +187,7 @@ export function parseCodexSession(
           at,
           call: { id: intern(toolCallId(p, seq)), handle: handle(parsed) },
           status: parsed.status,
-          duration: recordedDurationMs(value, parsed.output),
+          duration: p.duration,
           synthetic: type === 'tool_search_output'
         })
       } else if (type === 'web_search_call') {
@@ -276,6 +277,7 @@ export function parseCodexSession(
     facts.push({ kind: 'request', seq, turn: intern(key) })
     segments.set(key, { reasoningItems: 0, assistantMessages: 0, startedAt: sample.timestamp })
   }
+  memo.clear()
   const graph = auditTask()<Graph>({ tools: facts })
   facts.length = 0
   ids.clear()

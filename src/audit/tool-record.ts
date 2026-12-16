@@ -6,7 +6,6 @@ import { asBoolean, asNumber, asObject, asString, extractText, parseJsonObject }
 import type { EventStatus } from './types.js'
 
 const COMMAND_TOOLS = new Set(['exec_command', 'shell_command', 'local_shell_call'])
-const CONTINUATION_TOOLS = new Set(['wait', 'poll', 'write_stdin'])
 const RESPONSE_TOOL_CALL_TYPES = new Set(['function_call', 'custom_tool_call', 'local_shell_call'])
 const RESPONSE_TOOL_OUTPUT_TYPES = new Set([
   'function_call_output',
@@ -42,10 +41,6 @@ export function toolLeafName(name: string) {
 
 export function isCommandTool(name: string) {
   return COMMAND_TOOLS.has(toolLeafName(name))
-}
-
-export function isContinuationTool(name: string) {
-  return CONTINUATION_TOOLS.has(toolLeafName(name))
 }
 
 export function isResponseToolCallType(type?: string): type is string {

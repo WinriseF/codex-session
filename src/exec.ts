@@ -73,10 +73,6 @@ function isToolsCall(node: LooseNode) {
   )
 }
 
-function cloneEnv(env: Map<string, unknown>) {
-  return new Map(env)
-}
-
 export function decodeExecSource(source: string, outerCallId: string): ExecDecodeResult {
   let remaining = 2 ** 20
   function charge(n = 1) {

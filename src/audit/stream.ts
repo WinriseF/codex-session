@@ -61,7 +61,7 @@ export async function* detailChunks(
           if (byteEnd > offset) add(part.subarray(0, byteEnd - offset))
           bytes = tail.subarray(start, start + byteEnd - byteStart)
         }
-        e.record = projectDetailRecord(JSON.parse(decoder.decode(bytes)) as CodexRecord)
+        e.record = projectDetailRecord(JSON.parse(decoder.decode(bytes)) as CodexRecord, bytes.length)
       }
       records.push(e)
     }

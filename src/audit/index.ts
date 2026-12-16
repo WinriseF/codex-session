@@ -78,7 +78,16 @@ async function readDetail(input: Input, options: StreamOptions, parts?: Blob[]) 
     limit(source.maxDecodedBytes ?? Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER)
   )
   let size = 0
-  const db = await createTimeline()
+  // Each import has its own cache. Do not reuse a decode for a repeated
+  // call ID unless the source also matches byte-for-byte.
+  const memo = new Map<string, { source: string; batch: ReturnType<typeof decodeExecSource> }>()
+  const db = await createTimeline({
+    decodeExec(source, id) {
+      const batch = decodeExecSource(source, id)
+      memo.set(id, { source, batch })
+      return batch.calls
+    }
+  })
   const analysis = await db
     .analyze(
       detailChunks(
@@ -98,7 +107,7 @@ async function readDetail(input: Input, options: StreamOptions, parts?: Blob[]) 
     .finally(() => db.dispose())
   const file = source.input instanceof File ? source.input : undefined
   if (file && size !== file.size) throw new SessionError('INPUT_READ')
-  return finishDetail(records, analysis, options, {
+  return finishDetail(records, analysis, options, memo, {
     name: options.name ?? file?.name ?? '',
     lastModified: options.lastModified ?? file?.lastModified ?? 0,
     size
@@ -109,6 +118,7 @@ async function finishDetail(
   records: RecordEnvelope[],
   analysis: TimelineAnalysis,
   options: DetailOptions,
+  memo: Parameters<typeof parseCodexSession>[4],
   file: { name: string; size: number; lastModified: number }
 ) {
   const { signal } = options
@@ -123,7 +133,8 @@ async function finishDetail(
     },
     records,
     analysis,
-    patch
+    patch,
+    memo
   )
   records.length = 0
   if (options.shell !== false && result.processes.length) {

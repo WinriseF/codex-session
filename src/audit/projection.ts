@@ -16,47 +16,16 @@ function auditPayload(record: CodexRecord) {
   const payload = recordPayload(record)
   const type = asString(payload.type)
   if (hasTraceText(record.type, type)) return projectMessage(record)
-  if (record.type === 'session_meta') {
-    const {
-      id,
-      session_id,
-      cwd,
-      timestamp,
-      cli_version,
-      model,
-      forked_from_id,
-      parent_session_id,
-      source,
-      thread_source,
-      originator
-    } = payload
-    return {
-      id,
-      session_id,
-      cwd,
-      timestamp,
-      cli_version,
-      model,
-      forked_from_id,
-      parent_session_id,
-      source,
-      thread_source,
-      originator,
-      git: { branch: asObject(payload.git)?.branch }
-    }
-  }
+  // Token reconciliation and metadata are already available in Rust.
+  if (record.type === 'session_meta') return { cwd: payload.cwd }
   if (record.type === 'turn_context')
     return { turn_id: payload.turn_id, cwd: payload.cwd, model: payload.model }
-  if (record.type === 'token_usage_record') {
-    const { response_id, turn_id, usage, thread_token_usage, model } = payload
-    return { response_id, turn_id, usage, thread_token_usage, model }
-  }
+  if (record.type === 'token_usage_record') return { turn_id: payload.turn_id }
   if (record.type === 'event_msg') {
     if (type === 'token_count') {
       const info = asObject(payload.info)
       if (!info) return { type }
-      const { total_token_usage, last_token_usage, model_context_window } = info
-      return { type, info: { total_token_usage, last_token_usage, model_context_window } }
+      return { type, info: { model_context_window: info.model_context_window } }
     }
     if (type === 'task_started') return { type, turn_id: payload.turn_id, started_at: payload.started_at }
     if (type === 'task_complete' || type === 'turn_aborted') {

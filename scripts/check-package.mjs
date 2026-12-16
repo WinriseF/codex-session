@@ -149,6 +149,8 @@ try {
           const rich=new File([auditRows.map(r=>JSON.stringify(r)).join('\\n')],'rich.jsonl')
           const {result:r}=await audit.analyzeDetail(rich)
           if(r.fileAudit.reads.length!==2||r.processes[0].analysis.commands[0].category!=='git'||r.trajectory.findIndex(e=>e.step)!==1)throw Error('audit graph')
+          const long=new File([JSON.stringify({type:'event_msg',payload:{type:'user_message',message:'x'.repeat(160000)}})],'long.jsonl')
+          if((await audit.parseDetail(long)).result.trajectory[0].kind!=='user')throw Error('cross-page message')
           const price=audit.estimateApiCost(r.tokenUsage,{unitTokens:1,models:{demo:{rates:{input:1,cachedInput:1,cacheWriteInput:0,output:2}}}})
           if(price?.total!==4)throw Error('price')
           const timeline = await createTimeline()

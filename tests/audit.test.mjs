@@ -369,3 +369,26 @@ test('large audit commands span pages and do not mutate a resident timeline', as
     db.dispose()
   }
 })
+
+test('streaming detail consumes borrowed pages before producers overwrite them', async () => {
+  const body = bytes(context, msg('🧪'.repeat(30000)), step)
+  async function* producer() {
+    const page = new Uint8Array(353)
+    for (let offset = 0; offset < body.length; offset += page.length) {
+      const src = body.subarray(offset, offset + page.length)
+      page.set(src)
+      yield page.subarray(0, src.length)
+      page.fill(0)
+    }
+  }
+  const { result: r } = await analyzeDetail(producer())
+  assert.equal(r.source.size, body.length)
+  assert.equal(r.tokenUsage.total.total, 110)
+  assert.equal(r.trajectory[1].preview, '🧪'.repeat(180))
+  const packed = {
+    compression: 'zstd',
+    input: zstdCompressSync(body),
+    zstdWasm: await (await import('node:fs/promises')).readFile(new URL('../dist/zstd.wasm', import.meta.url))
+  }
+  assert.deepEqual((await analyzeDetail(packed)).result.trajectory, r.trajectory)
+})

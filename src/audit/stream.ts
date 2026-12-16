@@ -1,8 +1,15 @@
 import { bind, limit, loadModule } from '../wasm.js'
-import { decodeInput } from '../input.js'
+import { decodedViews } from '../input.js'
 import { SessionError, type Input, type IndexRecord } from '../types.js'
 import type { RecordEnvelope, CodexRecord } from './record-utils.js'
 import { projectDetailRecord } from './projection.js'
+
+// Browser Web IDL may reject resizable views in TextDecoder and Blob.
+// Copy only a requested record in that case, never a skipped history.
+function fixed(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
+  if (bytes.buffer instanceof ArrayBuffer && !bytes.buffer.resizable) return bytes as Uint8Array<ArrayBuffer>
+  return new Uint8Array(bytes)
+}
 
 type Header = IndexRecord & { timestamp: string | null; payloadType: string | null }
 function needsBody(r: Pick<Header, 'type' | 'payloadType'>) {
@@ -29,14 +36,27 @@ export async function* detailChunks(
   const decoder = new TextDecoder('utf-8', { fatal: true })
   let offset = 0,
     used = 0
-  let tail = new Uint8Array()
+  // One growable allocation across row boundaries. Release its committed
+  // pages before constructing the tool graph, even if the GC is not due.
+  const scratch = new ArrayBuffer(0, { maxByteLength: max + 4 })
+  let tail = new Uint8Array(scratch)
+  let direct = true
+  try {
+    decoder.decode(tail)
+  } catch {
+    direct = false
+  }
   function add(bytes: Uint8Array) {
     const size = used + bytes.length
     if (size <= max + 4) {
       if (size > tail.length) {
-        const buf = new Uint8Array(Math.min(max + 4, Math.max(size, tail.length * 2, 4096)))
-        buf.set(tail)
-        tail = buf
+        const target = Math.min(max + 4, Math.max(size, tail.length * 2, 4096))
+        if (scratch.resizable) scratch.resize(target)
+        else {
+          const next = new Uint8Array(target)
+          next.set(tail)
+          tail = next
+        }
       }
       tail.set(bytes, used)
     }
@@ -61,7 +81,10 @@ export async function* detailChunks(
           if (byteEnd > offset) add(part.subarray(0, byteEnd - offset))
           bytes = tail.subarray(start, start + byteEnd - byteStart)
         }
-        e.record = projectDetailRecord(JSON.parse(decoder.decode(bytes)) as CodexRecord, bytes.length)
+        e.record = projectDetailRecord(
+          JSON.parse(decoder.decode(direct ? bytes : fixed(bytes))) as CodexRecord,
+          bytes.length
+        )
       }
       records.push(e)
     }
@@ -70,14 +93,18 @@ export async function* detailChunks(
     if (part.length > last + 1) add(part.subarray(last + 1))
     offset += part.length
   }
-  for await (const bytes of decodeInput(input, { signal, onSourceBytes })) {
-    // Disk-backed File slices may become unreadable after an append.
-    if (snapshot && bytes.length) snapshot.push(new Blob([bytes]))
-    for (let start = 0; start < bytes.length; start += headers.capacity) {
-      const page = bytes.subarray(start, start + headers.capacity)
-      consume(page)
-      yield page
+  try {
+    for await (const bytes of decodedViews(input, { signal, onSourceBytes })) {
+      // Disk-backed File slices may become unreadable after an append.
+      if (snapshot && bytes.length) snapshot.push(new Blob([fixed(bytes)]))
+      for (let start = 0; start < bytes.length; start += headers.capacity) {
+        const page = bytes.subarray(start, start + headers.capacity)
+        consume(page)
+        yield page
+      }
     }
+    consume()
+  } finally {
+    if (scratch.resizable) scratch.resize(0)
   }
-  consume()
 }

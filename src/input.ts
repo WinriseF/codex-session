@@ -140,8 +140,17 @@ export async function* pump(
  * Copies borrowed WASM views before handing them to the caller. */
 export async function* decodeInput(
   input: Input,
-  options: { signal?: AbortSignal; onSourceBytes?: (n: number) => void } = {}
+  options: { signal?: AbortSignal } = {}
 ): AsyncGenerator<Uint8Array<ArrayBuffer>> {
+  for await (const bytes of decodedViews(input, options)) yield new Uint8Array(bytes)
+}
+
+// Borrow only until the next iteration. Consumers must copy data before
+// retaining it, especially pages backed by a reusable Zstd decoder.
+export async function* decodedViews(
+  input: Input,
+  options: { signal?: AbortSignal; onSourceBytes?: (n: number) => void }
+) {
   const stop = new AbortController()
   const signal = combineSignals(stop.signal, options.signal)
   const source = describe(input)
@@ -163,7 +172,7 @@ export async function* decodeInput(
       check(signal)
       bytes += part.length
       if (bytes > max) throw new SessionError('RESOURCE_LIMIT')
-      yield new Uint8Array(part)
+      yield part
     }
     check(signal)
   } finally {

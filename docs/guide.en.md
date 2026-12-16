@@ -16,6 +16,12 @@ Named Files ending in `.jsonl.gz` or `.jsonl.zst` are detected automatically. Wr
 
 Database storage uses physical input bytes by default. Offsets and progress use decoded bytes. Each append needs a complete compressed stream. Corrupt input can raise `DECOMPRESSION_FAILED` after earlier scan batches have been delivered. Wait for successful completion before committing scan results.
 
+## Inspect a file
+
+Use `await engine.inspect(input)` for metadata, diagnostics, a record inventory and explicit timing distributions without token reconciliation. To include the same measurements in a summary, set `includeInspection: true` on summarize, summarizeMany, createSessionDatabase or createSessionTail. Read `summary.inspection` after a single pass. This option defaults to off.
+
+Inventory levels overlap. Each bucket counts decoded row bytes including line endings, excluding the BOM, blank lines and invalid records. Each level supports 256 labels of up to 256 UTF-8 bytes each. Recorded timing uses the last valid explicit value per field per terminal turn ID for task_complete and turn_aborted. Missing IDs are counted separately. Percentiles use nearest rank. Up to 100,000 distinct IDs and 8 MiB of ID text are allowed.
+
 ## One source
 
 Run the Node examples in this guide from the built checkout. The synthetic fixture contains a legacy sample and a matching response. The SDK counts the pair once.

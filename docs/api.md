@@ -13,6 +13,7 @@
 | `createSessionTail` | 对单个只追加来源持续更新摘要 | 保留解析状态，调用方提供连续的增量字节，使用完毕后 dispose |
 | `summarizeMany` | 批量获取独立输入的摘要 | 顶层异步生成器，默认同时处理两个输入，按完成顺序返回原下标和结果 |
 | `engine.summarize` | 分析一个输入 | 返回摘要、用量来源、完整性和诊断。默认不返回正文或媒体 |
+| `engine.inspect` | 查看文件构成和显式耗时 | 包含元数据及诊断，省去 Token 对账和步骤分配 |
 | `engine.scan` | 顺序消费记录索引 | 异步逐批输出，调用方消费后继续。支持提前停止 |
 | `engine.dispose` | 释放引擎 | 可重复调用。释放后拒绝新任务 |
 | `./session.wasm` | 可选静态资源导出 | 供打包器拷贝或宿主自定义加载 |
@@ -20,6 +21,14 @@
 输入支持 `Uint8Array`、`Blob` / `File`、`ReadableStream<Uint8Array>` 和 `AsyncIterable<Uint8Array>`。不接受会自动打开的路径、目录或远程 URL。调用方负责把 Node.js 文件和网络数据变成字节流。
 
 一项任务可提供 `sourceId`、`signal`、`onProgress(bytesRead)`、`maxSamples` 和 `maxDiagnostics`。相同引擎首版按顺序运行，重入请求返回忙状态。取消后仍可开始新任务。一次性流不保证能重读。
+
+## 文件构成与显式耗时
+
+只需查看文件构成时调用 `await engine.inspect(input)`。还要用量明细时调用 `await engine.summarize(input, { includeInspection: true })`，从 `summary.inspection` 取得相同的两项统计。也可以在批处理、创建常驻库或创建追加实例时启用。默认关闭。合并模式只读一次，数据库按文件返回这两项统计。
+
+- `inventory` 按顶层记录、event_msg 子类型、response_item 子类型和 item_completed 的 item 类型分别统计 `records` 和 `bytes`。每条有效记录按整行解压字节计入对应类别，含行尾换行，排除文件 BOM、空行和无效记录。各层有重叠，不能跨层相加。历史快照内的嵌套内容不重复计数。
+- `recordedTiming` 只统计 task_complete 和 turn_aborted 中明确记录的首响应及回合耗时。相同 turn_id 的每个字段各取最后一个有效非负安全整数毫秒值。缺失 ID 单独计数，不推算时间。各指标独立返回样本量、均值、按向上取整排名计算的 P50 和 P95，无样本时统计值为 null。
+- 每层最多 256 个分类，每个标签最多 256 个 UTF-8 字节。最多 10 万个不同终止回合 ID，合计最多 8 MiB。超限返回 `RESOURCE_LIMIT`。
 
 ## 流式解压
 
@@ -79,7 +88,7 @@ async function readFiles(files: File[], signal: AbortSignal) {
 }
 ```
 
-- 输入为只读数组。每项可直接提供单文件输入，或提供同步工厂 `(signal) => Input`。需要异步打开或解压时可以使用异步生成器函数，只在获得处理名额时创建流。SDK 不自动读取路径或解压。
+- 输入为只读数组。每项可直接提供单文件输入，或提供同步工厂 `(signal) => Input`。需要异步打开或解压时可以使用异步生成器函数，只在获得处理名额时创建流。SDK 不自动打开文件路径。具名 File 的解压规则与单文件一致。
 - `concurrency` 只接受 1 或 2。默认 2 可让一个文件等待输入期间处理另一个文件。多个任务共享编译模块，各自使用独立 WASM 实例，没有新建线程。按输入顺序启动，文件大小悬殊时建议让大文件先开始。需要按输入顺序返回或限制峰值内存时使用 1。
 - 返回项的 `index` 是输入数组的零基下标。文件错误只影响该项。全局选项非法、WASM 加载失败或主动取消会终止迭代。每项独立应用 `maxSamples` 和 `maxDiagnostics`，进度通过 `onProgress(index, bytesRead)` 报告。
 - 运行中与等待消费的任务总数不超过并发上限。暂停消费时不会无限预读。提前 break 会取消仍在读取的任务。工厂负责自己的上游清理，调用方已提前打开的未使用流由调用方处理。

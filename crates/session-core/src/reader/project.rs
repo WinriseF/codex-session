@@ -1,5 +1,6 @@
 //! Incremental JSON projection. A skipped subtree still participates in syntax
 //! validation, but never becomes an owned string or array in the result.
+use super::selection::Selection;
 use super::{
     ascii::ascii_prefix,
     selection::{FieldValue, Fields, Scope},
@@ -52,7 +53,7 @@ enum Token {
 
 #[derive(Clone, Default)]
 pub struct Projection {
-    pub(crate) index_only: bool,
+    pub(super) selection: Selection,
     stack: Vec<Frame>,
     done: bool,
     kind: FieldValue,
@@ -87,7 +88,7 @@ impl Projection {
                     (Scope::Root, "type") => self.kind = value,
                     (Scope::Root, "timestamp") => self.timestamp = Some(value),
                     (Scope::Root, "payload") => self.payload = value,
-                    _ if self.index_only => {}
+                    _ if self.selection == Selection::Index => {}
                     _ => {
                         parent.fields.insert(key, value);
                     }
@@ -141,12 +142,12 @@ impl Projection {
         if key {
             let frame = self.stack.last_mut().ok_or(Syntax)?;
             frame.key = if keep && bytes.len() <= MAX_KEY {
-                frame.scope.select(text()?)
+                frame.scope.select(text()?, self.selection)
             } else {
                 None
             };
             frame.phase = Phase::Colon;
-        } else if keep && !(self.index_only && self.stack.len() > 1) {
+        } else if keep && !(self.selection == Selection::Index && self.stack.len() > 1) {
             self.accept(FieldValue::Scalar(Value::String(text()?.to_owned())));
         } else {
             self.accept(FieldValue::default());
@@ -243,14 +244,19 @@ impl Projection {
             } else if self.bytes.contains(&b'\\') {
                 self.bytes.push(b'"');
                 let name: String = serde_json::from_slice(&self.bytes).map_err(|_| Syntax)?;
-                frame.scope.select(&name)
+                frame.scope.select(&name, self.selection)
             } else {
-                frame
-                    .scope
-                    .select(str::from_utf8(&self.bytes[1..]).map_err(|_| Syntax)?)
+                frame.scope.select(
+                    str::from_utf8(&self.bytes[1..]).map_err(|_| Syntax)?,
+                    self.selection,
+                )
             };
             frame.phase = Phase::Colon;
-        } else if keep && self.index_only && self.stack.len() > 1 && !self.bytes.contains(&b'\\') {
+        } else if keep
+            && self.selection == Selection::Index
+            && self.stack.len() > 1
+            && !self.bytes.contains(&b'\\')
+        {
             // Already validated and budgeted. Escapes still go through serde
             // so a malformed surrogate has the same diagnostic as in summaries.
             self.accept(FieldValue::default());

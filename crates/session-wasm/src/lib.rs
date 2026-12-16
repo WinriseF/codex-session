@@ -3,12 +3,13 @@
 mod database;
 mod index;
 
-use codex_session_core::{Analyzer, Error, Reader, Step, Summary};
+use codex_session_core::{Analyzer, Error, Inspector, Reader, Step, Summary};
 use std::cell::RefCell;
 
 const CAPACITY: usize = 64 * 1024;
 
 enum Mode {
+    Inspect(Box<Inspector>),
     Summary(Box<Analyzer>),
     Index(Box<Reader>),
 }
@@ -42,6 +43,30 @@ pub extern "C" fn begin(index: bool, samples: u32, diagnostics: u32) -> *const u
 #[unsafe(no_mangle)]
 pub extern "C" fn begin_v2(index: bool, samples: u32, diagnostics: u32) -> *const u8 {
     start(index, samples, diagnostics, true)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn begin_inspect(diagnostics: u32) -> *const u8 {
+    BRIDGE.with_borrow_mut(|b| {
+        b.steps = Default::default();
+        b.task = Some(Mode::Inspect(Box::new(Inspector::new(
+            diagnostics as usize,
+        ))));
+        b.input.as_ptr()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn begin_combined(samples: u32, diagnostics: u32) -> *const u8 {
+    BRIDGE.with_borrow_mut(|b| {
+        b.v2 = true;
+        b.steps = Default::default();
+        b.task = Some(Mode::Summary(Box::new(Analyzer::with_inspection(
+            samples as usize,
+            diagnostics as usize,
+        ))));
+        b.input.as_ptr()
+    })
 }
 
 fn start(index: bool, samples: u32, diagnostics: u32, v2: bool) -> *const u8 {
@@ -92,6 +117,16 @@ impl Bridge {
         self.task = match self.task.take().ok_or(Error::Limit)? {
             Mode::Index(reader) => {
                 index::batch(reader, bytes, last, self.v2, &mut self.output)?.map(Mode::Index)
+            }
+            Mode::Inspect(mut inspector) => {
+                inspector.push(bytes)?;
+                if last {
+                    serde_json::to_writer(&mut self.output, &inspector.finish()?)
+                        .expect("serializable inspection");
+                    None
+                } else {
+                    Some(Mode::Inspect(inspector))
+                }
             }
             Mode::Summary(mut analyzer) => {
                 analyzer.push(bytes)?;

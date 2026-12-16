@@ -16,6 +16,7 @@ export interface Options {
   sourceId?: string
   signal?: AbortSignal
   onProgress?: (bytesRead: number) => void
+  includeInspection?: boolean
   maxSamples?: number
   maxDiagnostics?: number
 }
@@ -85,6 +86,7 @@ export interface Summary {
     warningCount?: number
     samples: { code: string; severity?: 'info' | 'warning'; sourceRef: Location }[]
   }
+  inspection?: Breakdown
   tokenUsage: {
     status: 'available' | 'missing' | 'invalid'
     scope: 'session' | 'possibly-inherited'
@@ -96,6 +98,29 @@ export interface Summary {
     unallocatedTokens: number | null
     contextWindow: number | null
     steps: Step[]
+  }
+}
+
+export interface RecordedDistribution {
+  count: number
+  averageMs: number | null
+  p50Ms: number | null
+  p95Ms: number | null
+}
+export type RecordBreakdown = Record<string, { records: number; bytes: number }>
+export interface Inspection extends Omit<Summary, 'tokenUsage' | 'inspection'>, Breakdown {}
+export interface Breakdown {
+  inventory: {
+    records: RecordBreakdown
+    events: RecordBreakdown
+    responses: RecordBreakdown
+    completedItems: RecordBreakdown
+  }
+  recordedTiming: {
+    terminalTurns: number
+    missingTurnId: number
+    firstResponse: RecordedDistribution
+    duration: RecordedDistribution
   }
 }
 
@@ -120,15 +145,19 @@ export class SessionError extends Error {
 }
 
 export interface Engine {
+  inspect(input: Input, options?: Omit<Options, 'maxSamples' | 'includeInspection'>): Promise<Inspection>
   summarize(input: Input, options?: Options): Promise<Summary>
-  scan(input: Input, options?: Options): AsyncGenerator<Batch>
+  scan(input: Input, options?: Omit<Options, 'includeInspection'>): AsyncGenerator<Batch>
   dispose(): void
 }
 
 // A factory opens its input only when there is room in the batch.
 export type SessionInput = Input | ((signal: AbortSignal) => Input)
 
-export interface ManyOptions extends Pick<Options, 'signal' | 'maxSamples' | 'maxDiagnostics'> {
+export interface ManyOptions extends Pick<
+  Options,
+  'signal' | 'maxSamples' | 'maxDiagnostics' | 'includeInspection'
+> {
   wasm?: WasmSource
   concurrency?: 1 | 2
   onProgress?: (index: number, bytesRead: number) => void

@@ -65,7 +65,17 @@ impl Reader {
     /// Validate all fields but omit the projected payload when only indexing.
     pub fn index_only() -> Self {
         let mut reader = Self::default();
-        reader.projection.index_only = true;
+        reader.projection.selection = selection::Selection::Index;
+        reader
+    }
+
+    pub(crate) fn inspect(combined: bool) -> Self {
+        let mut reader = Self::default();
+        reader.projection.selection = if combined {
+            selection::Selection::Combined
+        } else {
+            selection::Selection::Inspect
+        };
         reader
     }
 

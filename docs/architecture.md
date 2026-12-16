@@ -40,6 +40,7 @@ M3 的工具、性能和聚合计算优先放在 `session-core` 内的独立模�
 | WASM 通信 | `src/wasm.ts`、`crates/session-wasm/src/{lib,index}.rs` | 加载、实例管理、步骤分页和索引编解码。变更索引格式时须同步检查两端 |
 | JSONL 解析 | `crates/session-core/src/reader.rs`、`reader/{selection,project,ascii}.rs` | 分行、字段提取、字符串校验和普通 ASCII 扫描 |
 | 常驻查询 | `src/database.ts`、核心与绑定的 `src/database.rs` | 按文件提交，按条件聚合，分页读取 |
+| 文件构成与显式耗时 | `crates/session-core/src/analysis/inspection.rs` | 单独检查、仅摘要或单遍联合统计，由字段选择器限定提取范围 |
 | Token 对账 | `crates/session-core/src/analysis/usage.rs` | 分别读取两类用量记录，按出现顺序配对，再选择累计值 |
 
 ## 解析与分析

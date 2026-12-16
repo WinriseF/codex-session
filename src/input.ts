@@ -1,6 +1,13 @@
 import { limit } from './wasm.js'
 import { decode, describe } from './compression.js'
-import { SessionError, type Input, type RawInput, type IndexRecord, type Summary } from './types.js'
+import {
+  SessionError,
+  type Input,
+  type RawInput,
+  type IndexRecord,
+  type Inspection,
+  type Summary
+} from './types.js'
 
 // Cancel pending reads even when upstream stops producing chunks. A rejected
 // iterator.return() on an abandoned producer must not hide the original error.
@@ -73,7 +80,10 @@ export function createScheduler(bytesRead = 0) {
 export async function* pump(
   input: Input,
   signal: AbortSignal,
-  { capacity, feed }: { capacity: number; feed(data: Uint8Array): Summary | IndexRecord[] | undefined },
+  {
+    capacity,
+    feed
+  }: { capacity: number; feed(data: Uint8Array): Summary | Inspection | IndexRecord[] | undefined },
   scheduler: ReturnType<typeof createScheduler>,
   onProgress?: (n: number) => void
 ) {

@@ -5,6 +5,7 @@ import {
   type IndexRecord,
   type Options,
   type Step,
+  type Inspection,
   type Summary,
   type WasmSource
 } from './types.js'
@@ -13,6 +14,8 @@ interface Binding {
   memory: WebAssembly.Memory
   capacity(): number
   begin(index: number, samples: number, diagnostics: number): number
+  begin_combined?(samples: number, diagnostics: number): number
+  begin_inspect?(diagnostics: number): number
   begin_v2?(index: number, samples: number, diagnostics: number): number
   next_steps?(): number
   snapshot?(): number
@@ -127,7 +130,7 @@ export async function loadModule(options: { wasm?: WasmSource }, requireSnapshot
 export function bind(
   module: WebAssembly.Module,
   options: Options,
-  mode: 'index' | 'summary' | 'tail' | 'database'
+  mode: 'index' | 'inspect' | 'summary' | 'tail' | 'database'
 ) {
   const wasm = new WebAssembly.Instance(module).exports as unknown as Binding
   const capacity = wasm.capacity()
@@ -135,6 +138,14 @@ export function bind(
   const { maxSamples, maxDiagnostics } = limits(options)
   if (mode === 'database' && typeof wasm.database_v1 !== 'function') throw new SessionError('WASM_INIT')
   function begin() {
+    if (mode === 'inspect') {
+      if (typeof wasm.begin_inspect !== 'function') throw new SessionError('WASM_INIT')
+      return wasm.begin_inspect(maxDiagnostics)
+    }
+    if (options.includeInspection && mode !== 'index') {
+      if (typeof wasm.begin_combined !== 'function' || !wasm.begin_v2) throw new SessionError('WASM_INIT')
+      return wasm.begin_combined(maxSamples, maxDiagnostics)
+    }
     return (wasm.begin_v2 ?? wasm.begin)(Number(mode === 'index'), maxSamples, maxDiagnostics)
   }
   let ptr = begin()
@@ -159,7 +170,7 @@ export function bind(
     }
     const text = outputText(Math.abs(length))
     if (length < 0) throw new SessionError(text as ErrorCode)
-    return JSON.parse(text) as Summary | IndexRecord[]
+    return JSON.parse(text) as Summary | Inspection | IndexRecord[]
   }
 
   function nextSteps(): Step[] | undefined {

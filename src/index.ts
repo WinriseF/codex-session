@@ -10,6 +10,7 @@ import {
   type SessionInput,
   type SessionResult,
   type SessionTail,
+  type Inspection,
   type Summary,
   type WasmSource
 } from './types.js'
@@ -41,9 +42,9 @@ function createRunner(module: WebAssembly.Module, tail?: TailState) {
   async function* run(
     input: Input,
     options: Options,
-    mode: 'summary' | 'index',
+    mode: 'summary' | 'inspect' | 'index',
     signal = taskSignal(options)
-  ): AsyncGenerator<Batch, Summary | undefined> {
+  ): AsyncGenerator<Batch, Summary | Inspection | undefined> {
     if (lifetime.signal.aborted) throw new SessionError('DISPOSED')
     if (active) throw new SessionError('ENGINE_BUSY')
     check(signal)
@@ -60,7 +61,7 @@ function createRunner(module: WebAssembly.Module, tail?: TailState) {
       }
       check(signal)
       const result = feed()
-      if (result && !Array.isArray(result)) {
+      if (result && !Array.isArray(result) && 'tokenUsage' in result) {
         for (let page = nextSteps(); page; page = nextSteps()) {
           result.tokenUsage.steps.push(...page)
           if (scheduler.due()) {
@@ -93,9 +94,16 @@ function createRunner(module: WebAssembly.Module, tail?: TailState) {
 function makeEngine(module: WebAssembly.Module): Engine {
   const { run, taskSignal, dispose } = createRunner(module)
   return {
+    async inspect(input, options = {}) {
+      const result = await run(input, options, 'inspect').next()
+      if (!result.done || !result.value || !('inventory' in result.value))
+        throw new SessionError('WASM_RUNTIME')
+      return result.value
+    },
     async summarize(input, options = {}) {
       const result = await run(input, options, 'summary').next()
-      if (!result.done || !result.value) throw new SessionError('WASM_RUNTIME')
+      if (!result.done || !result.value || !('tokenUsage' in result.value))
+        throw new SessionError('WASM_RUNTIME')
       return result.value
     },
     async *scan(input, options = {}) {
@@ -123,12 +131,14 @@ function makeEngine(module: WebAssembly.Module): Engine {
 
 /** Append only when the caller can guarantee the old prefix is unchanged. */
 export async function createSessionTail(
-  options: Pick<Options, 'sourceId' | 'maxSamples' | 'maxDiagnostics'> & { wasm?: WasmSource } = {}
+  options: Pick<Options, 'sourceId' | 'maxSamples' | 'maxDiagnostics' | 'includeInspection'> & {
+    wasm?: WasmSource
+  } = {}
 ): Promise<SessionTail> {
   const module = await loadModule(options, true)
   const tail: TailState = { bytesRead: 0 }
   const { run, dispose } = createRunner(module, tail)
-  const { sourceId, maxSamples, maxDiagnostics } = options
+  const { sourceId, maxSamples, maxDiagnostics, includeInspection } = options
   return {
     get bytesRead() {
       return tail.bytesRead
@@ -137,10 +147,11 @@ export async function createSessionTail(
       if (offset !== tail.bytesRead) throw new SessionError('OFFSET_MISMATCH')
       const result = await run(
         input,
-        { signal, onProgress, sourceId, maxSamples, maxDiagnostics },
+        { signal, onProgress, sourceId, maxSamples, maxDiagnostics, includeInspection },
         'summary'
       ).next()
-      if (!result.done) throw new SessionError('WASM_RUNTIME')
+      if (!result.done || (result.value && !('tokenUsage' in result.value)))
+        throw new SessionError('WASM_RUNTIME')
       return result.value ?? null
     },
     dispose
@@ -173,6 +184,7 @@ export async function* summarizeMany(
         signal,
         maxSamples,
         maxDiagnostics,
+        includeInspection: options.includeInspection,
         onProgress: (bytes) => options.onProgress?.(index, bytes)
       })
       return { index, summary }

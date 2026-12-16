@@ -23,6 +23,7 @@ npm run demo
 | 需求 | 入口 | 数据保留方式 |
 | --- | --- | --- |
 | 单文件元数据与用量对账 | `createEngine()` → `summarize(input)` | JS 收到包含全部步骤的摘要 |
+| 统计记录类型、字节占比及显式耗时 | `engine.inspect(input)` | 返回分类计数和耗时分布，省去模型步骤明细 |
 | 按字节定位记录 | `engine.scan(input)` | 分批消费索引，按需读取正文 |
 | 一次处理多个文件 | [`summarizeMany(inputs)`](docs/api.md#多文件处理) | 最多两个任务，按完成顺序返回 |
 | 反复筛选、排行和查看明细 | [`createSessionDatabase()`](docs/api.md#常驻多会话查询) | 摘要与步骤保留在 WASM 内存中 |

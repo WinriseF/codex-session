@@ -6,7 +6,8 @@ pub mod database;
 mod reader;
 
 pub use analysis::{
-    Analyzer, Counts, Diagnostic, Diagnostics, Metadata, Step, Summary, TokenUsage,
+    Analyzer, Breakdown, Bucket, Counts, Diagnostic, Diagnostics, Distribution, Inspection,
+    Inspector, Inventory, Metadata, RecordedTiming, Step, Summary, TokenUsage,
 };
 pub use reader::{Location, Reader, Record};
 

@@ -38,10 +38,10 @@ function page({ offset = 0, limit: count }: PageOptions, fallback: number) {
 
 /** One instance owns the summaries. No JS cache of source files or step arrays. */
 export async function createSessionDatabase(
-  options: Pick<Options, 'maxSamples' | 'maxDiagnostics'> & { wasm?: WasmSource } = {}
+  options: Pick<Options, 'maxSamples' | 'maxDiagnostics' | 'includeInspection'> & { wasm?: WasmSource } = {}
 ): Promise<SessionDatabase> {
   const module = await loadModule(options)
-  const config = limits(options)
+  const config = { ...limits(options), includeInspection: options.includeInspection }
   const connect = () => bind(module, config, 'database')
   let binding: ReturnType<typeof connect> | undefined = connect()
   let active = false

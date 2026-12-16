@@ -73,6 +73,7 @@ fn charge(id: &str, s: &Summary) -> usize {
     .sum::<usize>();
     let steps = &s.token_usage.steps;
     size_of::<Entry>()
+        + s.inspection.as_ref().map_or(0, |m| m.charge())
         + id.len()
         + text
         + m.turn_model_indices.capacity() * size_of::<u16>()

@@ -73,7 +73,9 @@ try {
     declare const file: File
     const engine = await createEngine({wasm})
     const s: Summary = await engine.summarize(file.stream())
-    const db = await createSessionDatabase({wasm})
+    const inspection = await engine.inspect({input:file,compression:'zstd'})
+    const latency: number | null = inspection.recordedTiming.firstResponse.p95Ms
+    const db = await createSessionDatabase({wasm,includeInspection:true})
     await db.import([{sourceId:'a',input:file}])
     const total: number | null = db.query().totalTokens
     db.dispose()
@@ -115,6 +117,9 @@ try {
           const engine = await createEngine()
           const file = new File([data], 'test.jsonl')
           const summary = await engine.summarize(file)
+          const overview=await engine.inspect(file)
+          const combined=await engine.summarize(file,{includeInspection:true})
+          if (overview.inventory.records.event_msg.records!==1 || combined.inspection.inventory.events.token_count.records!==1) throw Error('missing inspection')
           const rows = []
           for await (const batch of engine.scan(file.stream())) rows.push(...batch.records)
           engine.dispose()

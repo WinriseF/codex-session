@@ -1,7 +1,17 @@
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Selection {
+    #[default]
+    Summary,
+    Index,
+    Inspect,
+    Combined,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Scope {
     Root,
     Payload,
+    Item,
     Git,
     Thread,
     Info,
@@ -11,7 +21,7 @@ pub(super) enum Scope {
 }
 
 impl Scope {
-    pub(super) fn select(self, key: &str) -> Option<&'static str> {
+    pub(super) fn select(self, key: &str, selection: Selection) -> Option<&'static str> {
         // Intern only the bounded set of known keys. Input strings never escape.
         macro_rules! keys {
             ($($k:literal)|+) => {
@@ -20,25 +30,41 @@ impl Scope {
         }
         match self {
             Self::Root => keys!("type" | "timestamp" | "payload"),
-            Self::Payload => keys!(
-                "id" | "session_id"
-                    | "type"
-                    | "timestamp"
-                    | "model"
-                    | "turn_id"
-                    | "cwd"
-                    | "cli_version"
-                    | "git"
-                    | "parent_session_id"
-                    | "forked_from_id"
-                    | "thread_source"
-                    | "source"
-                    | "originator"
-                    | "info"
-                    | "usage"
-                    | "response_id"
-                    | "thread_token_usage"
-            ),
+            Self::Item => keys!("type"),
+            Self::Payload => match key {
+                "info" | "usage" | "response_id" | "thread_token_usage"
+                    if selection == Selection::Inspect =>
+                {
+                    None
+                }
+                "item" | "duration_ms" | "time_to_first_token_ms"
+                    if matches!(selection, Selection::Summary | Selection::Index) =>
+                {
+                    None
+                }
+                _ => keys!(
+                    "id" | "session_id"
+                        | "type"
+                        | "timestamp"
+                        | "model"
+                        | "turn_id"
+                        | "cwd"
+                        | "cli_version"
+                        | "git"
+                        | "parent_session_id"
+                        | "forked_from_id"
+                        | "thread_source"
+                        | "source"
+                        | "originator"
+                        | "info"
+                        | "usage"
+                        | "response_id"
+                        | "thread_token_usage"
+                        | "item"
+                        | "duration_ms"
+                        | "time_to_first_token_ms"
+                ),
+            },
             Self::Git => keys!("branch"),
             Self::Thread => {
                 keys!("parent_thread_id" | "parent_session_id" | "subagent" | "sub_agent" | "fork")
@@ -60,6 +86,7 @@ impl Scope {
     pub(super) fn child(self, key: &str) -> Self {
         match (self, key) {
             (Self::Root, "payload") => Self::Payload,
+            (Self::Payload, "item") => Self::Item,
             (Self::Payload, "git") => Self::Git,
             (Self::Payload, "thread_source") => Self::Thread,
             (Self::Payload, "source" | "originator") => Self::Origin,

@@ -23,6 +23,7 @@ Open the printed loopback URL in desktop Chrome. Choose **Load sample** to see 4
 | Task | Entry point | What stays in memory |
 | --- | --- | --- |
 | Get metadata and token evidence | `createEngine()` → `summarize(input)` | JS summary with steps |
+| Count record types and measure reported latency | `engine.inspect(input)` | Per-type counts and timing distributions, no step ledger |
 | Locate records without loading bodies | `engine.scan(input)` | Batches as consumed |
 | Process independent files once | `summarizeMany(inputs)` | Up to two outstanding tasks |
 | Repeatedly filter and rank files | `createSessionDatabase()` | Per-file summaries and steps in WASM |

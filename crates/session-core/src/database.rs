@@ -41,6 +41,7 @@ fn charge(id: &str, s: &Summary) -> usize {
     size_of::<Entry>()
         + id.len()
         + text
+        + m.turn_model_indices.capacity() * size_of::<u16>()
         + m.models.capacity() * size_of::<String>()
         + m.models.iter().map(String::capacity).sum::<usize>()
         + s.diagnostics.samples.capacity() * size_of::<crate::Diagnostic>()

@@ -11,7 +11,7 @@ pub use reader::{Location, Reader, Record};
 pub use usage::{Counts, Step, TokenUsage};
 
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 pub const MAX_SAFE: u64 = (1 << 53) - 1;
 
@@ -44,18 +44,23 @@ pub struct Metadata {
     pub forked_from_id: Option<String>,
     pub is_subagent: bool,
     pub models: Vec<String>,
+    /// Indices into models, in order of first appearance in turn_context.
+    pub turn_model_indices: Vec<u16>,
 }
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Diagnostic {
+    pub severity: &'static str,
     pub code: &'static str,
     pub source_ref: Location,
 }
 
 #[derive(Clone, Default, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Diagnostics {
     pub count: u64,
+    pub warning_count: u64,
     pub samples: Vec<Diagnostic>,
     #[serde(skip)]
     limit: usize,
@@ -64,8 +69,18 @@ pub struct Diagnostics {
 impl Diagnostics {
     fn add(&mut self, code: &'static str, source_ref: Location) {
         self.count += 1;
+        let severity = if code == "TOKEN_TOTAL_DECREASED" {
+            "info"
+        } else {
+            self.warning_count += 1;
+            "warning"
+        };
         if self.samples.len() < self.limit {
-            self.samples.push(Diagnostic { code, source_ref });
+            self.samples.push(Diagnostic {
+                code,
+                severity,
+                source_ref,
+            });
         }
     }
 }
@@ -86,7 +101,7 @@ pub struct Summary {
 #[derive(Clone, Default)]
 struct State {
     meta: Metadata,
-    models: HashSet<String>,
+    models: HashMap<String, (u16, bool)>,
     recognized: u64,
     invalid: u64,
     rows: u64,
@@ -157,14 +172,25 @@ impl State {
             row.kind.as_deref(),
             Some("turn_context" | "session_meta" | "token_usage_record")
         ) && let Some(model) = p["model"].as_str().filter(|v| !v.is_empty())
-            && !self.models.contains(model)
         {
-            if self.models.len() >= 1024 {
-                self.error = Some(Error::Limit);
-                return;
+            let turn = row.kind.as_deref() == Some("turn_context");
+            if let Some((index, seen_in_turn)) = self.models.get_mut(model) {
+                if turn && !*seen_in_turn {
+                    m.turn_model_indices.push(*index);
+                    *seen_in_turn = true;
+                }
+            } else {
+                if self.models.len() >= 1024 {
+                    self.error = Some(Error::Limit);
+                    return;
+                }
+                let index = m.models.len() as u16;
+                self.models.insert(model.to_owned(), (index, turn));
+                m.models.push(model.to_owned());
+                if turn {
+                    m.turn_model_indices.push(index);
+                }
             }
-            self.models.insert(model.to_owned());
-            m.models.push(model.to_owned());
         }
         self.error = self
             .ledger

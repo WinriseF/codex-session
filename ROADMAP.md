@@ -26,7 +26,7 @@
 - [x] 在调用方传入相同数据时，证明分块方式不会改变结果。
 - [x] 从本地 tarball 验证浏览器、Worker、Node.js 和 TypeScript 类型。
 - [x] 记录高密度输入、首次加载、原生 Rust、Node、桌面 Chrome 和 Worker 的[测量结果与限制](docs/validation.md)。
-- [ ] 补齐模型来源和诊断分级的兼容测试，明确旧版字段映射。
+- [x] 补齐模型来源和诊断分级的兼容测试，明确旧版字段映射。
 - [ ] 验证 Next.js 和 Vite 中的桌面 Worker 加载，完成[发布检查](CONTRIBUTING.md)。可独立评估发布 `0.1.0-alpha`，无需等待博客切换。
 
 ## M3 · 接管会话数据计算

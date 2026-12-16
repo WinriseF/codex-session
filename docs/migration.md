@@ -39,8 +39,8 @@
 
 适配器需保留以下差异的处理依据。
 
-- 旧版 `meta.models` 只收集 `turn_context`，SDK 还收集会话和响应记录中的模型。保留模型来源，按旧版规则生成筛选项和默认模型。
-- 旧版 `warningCount` 排除信息提示。SDK 需在诊断样例截断前按级别累计，`TOKEN_TOTAL_DECREASED` 仅计为信息。不可直接拿 `diagnostics.count` 作为警告数。
+- 旧版 `meta.models` 只收集 `turn_context`，SDK 还收集会话和响应记录中的模型。使用 `meta.turnModelIndices?.map(i => meta.models[i])` 还原旧版顺序，最后一项作为默认模型。
+- 旧版 `warningCount` 排除信息提示。读取 `diagnostics.warningCount`，在样例截断前累计，`TOKEN_TOTAL_DECREASED` 仅计为信息。不可直接拿 `diagnostics.count` 作为警告数。
 - SDK 的 `tokenUsage.steps` 映射到博客的 `tokenUsage.samples` 时保留步骤来源、时间、模型、目录和工具关联。未知耗时不参与耗时占比的计算，单独报告覆盖率。
 
 ## 留在宿主的内容

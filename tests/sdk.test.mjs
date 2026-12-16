@@ -190,3 +190,39 @@ test('a module with the right export names but wrong kinds fails at initializati
   assert.ok(WebAssembly.validate(wasm))
   await assert.rejects(createEngine({ wasm }), { code: 'WASM_INIT' })
 })
+
+test('turn model order and warning counts survive sample truncation', async () => {
+  const engine = await createEngine()
+  const rows = [
+    { type: 'session_meta', payload: { model: 'A' } },
+    { type: 'token_usage_record', payload: { model: 'B', usage: { total_tokens: 1 } } },
+    ...['C', 'A', 'C'].map((model) => ({ type: 'turn_context', payload: { model } })),
+    ...[9, 2].map((total_tokens) => ({
+      type: 'event_msg',
+      payload: {
+        type: 'token_count',
+        info: {
+          total_token_usage: { total_tokens },
+          last_token_usage: { total_tokens: 1 }
+        }
+      }
+    }))
+  ]
+  const input = Buffer.from(rows.map((row) => JSON.stringify(row)).join('\n'))
+  const s = await engine.summarize(input, { maxDiagnostics: 0 })
+  assert.deepEqual(s.meta.models, ['A', 'B', 'C'])
+  assert.deepEqual(
+    s.meta.turnModelIndices.map((i) => s.meta.models[i]),
+    ['C', 'A']
+  )
+  assert.deepEqual(s.diagnostics, { count: 1, warningCount: 0, samples: [] })
+  const damaged = Buffer.concat([input, Buffer.from('\nbroken')])
+  const { diagnostics } = await engine.summarize(damaged, { maxDiagnostics: 0 })
+  assert.deepEqual(diagnostics, { count: 2, warningCount: 1, samples: [] })
+  const full = await engine.summarize(damaged)
+  assert.deepEqual(
+    full.diagnostics.samples.map((d) => d.severity),
+    ['info', 'warning']
+  )
+  engine.dispose()
+})

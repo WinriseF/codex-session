@@ -123,7 +123,8 @@ try {
 | `status` / `complete` | 区分用量可用、缺失、无效及覆盖不完整 |
 | `totalSource` | 累计计数或有效步骤重建。无总数时不伪造来源 |
 | `scope` | 区分普通会话与可能继承前缀的分支或子任务 |
-| `diagnostics` | 稳定错误码、严重度、可选位置、计数和有限样例。界面负责本地化 |
+| `meta.turnModelIndices` | 按首次出现顺序列出回合模型在 `meta.models` 中的索引，旧版自定义 WASM 可能缺失 |
+| `diagnostics` | `count` 包含全部诊断，`warningCount` 排除累计下降提示。限制样例数不影响计数。样例包含位置、代码和 `severity`（info 或 warning）。旧版自定义 WASM 可能缺少分级字段 |
 
 首版公开的字节位置使用 JS 安全整数。进入 JS 前检查范围，超限明确报错，禁止按 32 位截断。若由宿主解压，位置指向解压后的字节流。压缩包的物理大小由宿主单独提供。
 

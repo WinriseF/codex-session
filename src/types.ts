@@ -69,10 +69,14 @@ export interface Summary {
     forkedFromId: string | null
     isSubagent: boolean
     models: string[]
+    /** Order of first appearance in turn_context. Absent on older custom WASM builds. */
+    turnModelIndices?: number[]
   }
   diagnostics: {
     count: number
-    samples: { code: string; sourceRef: Location }[]
+    /** Counts all warnings, including those omitted by maxDiagnostics. */
+    warningCount?: number
+    samples: { code: string; severity?: 'info' | 'warning'; sourceRef: Location }[]
   }
   tokenUsage: {
     status: 'available' | 'missing' | 'invalid'

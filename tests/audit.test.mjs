@@ -259,3 +259,27 @@ test('physical bytes survive compressed async iterables and both detail paths ho
   await assert.rejects(parsing, { code: 'ABORTED' })
   assert.equal(reader.locked, false)
 })
+
+test('detail snapshots detach from a changing file in one pass and reject short reads', async () => {
+  let opened = 0
+  class ChangingFile extends File {
+    stream() {
+      if (++opened > 1) throw Error('file changed')
+      return super.stream()
+    }
+    slice() {
+      throw Error('file changed')
+    }
+  }
+  const src = new ChangingFile([raw], 'live.jsonl', { type: 'application/x-ndjson', lastModified: 123 })
+  const { snapshot } = await parseDetail(src, { shell: false })
+  assert.notEqual(snapshot, src)
+  assert.equal(snapshot.type, src.type)
+  assert.equal(snapshot.lastModified, src.lastModified)
+  assert.deepEqual(Buffer.from(await snapshot.arrayBuffer()), raw)
+  assert.deepEqual(await searchTrace(snapshot, 'final-marker'), [9])
+  assert.equal(opened, 1)
+  const short = new File([raw, 'missing'], 'changed.jsonl')
+  short.stream = () => file.stream()
+  await assert.rejects(parseDetail(short), { code: 'INPUT_READ' })
+})

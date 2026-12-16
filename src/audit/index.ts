@@ -7,12 +7,9 @@ import type { PriceCatalog } from './api-cost.js'
 import { createTimeline, SessionError, type Options, type Input, type TimelineAnalysis } from '../index.js'
 import { describe } from '../compression.js'
 import { limit } from '../wasm.js'
-import { detailChunks, needsBody } from './stream.js'
-import { visitJsonlFile } from './jsonl-reader.js'
-import { projectDetailRecord } from './projection.js'
+import { detailChunks } from './stream.js'
 import type { RecordEnvelope } from './record-utils.js'
 import { parseCodexSession } from './parser.js'
-import { openSessionFile } from './archive/gzip.js'
 import { FileEvidenceCollector } from './file-evidence.js'
 import { createPatchAnalyzer } from './patch-analysis.js'
 import { isAuditCommand } from './command-semantics.js'
@@ -47,33 +44,32 @@ export interface DetailOptions extends Pick<Options, 'signal' | 'onProgress'> {
 // The opt-in detail path keeps a seekable decoded source for later inspection.
 // It is deliberately separate from the low-memory resident timeline.
 export async function parseDetail(file: File, options: DetailOptions = {}) {
-  const { signal, onProgress } = options
-  signal?.throwIfAborted()
-  const snapshot = await openSessionFile(file, signal, options.maxDecodedBytes)
-  const db = await createTimeline()
-  const analysis = await db
-    .analyze(snapshot, { signal, onProgress, maxDiagnostics: 1024 })
-    .finally(() => db.dispose())
-  const records: RecordEnvelope[] = []
-  await visitJsonlFile(
-    snapshot,
-    (e) => {
-      if (e.record) e.record = projectDetailRecord(e.record)
-      records.push(e)
+  const parts: Blob[] = []
+  const detail = await readDetail(
+    file,
+    {
+      ...options,
+      maxDecodedBytes: options.maxDecodedBytes ?? 8 * 1024 ** 3,
+      maxRecordBytes: 512 * 1024 ** 2
     },
-    undefined,
-    signal,
-    needsBody
+    parts
   )
-  return { snapshot, ...(await finishDetail(records, analysis, options, file)) }
+  const plain = describe(file).compression === 'none'
+  const snapshot = new File(parts, plain ? file.name : file.name.replace(/\.(gz|zst)$/i, ''), {
+    lastModified: file.lastModified,
+    type: plain ? file.type : 'application/x-ndjson'
+  })
+  return { snapshot, ...detail }
 }
 
-// One-shot version for multi-GiB sources. The caller retains the original
-// content separately if it wants to open a message at a returned position.
-export async function analyzeDetail(
-  input: Input,
-  options: DetailOptions & { name?: string; lastModified?: number; maxRecordBytes?: number } = {}
-) {
+type StreamOptions = DetailOptions & { name?: string; lastModified?: number; maxRecordBytes?: number }
+
+// One-shot version for multi-GiB sources. No decoded snapshot is retained.
+export function analyzeDetail(input: Input, options: StreamOptions = {}) {
+  return readDetail(input, options)
+}
+
+async function readDetail(input: Input, options: StreamOptions, parts?: Blob[]) {
   const records: RecordEnvelope[] = []
   const { signal, onProgress } = options
   const source = describe(input)
@@ -90,7 +86,8 @@ export async function analyzeDetail(
         records,
         (n) => (size = n),
         signal,
-        options.maxRecordBytes
+        options.maxRecordBytes,
+        parts
       ),
       {
         signal,
@@ -100,6 +97,7 @@ export async function analyzeDetail(
     )
     .finally(() => db.dispose())
   const file = source.input instanceof File ? source.input : undefined
+  if (file && size !== file.size) throw new SessionError('INPUT_READ')
   return finishDetail(records, analysis, options, {
     name: options.name ?? file?.name ?? '',
     lastModified: options.lastModified ?? file?.lastModified ?? 0,
@@ -192,7 +190,11 @@ export async function verifyCompaction(
   const cache = new Map<number, CachedEdit>()
   const prepared = await prepare(snapshot, scan, edits, cache, signal)
   const output = new File([prepared.blob], snapshot.name, { lastModified: snapshot.lastModified })
-  const { result: after } = await parseDetail(output, options)
+  const { result: after } = await analyzeDetail(output, {
+    ...options,
+    maxDecodedBytes: options.maxDecodedBytes ?? 8 * 1024 ** 3,
+    maxRecordBytes: 512 * 1024 ** 2
+  })
   const checks = await compareAudit(before, snapshot, after, output, signal, catalog)
   checks.push(await compareMedia(snapshot, scan.rows, edits, cache, signal ?? new AbortController().signal))
   return { ...prepared, checks, equal: checks.every((c) => c.equal) }

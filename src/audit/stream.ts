@@ -5,7 +5,7 @@ import type { RecordEnvelope, CodexRecord } from './record-utils.js'
 import { projectDetailRecord } from './projection.js'
 
 type Header = IndexRecord & { timestamp: string | null; payloadType: string | null }
-export function needsBody(r: Pick<Header, 'type' | 'payloadType'>) {
+function needsBody(r: Pick<Header, 'type' | 'payloadType'>) {
   return (
     r.type !== 'compacted' &&
     r.type !== 'world_state' &&
@@ -21,7 +21,8 @@ export async function* detailChunks(
   records: RecordEnvelope[],
   onSourceBytes: (n: number) => void,
   signal?: AbortSignal,
-  maxRecordBytes = 64 * 1024 ** 2
+  maxRecordBytes = 64 * 1024 ** 2,
+  snapshot?: Blob[]
 ) {
   const max = limit(maxRecordBytes, 512 * 1024 ** 2)
   const headers = bind(await loadModule({}), {}, 'headers')
@@ -70,6 +71,8 @@ export async function* detailChunks(
     offset += part.length
   }
   for await (const bytes of decodeInput(input, { signal, onSourceBytes })) {
+    // Disk-backed File slices may become unreadable after an append.
+    if (snapshot && bytes.length) snapshot.push(new Blob([bytes]))
     for (let start = 0; start < bytes.length; start += headers.capacity) {
       const page = bytes.subarray(start, start + headers.capacity)
       consume(page)

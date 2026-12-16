@@ -57,7 +57,7 @@ impl Counts {
         })
     }
 
-    fn add(&mut self, rhs: Self) -> Result<(), Error> {
+    pub(crate) fn add(&mut self, rhs: Self) -> Result<(), Error> {
         fn sum(a: u64, b: u64) -> Result<u64, Error> {
             (a + b <= MAX_SAFE).then_some(a + b).ok_or(Error::Overflow)
         }

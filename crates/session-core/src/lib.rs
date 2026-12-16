@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod ascii;
+pub mod database;
 mod project;
 mod reader;
 mod usage;

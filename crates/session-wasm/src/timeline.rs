@@ -1,4 +1,5 @@
 use super::respond;
+use codex_session_core::audit::pricing;
 use codex_session_core::audit::{archive, command, files, tools, trajectory};
 use codex_session_core::{
     Error,
@@ -13,6 +14,7 @@ use std::cell::RefCell;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum Command {
+    Pricing(pricing::Pricing),
     Compaction(Vec<archive::Record>),
     Links(Vec<archive::Link>, Vec<archive::Link>),
     Breakdown(u64, Vec<archive::Size>),
@@ -75,6 +77,7 @@ pub extern "C" fn timeline_v1(len: usize, first: bool, last: bool) -> i32 {
             let size = encoded.len();
             drop(encoded);
             match cmd {
+                Command::Pricing(p) => serde_json::to_writer(out, &p.estimate()).unwrap(),
                 Command::Compaction(rows) => {
                     serde_json::to_writer(out, &state.scan.push(rows)?).unwrap()
                 }

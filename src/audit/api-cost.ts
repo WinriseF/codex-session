@@ -1,5 +1,6 @@
 // Adapted from the MIT reference. See vendor/README.md.
 
+import { auditTask } from './core.js'
 import type { SessionTokenUsage, TokenUsageNumbers } from './types.js'
 
 type ApiRates = { input: number; cachedInput: number; cacheWriteInput: number; output: number }
@@ -15,11 +16,8 @@ export type ApiCostEstimate = { total: number; parts: CostParts; steps: ApiCostS
 
 export type PriceCatalog = { unitTokens: number; models: Record<string, ModelPrice> }
 
-function modelPrice(name: string, models: PriceCatalog['models']) {
-  return (
-    (Object.hasOwn(models, name) ? models[name] : undefined) ??
-    Object.values(models).find((model) => model.aliases?.includes(name))
-  )
+function numbers(v: TokenUsageNumbers) {
+  return [v.input, v.cachedInput, v.cacheWriteInput, v.output, v.total]
 }
 
 export function estimateApiCost(
@@ -37,45 +35,21 @@ export function estimateApiCost(
     !usage.samples.length
   )
     return
-  const fields: Array<keyof TokenUsageNumbers> = [
-    'input',
-    'cachedInput',
-    'cacheWriteInput',
-    'output',
-    'total'
-  ]
-  if (fields.some((field) => usage.samples.reduce((sum, sample) => sum + sample[field], 0) !== total[field]))
-    return
-
-  const parts: CostParts = { input: 0, cachedInput: 0, cacheWriteInput: 0, output: 0 }
-  const steps: ApiCostStep[] = []
-  let cumulative = 0
-  for (const [index, sample] of usage.samples.entries()) {
-    const name = sample.model ?? (sample.responseOnly ? undefined : fallbackModel)
-    const price = name && modelPrice(name, priceCatalog.models)
-    if (!name || !price || sample.cachedInput + sample.cacheWriteInput > sample.input) return
-    const rates =
-      price.longContext && sample.input >= price.longContext.minInputTokens
-        ? price.longContext.rates
-        : price.rates
-    if (
-      ![rates.input, rates.output, rates.cachedInput, rates.cacheWriteInput].every(
-        (v) => Number.isFinite(v) && v >= 0
-      )
-    )
-      return
-    const divisor = priceCatalog.unitTokens
-    const cost = {
-      input: ((sample.input - sample.cachedInput - sample.cacheWriteInput) * rates.input) / divisor,
-      cachedInput: (sample.cachedInput * rates.cachedInput) / divisor,
-      cacheWriteInput: (sample.cacheWriteInput * rates.cacheWriteInput) / divisor,
-      output: (sample.output * rates.output) / divisor
-    }
-    const stepCost = cost.input + cost.cachedInput + cost.cacheWriteInput + cost.output
-    for (const field of Object.keys(parts) as Array<keyof CostParts>) parts[field] += cost[field]
-    cumulative += stepCost
-    if (!Number.isFinite(cumulative)) return
-    steps.push({ step: index + 1, model: name, cost: stepCost, cumulative })
+  const valid = (v: number) => Number.isSafeInteger(v) && v >= 0
+  if (!numbers(total).every(valid)) return
+  const samples = []
+  for (const s of usage.samples) {
+    const counts = numbers(s)
+    if (!counts.every(valid)) return
+    samples.push([s.model ?? (s.responseOnly ? undefined : fallbackModel), counts])
   }
-  return { total: cumulative, parts, steps }
+  if (Object.values(priceCatalog.models).some((m) => m.longContext && !valid(m.longContext.minInputTokens)))
+    return
+  const pricing = {
+    unit: priceCatalog.unitTokens,
+    models: Object.entries(priceCatalog.models),
+    total: numbers(total),
+    samples
+  }
+  return auditTask()<ApiCostEstimate | null>({ pricing }) ?? undefined
 }

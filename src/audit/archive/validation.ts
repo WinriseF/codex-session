@@ -135,15 +135,18 @@ export async function compareAudit(
     (r) => [r.tokenUsage.total, r.tokenUsage.contextWindow, r.tokenUsage.complete, r.meta.models],
     (r) => r.tokenUsage.total?.total.toLocaleString() ?? '—'
   )
-  const cost = (r: SessionParseResult) =>
-    catalog &&
-    estimateApiCost(r.tokenUsage, catalog, r.meta.models.length === 1 ? r.meta.model : undefined)?.total
-  if (catalog)
+  if (catalog) {
+    const prices = [original, result].map(
+      (r) =>
+        estimateApiCost(r.tokenUsage, catalog, r.meta.models.length === 1 ? r.meta.model : undefined)?.total
+    )
+    const cost = (r: SessionParseResult) => prices[r === original ? 0 : 1]
     compare(
       'API 等价成本',
       (r) => [cost(r)],
       (r) => (cost(r) === undefined ? '—' : '$' + cost(r)!.toFixed(5))
     )
+  }
   compare('解析诊断', (r) => r.diagnostics.map((d) => [d.code, d.severity]))
   return checks
 }

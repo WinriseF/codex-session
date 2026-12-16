@@ -2,7 +2,7 @@
 // command arguments and output previews never cross the graph ABI.
 import { buildTrajectory } from './trajectory.js'
 import { decodeExecSource, type ExecDecodeResult } from '../exec.js'
-import { activityMetrics, durationObjectMs, eventStatus } from './activity-analysis.js'
+import { durationObjectMs, eventStatus } from './activity-analysis.js'
 import { FileEvidenceCollector } from './file-evidence.js'
 import type { TimelineAnalysis } from '../timeline.js'
 import { adapt } from './adapt.js'
@@ -355,7 +355,13 @@ export function parseCodexSession(
     requests,
     tools,
     categories: graph.categories,
-    metrics: activityMetrics(requests, tools, performance, analysis)
+    metrics: {
+      ...analysis.activity,
+      reasoningShareOfOutput: analysis.activity.reasoningShareOfOutput ?? undefined,
+      toolRequestRate: analysis.activity.toolRequestRate ?? undefined,
+      toolTimeCoverage: analysis.activity.toolTimeCoverage ?? undefined,
+      toolTimeShare: analysis.activity.toolTimeShare ?? undefined
+    }
   }
   const processes = graph.processes.map((link) => {
     const d = descriptor(graph.tools[link.tool])

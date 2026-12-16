@@ -505,3 +505,41 @@ test('an observed turn without output does not report a token rate', async () =>
   assert.equal(db.query().performance.outputTokensPerSecond, null)
   db.dispose()
 })
+
+test('single session metrics and project attribution are computed by the same Rust engine as the dashboard', async () => {
+  const db = await createTimeline({ day: utc })
+  const data = bytes(
+    context(),
+    event(5, 'user_message'),
+    call(10, 'a'),
+    result(20, 'a', { exit_code: 0 }),
+    row(40, 'token_usage_record', {
+      turn_id: 'one',
+      usage: {
+        input_tokens: 80,
+        cached_input_tokens: 20,
+        output_tokens: 20,
+        reasoning_output_tokens: 5,
+        total_tokens: 100
+      }
+    }),
+    event(50, 'task_complete', { turn_id: 'one', duration_ms: 45, time_to_first_token_ms: 7 })
+  )
+  const a = await db.analyze(data)
+  assert.equal(a.activity.visibleOutputTokens, 15)
+  assert.equal(a.activity.reasoningShareOfOutput, 0.25)
+  assert.equal(a.performance.firstResponseP95Ms, 7)
+  const file = timelineFile('one', a)
+  db.put(file)
+  const all = db.query()
+  assert.equal(all.cacheRate, 0.25)
+  assert.equal(all.outputPerStep, 20)
+  assert.deepEqual(all.performance, a.performance)
+  const samples = ['a', 'b', 'b', 'a'].map((cwd) => ({ ...file.samples[0], model: 'm', cwd }))
+  db.put({ ...file, models: [], cwd: null, samples, total: 400 })
+  assert.deepEqual(db.query({ model: 'm' }).fileProjects, [{ key: 'b', bytes: data.length, count: 1 }])
+  assert.equal(db.query({ project: 'a' }).total.total, 200)
+  assert.equal(db.query({ model: 'missing' }).cacheRate, null)
+  assert.equal(db.query({ model: 'missing' }).outputPerStep, null)
+  db.dispose()
+})

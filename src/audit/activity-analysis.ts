@@ -1,13 +1,6 @@
 import { asNumber, asBoolean, asObject } from './record-utils.js'
 import { parseToolResult } from './tool-record.js'
-import type {
-  EventStatus,
-  RequestActivity,
-  SessionActivityMetrics,
-  SessionPerformance,
-  ToolActivity
-} from './types.js'
-import type { TimelineAnalysis } from '../timeline.js'
+import type { EventStatus } from './types.js'
 
 function explicitDurationMs(value: unknown, depth = 0): number | undefined {
   if (depth > 5 || value == null) return
@@ -54,38 +47,4 @@ export function eventStatus(payload: Record<string, unknown>): EventStatus {
   const success = asBoolean(payload.success)
   if (success !== undefined) return success ? 'completed' : 'failed'
   return parseToolResult(payload).status
-}
-
-export function activityMetrics(
-  requests: RequestActivity[],
-  tools: ToolActivity[],
-  performance: SessionPerformance,
-  analysis: TimelineAnalysis
-): SessionActivityMetrics {
-  const { toolDurationMs, observedToolMs } = analysis
-  const observedDurationMs = performance.turns.reduce((n, t) => n + (t.durationMs ?? 0), 0)
-  const timedCount = analysis.executions.filter((t) => t.durationMs !== null && t.end !== null).length
-  const reasoningOutputTokens = requests.reduce((total, request) => total + request.reasoningOutputTokens, 0)
-  const visibleOutputTokens = requests.reduce((total, request) => total + request.visibleOutputTokens, 0)
-  const outputTokens = reasoningOutputTokens + visibleOutputTokens
-  const logicalTools = tools.filter((tool) => tool.logical)
-  const toolRequestCount = requests.filter((request) => request.toolCallCount > 0).length
-  const toolExecutionCount = new Set(logicalTools.map((tool) => tool.executionId)).size
-
-  return {
-    requestCount: requests.length,
-    reasoningOutputTokens,
-    visibleOutputTokens,
-    reasoningShareOfOutput: outputTokens ? reasoningOutputTokens / outputTokens : undefined,
-    toolRequestCount,
-    toolRequestRate: requests.length ? toolRequestCount / requests.length : undefined,
-    logicalToolCallCount: logicalTools.length,
-    toolExecutionCount,
-    timedToolExecutionCount: timedCount,
-    toolDurationMs,
-    toolTimeCoverage: toolExecutionCount ? timedCount / toolExecutionCount : undefined,
-    observedDurationMs,
-    toolTimeShare: observedDurationMs ? observedToolMs / observedDurationMs : undefined,
-    nonToolDurationMs: Math.max(observedDurationMs - observedToolMs, 0)
-  }
 }

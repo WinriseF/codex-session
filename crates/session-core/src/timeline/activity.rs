@@ -52,6 +52,8 @@ pub struct Sample {
     cwd: Option<String>,
     model: Option<String>,
     output: u64,
+    #[serde(default)]
+    reasoning: u64,
 }
 
 #[derive(Default, Serialize)]
@@ -198,6 +200,8 @@ pub struct Activity {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Analysis {
+    activity: super::Metrics,
+    performance: super::Performance,
     turns: Vec<Turn>,
     executions: Vec<Execution>,
     requests: Vec<Activity>,
@@ -524,7 +528,43 @@ pub fn analyze(events: Vec<Event>, samples: Vec<Sample>) -> Result<Analysis, Err
         }
     }
     let tool_duration_ms = by_turn.into_values().map(|v| union(v, None, None)).sum();
+    let mut performance = super::Performance::default();
+    let mut activity = super::Metrics {
+        request_count: requests.len() as u64,
+        tool_execution_count: tools.units.len() as u64,
+        timed_tool_execution_count: tools
+            .units
+            .iter()
+            .filter(|u| u.interval().is_some())
+            .count() as u64,
+        logical_tool_call_count: tools.units.iter().map(|u| u.names.len() as u64).sum(),
+        tool_request_count: requests.iter().filter(|r| r.tool_call_count != 0).count() as u64,
+        tool_duration_ms,
+        observed_tool: observed_tool_ms,
+        ..Default::default()
+    };
+    for t in &turns {
+        performance.observe(
+            t.first_response_latency_ms,
+            t.duration_ms,
+            t.output_tokens,
+            t.request_count as u64,
+        )?;
+        activity.observed_duration_ms += t.duration_ms.unwrap_or_default();
+    }
+    for s in &samples {
+        activity.reasoning_output_tokens =
+            checked_sum(activity.reasoning_output_tokens, s.reasoning)?;
+        activity.visible_output_tokens = checked_sum(
+            activity.visible_output_tokens,
+            s.output.saturating_sub(s.reasoning),
+        )?;
+    }
+    performance.finish();
+    activity.finish();
     Ok(Analysis {
+        performance,
+        activity,
         turns,
         requests,
         executions: tools.units,

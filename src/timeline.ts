@@ -56,6 +56,8 @@ export interface Execution {
   durationSource: 'recorded' | 'correlated' | null
 }
 export interface TimelineAnalysis {
+  activity: TimelineMetrics['activity']
+  performance: TimelineMetrics['performance']
   summary: Summary
   requests: StepActivity[]
   executions: Execution[]
@@ -123,6 +125,8 @@ export interface TimelineMetrics {
   total: Counts
   unallocatedTokens: number
   activeDays: number
+  cacheRate: number | null
+  outputPerStep: number | null
   projects: (Counts & { key: string; sessionCount: number; unallocated: number; lastUsedAt: string | null })[]
   daily: (Counts & { key: string; sessionCount: number; unallocated: number })[]
   fileProjects: { key: string; count: number; bytes: number }[]
@@ -307,20 +311,10 @@ function projectKey(cwd?: string | null) {
 function prepare(file: TimelineFile, options: TimelineOptions) {
   const project = options.project ?? projectKey
   const day = (s?: string | null) => (s ? (options.day ?? localDay)(s) : undefined)
-  const projects = new Set<string>()
-  const models = new Set(file.models)
   const root = project(file.cwd)
   const unknown = project()
-  const counts = new Map<string, number>()
-  let best = unknown
   const samples = file.samples.map((s) => {
     const key = project(s.cwd ?? file.cwd)
-    projects.add(project(s.cwd))
-    if (s.model) models.add(s.model)
-    if (key !== unknown) {
-      counts.set(key, (counts.get(key) ?? 0) + 1)
-      if (counts.get(key)! > (counts.get(best) ?? 0)) best = key
-    }
     const {
       spanMs,
       toolCallCount,
@@ -341,8 +335,6 @@ function prepare(file: TimelineFile, options: TimelineOptions) {
       activity: { spanMs, toolCallCount, toolExecutionCount, timedToolExecutionCount, toolDurationMs }
     }
   })
-  projects.add(root)
-  if (projects.size > 1) projects.delete(unknown)
   const turns = file.turns.map((t) => ({
     project: project(t.cwd ?? file.cwd),
     day: day(t.startedAt ?? t.endedAt),
@@ -356,15 +348,14 @@ function prepare(file: TimelineFile, options: TimelineOptions) {
     id: file.id,
     size: file.size,
     project: root,
-    primary: root === unknown ? best : root,
+    unknown,
     startedMs: instant(file.startedAt ?? undefined),
     endedMs: instant(file.endedAt ?? undefined),
     start: day(file.startedAt),
     end: day(file.endedAt),
     last: file.endedAt ?? file.startedAt,
     total: file.total,
-    projects: [...projects],
-    models: [...models],
+    models: file.models,
     samples,
     turns
   }
@@ -531,6 +522,7 @@ export async function createTimeline(options: TimelineOptions = {}) {
             at: instant(s.timestamp ?? undefined),
             cwd: s.cwd,
             model: s.model,
+            reasoning: s.usage.reasoningOutput,
             output: s.usage.output
           }))
           if (!store) throw new SessionError('DISPOSED')

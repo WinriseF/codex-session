@@ -5,7 +5,7 @@ use crate::database::{RankedFile, Storage as StorageMetrics, StorageStats, rank_
 use crate::{Counts, Error, MAX_SAFE, checked_sum};
 use activity::Activity;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,8 +35,11 @@ struct Turn {
 pub struct File {
     id: String,
     size: u64,
+    #[serde(skip)]
     projects: Vec<String>,
+    unknown: String,
     models: Vec<String>,
+    #[serde(skip)]
     primary: String,
     started_ms: Option<i64>,
     ended_ms: Option<i64>,
@@ -63,6 +66,36 @@ pub enum Order {
 }
 
 impl File {
+    // The host supplies local keys. Rust owns membership, tie breaking and
+    // attribution of each physical file to exactly one project.
+    fn index(&mut self) {
+        let mut counts = HashMap::<&str, usize>::new();
+        let mut models = std::collections::BTreeSet::<&str>::new();
+        models.extend(self.models.iter().map(String::as_str));
+        let mut best = self.project.as_str();
+        let mut highest = 0;
+        for point in &self.samples {
+            if let Some(model) = point.model.as_deref().filter(|s| !s.is_empty()) {
+                models.insert(model);
+            }
+            if point.project == self.unknown {
+                continue;
+            }
+            let count = counts.entry(&point.project).or_default();
+            *count += 1;
+            if self.project == self.unknown && *count > highest {
+                highest = *count;
+                best = &point.project;
+            }
+        }
+        self.primary = best.to_owned();
+        if self.project != self.unknown || counts.is_empty() {
+            counts.entry(&self.project).or_default();
+        }
+        self.projects = counts.keys().map(|s| (*s).to_owned()).collect();
+        self.models = models.into_iter().map(str::to_owned).collect();
+    }
+
     fn score(&self, order: Order) -> Option<i64> {
         Some(match order {
             Order::Largest => self.size as i64,
@@ -234,16 +267,30 @@ struct Performance {
 }
 impl Performance {
     fn add(&mut self, t: &Turn) -> Result<(), Error> {
+        self.observe(
+            t.first_response_latency_ms,
+            t.duration_ms,
+            t.output_tokens,
+            t.request_count,
+        )
+    }
+    fn observe(
+        &mut self,
+        first_ms: Option<f64>,
+        duration: Option<f64>,
+        output: u64,
+        requests: u64,
+    ) -> Result<(), Error> {
         self.turn_count += 1;
-        self.request_count += t.request_count;
-        self.output_tokens = checked_sum(self.output_tokens, t.output_tokens)?;
-        if let Some(first) = t.first_response_latency_ms {
+        self.request_count = checked_sum(self.request_count, requests)?;
+        self.output_tokens = checked_sum(self.output_tokens, output)?;
+        if let Some(first) = first_ms {
             self.first.push(first)
         }
-        if let Some(ms) = t.duration_ms.filter(|n| *n > 0.) {
+        if let Some(ms) = duration.filter(|n| *n > 0.) {
             self.completed_turn_count += 1;
             self.duration += ms;
-            self.completed_output += t.output_tokens;
+            self.completed_output += output;
         }
         Ok(())
     }
@@ -284,6 +331,8 @@ pub struct Analytics<'a> {
     activity: Metrics,
     performance: Performance,
     active_days: usize,
+    cache_rate: Option<f64>,
+    output_per_step: Option<f64>,
 }
 
 #[derive(Default)]
@@ -300,7 +349,7 @@ impl Timeline {
             false
         }
     }
-    pub fn insert(&mut self, f: File, encoded: usize) -> Result<(), Error> {
+    pub fn insert(&mut self, mut f: File, encoded: usize) -> Result<(), Error> {
         let old = self.files.get(&f.id);
         let bytes = self.bytes - old.map_or(0, |v| v.0) + encoded;
         if bytes > 128 * 1024 * 1024
@@ -340,6 +389,7 @@ impl Timeline {
         }) {
             return Err(Error::Limit);
         }
+        f.index();
         self.files.insert(f.id.clone(), (encoded, f));
         self.bytes = bytes;
         Ok(())
@@ -456,6 +506,11 @@ impl Timeline {
         out.performance.finish();
         out.activity.finish();
         out.active_days = daily.len();
+        out.cache_rate = ratio(out.total.cached_input as f64, out.total.input as f64);
+        out.output_per_step = ratio(
+            out.performance.output_tokens as f64,
+            out.performance.request_count as f64,
+        );
         out.daily = daily.into_values().collect();
         out.projects = projects.into_values().collect();
         out.projects

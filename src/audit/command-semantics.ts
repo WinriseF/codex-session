@@ -8,7 +8,7 @@ export type CommandToken = {
   dynamic: boolean
 }
 
-import { smallCommand } from './core.js'
+import { auditTask, smallCommand } from './core.js'
 type Flags = {
   category: CommandCategory
   read: boolean
@@ -115,75 +115,9 @@ const COMMAND_SUMMARIES: Record<string, string> = {
   java: '运行 Java'
 }
 
-function escapeCharacter(dialect: ShellDialect) {
-  if (dialect === 'powershell') return '`'
-  if (dialect === 'cmd') return '^'
-  return '\\'
-}
-
-function isDynamicToken(raw: string, dialect: ShellDialect) {
-  if ((dialect === 'bash' || dialect === 'powershell') && raw.startsWith("'") && raw.endsWith("'"))
-    return false
-  if (dialect === 'cmd') return /%[^%]+%|![^!]+!|%%[A-Za-z]/.test(raw)
-  return /\$[{(A-Za-z_]|`[^`]+`/.test(raw)
-}
-
 export function tokenizeCommand(source: string, dialect: ShellDialect): CommandToken[] {
-  const tokens: CommandToken[] = []
-  const escape = escapeCharacter(dialect)
-  let start = -1
-  let value = ''
-  let quote = ''
-  let quoted = false
-
-  const push = (end: number) => {
-    if (start < 0) return
-    const raw = source.slice(start, end)
-    tokens.push({ value, raw, quoted, dynamic: isDynamicToken(raw, dialect) })
-    start = -1
-    value = ''
-    quote = ''
-    quoted = false
-  }
-
-  for (let index = 0; index < source.length; index++) {
-    const char = source[index]
-    if (start < 0) {
-      if (/\s/.test(char)) continue
-      start = index
-    }
-    if (quote) {
-      if (char === quote) {
-        if (dialect === 'powershell' && quote === "'" && source[index + 1] === "'") {
-          value += "'"
-          index++
-        } else quote = ''
-        continue
-      }
-      if (char === escape && source[index + 1] !== undefined && quote !== "'") {
-        value += source[++index]
-        continue
-      }
-      value += char
-      continue
-    }
-    if (char === '"' || char === "'") {
-      quote = char
-      quoted = true
-      continue
-    }
-    if (char === escape && source[index + 1] !== undefined) {
-      value += source[++index]
-      continue
-    }
-    if (/\s/.test(char)) {
-      push(index)
-      continue
-    }
-    value += char
-  }
-  push(source.length)
-  return tokens
+  const run = source.length > 16384 ? auditTask() : smallCommand
+  return run<CommandToken[]>({ tokenize: [source, dialect] })
 }
 
 export function normalizeCommandName(value: string) {

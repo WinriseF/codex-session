@@ -1,19 +1,17 @@
 // Adapted from the MIT reference. See vendor/README.md.
-import { auditTask, smallCommand } from './core.js'
+import { auditTask } from './core.js'
 import {
   isReadCommandName,
   isSearchCommandName,
   normalizeCommandName,
   tokenizeCommand
 } from './command-semantics.js'
-import type { PatchAnalyzer } from './patch-analysis.js'
 import { asObject, asString, isObject } from './record-utils.js'
 import { toolLeafName } from './tool-record.js'
 import type {
   EventStatus,
   FileAudit,
   FileChange,
-  FileChangeOperation,
   FilePatch,
   FileRead,
   ProcessRun,
@@ -32,21 +30,13 @@ type EvidenceContext = {
 const PATH_KEYS = ['path', 'file_path', 'filePath', 'filepath', 'absolute_path', 'absolutePath']
 const READ_TOOL_NAMES = new Set(['read_file', 'read_text_file', 'read_media_file', 'view_image'])
 const SEARCH_TOOL_NAMES = new Set(['search_files', 'search_file', 'find_files', 'glob', 'grep'])
-function cleanPath(value: string) {
-  return value
-    .trim()
-    .replace(/^['"]|['"]$/g, '')
-    .replace(/[;,]$/, '')
-}
-
-function normalizedPath(value: string, cwd?: string) {
-  return smallCommand<{ key: string; path: string } | null>({ path: { value, cwd } })
-}
-
-function operationFromPatchType(type: string): FileChangeOperation {
-  if (type === 'add') return 'create'
-  if (type === 'delete') return 'delete'
-  return 'modify'
+type ChangeInput = { path: string; target?: string; cwd?: string; kind: string; diff?: string }
+type ChangeGroup = Omit<FileChange, 'patches'> & {
+  patches: (Pick<FilePatch, 'path' | 'oldPath' | 'operation' | 'additions' | 'deletions'> & {
+    mode: FilePatch['diffMode']
+    index: number
+    ordinal: number
+  })[]
 }
 
 function structuredPaths(input: unknown) {
@@ -73,12 +63,10 @@ export class FileEvidenceCollector {
   private searchOperations = 0
   private patchAttempts = 0
   private failedPatchAttempts = 0
-  private patchOrdinal = 0
+  private patches: ChangeInput[] = []
+  private contexts: EvidenceContext[] = []
 
-  constructor(
-    private readonly analyzePatch: PatchAnalyzer,
-    seed?: FileAudit
-  ) {
+  constructor(seed?: FileAudit) {
     if (!seed) return
     for (const read of seed.reads) this.reads.set(read.key, { ...read, occurrences: [...read.occurrences] })
     for (const change of seed.changes)
@@ -169,51 +157,41 @@ export class FileEvidenceCollector {
       this.failedPatchAttempts++
       return
     }
-    for (const [pathValue, rawChange] of Object.entries(changes)) {
-      const raw = asObject(rawChange)
-      const type = asString(raw?.type)?.toLowerCase() ?? 'update'
-      const movePath = asString(raw?.move_path) ?? asString(raw?.movePath)
-      const target = normalizedPath(movePath ?? pathValue, context.cwd)
-      if (!target) continue
-      const old = movePath ? normalizedPath(pathValue, context.cwd) : undefined
-      const operation: FileChangeOperation = movePath ? 'move' : operationFromPatchType(type)
-      const diff = asString(raw?.unified_diff) ?? asString(raw?.unifiedDiff)
-      const patchId = `patch-${context.sequence}-${this.patchOrdinal++}`
-      const analysis = this.analyzePatch({ operation, path: target.path, oldPath: old?.path, diff })
-      const change = this.changes.get(target.key) ?? {
-        key: target.key,
-        path: target.path,
-        originalPaths: [],
-        operations: [],
-        patches: [],
-        additions: 0,
-        deletions: 0
-      }
-      for (const original of [cleanPath(pathValue), cleanPath(movePath ?? '')])
-        if (original && !change.originalPaths.includes(original)) change.originalPaths.push(original)
-      if (!change.operations.includes(operation)) change.operations.push(operation)
-      const patch: FilePatch = {
-        id: patchId,
-        sequence: context.sequence,
-        timestamp: context.timestamp,
-        callId: context.callId,
-        operation,
-        path: target.path,
-        oldPath: old?.path,
-        diff,
-        diffMode: analysis.mode,
-        additions: analysis.additions,
-        deletions: analysis.deletions,
-        sourceRef: context.sourceRefs[0]
-      }
-      change.patches.push(patch)
-      change.additions += analysis.additions
-      change.deletions += analysis.deletions
-      this.changes.set(target.key, change)
+    for (const [path, item] of Object.entries(changes)) {
+      const p = asObject(item)
+      this.patches.push({
+        path,
+        cwd: context.cwd,
+        kind: asString(p?.type)?.toLowerCase() ?? 'update',
+        target: asString(p?.move_path) ?? asString(p?.movePath),
+        diff: asString(p?.unified_diff) ?? asString(p?.unifiedDiff)
+      })
+      this.contexts.push(context)
     }
   }
 
   result(): FileAudit {
+    if (this.patches.length) {
+      for (const { patches, ...group } of auditTask()<ChangeGroup[]>({ changes: this.patches })) {
+        const values = patches.map(({ index, ordinal, mode, oldPath, ...detail }): FilePatch => {
+          const ctx = this.contexts[index]
+          return {
+            ...detail,
+            id: 'patch-' + ctx.sequence + '-' + ordinal,
+            oldPath: oldPath ?? undefined,
+            diffMode: mode,
+            sequence: ctx.sequence,
+            timestamp: ctx.timestamp,
+            callId: ctx.callId,
+            diff: this.patches[index].diff,
+            sourceRef: ctx.sourceRefs[0]
+          }
+        })
+        this.changes.set(group.key, { ...group, patches: values })
+      }
+      this.patches = []
+      this.contexts = []
+    }
     if (this.inputs.length) {
       const groups = auditTask()<Group[]>({ reads: this.inputs })
       for (const { key, path, indices } of groups) {

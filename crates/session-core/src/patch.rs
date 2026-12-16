@@ -3,10 +3,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Patch {
-    path: String,
-    old_path: Option<String>,
-    operation: String,
-    diff: Option<String>,
+    pub(crate) path: String,
+    pub(crate) old_path: Option<String>,
+    pub(crate) operation: String,
+    pub(crate) diff: Option<String>,
 }
 
 #[derive(Default, Serialize)]

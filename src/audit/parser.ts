@@ -7,7 +7,6 @@ import { FileEvidenceCollector } from './file-evidence.js'
 import type { TimelineAnalysis } from '../timeline.js'
 import { adapt } from './adapt.js'
 import { auditTask } from './core.js'
-import type { PatchAnalyzer } from './patch-analysis.js'
 import { commandInput, renderProcess, type Command, type ProcessLink } from './process-tracker.js'
 import { asBoolean, asObject, asString, recordPayload, type RecordEnvelope } from './record-utils.js'
 import {
@@ -68,12 +67,11 @@ export function parseCodexSession(
   source: Omit<SessionSource, 'recordCount'>,
   rows: RecordEnvelope[],
   analysis: TimelineAnalysis,
-  patch: PatchAnalyzer,
   memo: Map<string, { source: string; batch: ExecDecodeResult }>
 ): SessionParseResult {
   const { meta, tokenUsage, performance, warnings } = adapt(analysis, rows)
   const diagnostics: ParseDiagnostic[] = []
-  const files = new FileEvidenceCollector(patch)
+  const files = new FileEvidenceCollector()
   const decoded = new Map<string, ExecDecodeResult>()
   const facts: unknown[] = []
   const descriptions = new Map<number, Descriptor>()

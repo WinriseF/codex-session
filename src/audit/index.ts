@@ -11,7 +11,6 @@ import { detailChunks } from './stream.js'
 import type { RecordEnvelope } from './record-utils.js'
 import { parseCodexSession } from './parser.js'
 import { FileEvidenceCollector } from './file-evidence.js'
-import { createPatchAnalyzer } from './patch-analysis.js'
 import { isAuditCommand } from './command-semantics.js'
 import { decodeExecSource } from '../exec.js'
 
@@ -118,12 +117,11 @@ async function finishDetail(
   records: RecordEnvelope[],
   analysis: TimelineAnalysis,
   options: DetailOptions,
-  memo: Parameters<typeof parseCodexSession>[4],
+  memo: Parameters<typeof parseCodexSession>[3],
   file: { name: string; size: number; lastModified: number }
 ) {
   const { signal } = options
   if (records.length !== analysis.summary.recordCount) throw new SessionError('INPUT_READ')
-  const patch = await createPatchAnalyzer()
   const result = parseCodexSession(
     {
       name: file.name,
@@ -133,13 +131,12 @@ async function finishDetail(
     },
     records,
     analysis,
-    patch,
     memo
   )
   records.length = 0
   if (options.shell !== false && result.processes.length) {
     await analyzeShellProcesses(result.processes, options.shellBaseUrl, signal)
-    const files = new FileEvidenceCollector(patch, result.fileAudit)
+    const files = new FileEvidenceCollector(result.fileAudit)
     files.addProcesses(result.processes)
     result.fileAudit = files.result()
     for (const p of result.processes)

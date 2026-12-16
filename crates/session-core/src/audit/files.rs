@@ -225,6 +225,100 @@ pub fn reads(rows: Vec<Read>) -> Result<Vec<Group>, Error> {
     Ok(groups)
 }
 
+#[derive(Deserialize)]
+pub struct Change {
+    path: String,
+    cwd: Option<String>,
+    target: Option<String>,
+    kind: String,
+    diff: Option<String>,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PatchSummary {
+    index: usize,
+    ordinal: usize,
+    operation: &'static str,
+    path: String,
+    old_path: Option<String>,
+    mode: &'static str,
+    additions: usize,
+    deletions: usize,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Changes {
+    #[serde(flatten)]
+    path: Path,
+    operations: Vec<&'static str>,
+    original_paths: Vec<String>,
+    patches: Vec<PatchSummary>,
+    additions: usize,
+    deletions: usize,
+}
+pub fn changes(input: Vec<Change>) -> Vec<Changes> {
+    let mut groups = indexmap::IndexMap::<String, Changes>::new();
+    let mut ordinal = 0;
+    for (index, c) in input.into_iter().enumerate() {
+        let Some(target) = normalize(c.target.as_deref().unwrap_or(&c.path), c.cwd.as_deref())
+        else {
+            continue;
+        };
+        let moved = c.target.as_ref().is_some_and(|s| !s.is_empty());
+        let operation = if moved {
+            "move"
+        } else {
+            match c.kind.as_str() {
+                "add" => "create",
+                "delete" => "delete",
+                _ => "modify",
+            }
+        };
+        let old_path = if moved {
+            normalize(&c.path, c.cwd.as_deref()).map(|p| p.path)
+        } else {
+            None
+        };
+        let path = target.path.clone();
+        let stats = crate::patch::Patch {
+            path: path.clone(),
+            old_path: old_path.clone(),
+            operation: operation.into(),
+            diff: c.diff,
+        }
+        .analyze();
+        let group = groups.entry(target.key.clone()).or_insert_with(|| Changes {
+            path: target,
+            operations: vec![],
+            original_paths: vec![],
+            patches: vec![],
+            additions: 0,
+            deletions: 0,
+        });
+        for original in [clean(&c.path), clean(c.target.as_deref().unwrap_or(""))] {
+            if !original.is_empty() && !group.original_paths.iter().any(|p| p == original) {
+                group.original_paths.push(original.into())
+            }
+        }
+        if !group.operations.contains(&operation) {
+            group.operations.push(operation)
+        }
+        group.additions += stats.additions;
+        group.deletions += stats.deletions;
+        group.patches.push(PatchSummary {
+            index,
+            ordinal,
+            path,
+            old_path,
+            operation,
+            mode: stats.mode,
+            additions: stats.additions,
+            deletions: stats.deletions,
+        });
+        ordinal += 1;
+    }
+    groups.into_values().collect()
+}
 #[cfg(test)]
 mod tests {
     use super::*;

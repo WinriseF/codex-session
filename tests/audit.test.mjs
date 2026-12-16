@@ -427,3 +427,29 @@ test('resident search spans WASM pages, excludes history and never reopens its s
     code: 'ABORTED'
   })
 })
+
+test('interleaved edits merge Windows aliases without renumbering patches', async () => {
+  const edit = (path, move_path) =>
+    event('patch_apply_end', {
+      success: true,
+      changes: { [path]: { type: 'update', move_path, unified_diff: '@@ -1 +1 @@\n-old\n+new' } }
+    })
+  const {
+    result: { fileAudit }
+  } = await analyzeDetail(
+    bytes(
+      line('turn_context', { cwd: 'C:\\repo' }),
+      edit('src/a.ts', 'src/B.ts'),
+      edit('x.ts'),
+      edit('C:\\REPO\\src\\b.ts')
+    )
+  )
+  assert.equal(fileAudit.changes.length, 2)
+  const merged = fileAudit.changes.find((f) => f.key === 'c:/repo/src/b.ts')
+  assert.deepEqual(merged.operations, ['move', 'modify'])
+  assert.deepEqual([merged.additions, merged.deletions], [2, 2])
+  assert.deepEqual(
+    merged.patches.map((p) => p.id),
+    ['patch-2-0', 'patch-4-2']
+  )
+})

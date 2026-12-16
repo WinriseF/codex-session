@@ -26,10 +26,8 @@ enum Command {
     Tools(Vec<tools::Fact>),
     Classify(String),
     Subcommand(command::Invocation),
-    Path {
-        value: String,
-        cwd: Option<String>,
-    },
+    Tokenize(String, String),
+    Changes(Vec<files::Change>),
     Reads(Vec<files::Read>),
     Patch(codex_session_core::patch::Patch),
 }
@@ -91,8 +89,11 @@ pub extern "C" fn audit_v1(len: usize, first: bool, last: bool) -> i32 {
                     serde_json::to_writer(out, &command::classify(&name)).unwrap()
                 }
                 Command::Subcommand(inv) => serde_json::to_writer(out, &inv.subcommand()).unwrap(),
-                Command::Path { value, cwd } => {
-                    serde_json::to_writer(out, &files::normalize(&value, cwd.as_deref())).unwrap()
+                Command::Tokenize(s, d) => {
+                    serde_json::to_writer(out, &command::tokenize(&s, &d)).unwrap()
+                }
+                Command::Changes(changes) => {
+                    serde_json::to_writer(out, &files::changes(changes)).unwrap()
                 }
                 Command::Reads(rows) => serde_json::to_writer(out, &files::reads(rows)?).unwrap(),
                 Command::Patch(patch) => serde_json::to_writer(out, &patch.analyze()).unwrap(),

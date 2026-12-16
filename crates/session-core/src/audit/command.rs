@@ -284,6 +284,88 @@ impl Invocation {
     }
 }
 
+#[derive(Serialize)]
+pub struct Token<'a> {
+    pub raw: &'a str,
+    pub value: String,
+    pub dynamic: bool,
+    pub quoted: bool,
+}
+fn surrounded(s: &str, ch: char) -> bool {
+    s.split(ch)
+        .skip(1)
+        .zip(s.match_indices(ch).skip(1))
+        .any(|(part, _)| !part.is_empty())
+}
+fn dynamic(raw: &str, dialect: &str) -> bool {
+    if matches!(dialect, "bash" | "powershell") && raw.starts_with('\'') && raw.ends_with('\'') {
+        return false;
+    }
+    if dialect == "cmd" {
+        return surrounded(raw, '%')
+            || surrounded(raw, '!')
+            || raw
+                .as_bytes()
+                .windows(3)
+                .any(|s| s.starts_with(b"%%") && s[2].is_ascii_alphabetic());
+    }
+    raw.as_bytes()
+        .windows(2)
+        .any(|s| s[0] == b'$' && (s[1].is_ascii_alphabetic() || b"{(_".contains(&s[1])))
+        || surrounded(raw, '\x60')
+}
+
+pub fn tokenize<'a>(s: &'a str, dialect: &str) -> Vec<Token<'a>> {
+    let escape = match dialect {
+        "powershell" => '\x60',
+        "cmd" => '^',
+        _ => '\\',
+    };
+    let mut iter = s.char_indices().peekable();
+    let mut out = vec![];
+    while let Some(&(start, c)) = iter.peek() {
+        let space = |c: char| c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace());
+        if space(c) {
+            iter.next();
+            continue;
+        }
+        let (mut quote, mut quoted, mut value) = (None, false, String::new());
+        let mut end = s.len();
+        while let Some((i, ch)) = iter.next() {
+            if quote == Some(ch) {
+                if dialect == "powershell"
+                    && ch == '\''
+                    && iter.next_if(|(_, c)| *c == ch).is_some()
+                {
+                    value.push(ch)
+                } else {
+                    quote = None
+                }
+            } else if quote.is_none() && matches!(ch, '\'' | '"') {
+                quote = Some(ch);
+                quoted = true;
+            } else if ch == escape
+                && quote != Some('\'')
+                && let Some((_, literal)) = iter.next()
+            {
+                value.push(literal)
+            } else if quote.is_none() && space(ch) {
+                end = i;
+                break;
+            } else {
+                value.push(ch)
+            }
+        }
+        let raw = &s[start..end];
+        out.push(Token {
+            raw,
+            value,
+            quoted,
+            dynamic: dynamic(raw, dialect),
+        });
+    }
+    out
+}
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -2,7 +2,7 @@
 
 Start with [goals](GOALS.md), the [roadmap](ROADMAP.md) and the [acceptance matrix](docs/validation.md). The checkout currently targets Rust 1.99, Node.js 24 and npm 11.19.1. Cargo.lock and package-lock.json pin dependencies. The SDK uses a small direct WebAssembly ABI.
 
-Building from source needs Clang with a wasm32 target. The pinned rustup toolchain supplies llvm-ar. The package contains both prebuilt WASM binaries.
+Building from source needs Clang with a wasm32 target. The pinned rustup toolchain supplies llvm-ar and rust-lld. The build compiles the PowerShell grammar from the pinned npm sources. The package includes the two core binaries, the Tree-sitter runtime and all three grammars.
 
 ## Local verification
 
@@ -27,7 +27,7 @@ For style and lints use `cargo fmt --all --check`, `cargo clippy --workspace --a
 
 ## Automation
 
-The SDK checks workflow runs on main pushes, pull requests and manual dispatch. It builds SIMD and scalar WASM separately, uses Playwright Chromium, and has read-only repository permissions. The workflow does not deploy or publish. After changes to Cargo dependencies or bundled Acorn, review upstream license files, run `npm run notices` and inspect the notice diff.
+The SDK checks workflow runs on main pushes, pull requests and manual dispatch. It builds SIMD and scalar WASM separately, uses Playwright Chromium, and has read-only repository permissions. The workflow does not deploy or publish. After changes to Cargo dependencies, bundled Acorn, adapted modules or Tree-sitter packages, review upstream license files, run `npm run notices` and inspect the notice diff.
 
 ## 样本与隐私
 

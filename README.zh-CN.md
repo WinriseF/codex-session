@@ -2,7 +2,7 @@
 
 [![SDK checks](https://github.com/WinriseF/codex-session/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/WinriseF/codex-session/actions/workflows/ci.yml) · [English](README.md) · [接口](docs/api.md) · [架构](docs/architecture.md) · [更新记录](CHANGELOG.md) · [MIT](LICENSE)
 
-在 Node.js 或桌面浏览器 Worker 中本地分析 Codex 会话。按字节定位记录，核对新旧格式的 Token 用量，导入一次后反复筛选多份会话。Rust 负责计算，一个 ESM 包提供两个 WASM 文件、TypeScript 声明和按需加载的 Acorn，无需另装运行时依赖。
+在 Node.js 或桌面浏览器 Worker 中本地分析 Codex 会话。按字节定位记录，核对新旧格式的 Token 用量，导入一次后反复筛选多份会话。Rust 负责核心计算。一个 ESM 包提供两个核心 WASM 文件、TypeScript 声明、Acorn 和四个按需加载的 Shell 分析 WASM 文件，无需另装运行时依赖。
 
 **当前为本地预览版 0.1.0-alpha.0，尚未发布到 npm。** 调用方传入 UTF-8 JSONL，File 的 `.jsonl.gz` 和 `.jsonl.zst` 后缀会自动触发流式解压。字节流可传 `{ input: stream, compression: 'zstd' }`。默认摘要跳过图片正文，不执行日志内命令，也不上传输入。摘要可能包含私有路径。本项目由社区独立维护，与 OpenAI 无隶属关系。
 
@@ -29,6 +29,8 @@ npm run demo
 | 反复筛选、排行和查看明细 | [`createSessionDatabase()`](docs/api.md#常驻多会话查询) | 摘要与步骤保留在 WASM 内存中 |
 | 按日期、项目和模型汇总用量、性能、工具区间和存储 | `createTimeline()` → `import`、`query`、`storageRanking` | 规范化的统计样本常驻 WASM |
 | 搜索消息和定位已确认的文件操作 | `inspectTrace(input, {query})` | 记录位置、显式读取与成功补丁证据 |
+| 审计工具关系、命令、补丁和费用 | [独立详情入口](docs/api.md#单会话审计) `@winrisef/codex-session/audit` | JS 保留关联结果，`parseDetail` 还保留解压快照 |
+| 验证精简后的 JSONL 副本 | 详情入口的 `verifyCompaction` | 解压文件和对照结果 |
 | 读取指定消息 | `indexedRecords(blob)` | 按需解码原始 JSONL 字节区间 |
 | 识别图片重复、打包和还原 | `scanImages`、`createArchive`、`restoreArchive` | 图片位置、哈希及 Blob 切片 |
 | 跟踪只追加的单个文件 | [`createSessionTail()`](docs/api.md#只追加的活跃会话) | 保留解析状态，宿主保证前缀不变 |

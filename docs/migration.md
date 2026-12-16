@@ -32,7 +32,7 @@
 
 ## 多会话计算边界
 
-`summarizeMany` 按文件返回结果。`createSessionDatabase` 已支持常驻摘要、按模型与目录聚合 Token、存储统计和分页查询。需要日期筛选时，宿主可在 Worker 中使用 `createTimeline` 的 import、query 和 storageRanking，由宿主提供本地日期、项目归一化和静态嵌套调用分析。
+`summarizeMany` 按文件返回结果。`createSessionDatabase` 已支持常驻摘要、按模型与目录聚合 Token、存储统计和分页查询。需要日期筛选时，宿主可在 Worker 中使用 `createTimeline` 的 import、query 和 storageRanking，日期、项目归一化及静态嵌套调用分析均可使用默认实现或由宿主覆盖。
 
 1. 单文件读取时，Rust 投影字段和对账，TypeScript 生成轻量事件，Rust 关联回合和执行批次。适配器把步骤及回合写入可恢复摘要。
 2. 导入结束后，Worker 将摘要写入常驻索引，只向 UI 发送文件卡片和汇总。筛选时按文件、步骤、回合分别计算。仅移动日期范围时复用全时段图表，替换文件时使缓存失效。
@@ -48,7 +48,9 @@
 
 `src/app/toolbox/codex-session/` 的页面、筛选交互、图表、虚拟列表、目录授权、缓存更新、文件下载和价格配置都保留。目录中的每个实际文件只统计一次，存储口径使用导入文件的实际字节数，压缩文件按压缩后的大小计。跨项目文件的唯一主项目归属由宿主决定。
 
-SDK 默认用随包提供的 Acorn 按参考实现的规则静态展开嵌套工具调用，可用 decodeExec 提供宿主策略。Shell 语义和复杂别名解析由宿主按需扩展。inspectTrace 仅确认有明确成功证据的 read_file 和补丁事件。消息搜索返回原始行位置，宿主独立处理展示层镜像合并。
+SDK 默认用随包提供的 Acorn 按参考实现的规则静态展开嵌套工具调用，可用 decodeExec 提供宿主策略。根入口的 inspectTrace 仅确认有明确成功证据的 read_file 和补丁事件。需要镜像合并、命令分类、续接、完整轨迹和文件证据时，使用[单会话审计](api.md#单会话审计)。对应的 `/audit` 子入口还提供费用计算、精简副本检查和 Markdown 导出。宿主提供价格表、交互和显示策略。
+
+时间线和详情共享 Rust 的记录边界、Token 对账和时间区间计算。详情还在 JS 中构造工具与消息关联、解析选中的 JSON 正文、分析命令语义并比较导出前后结果。npm 包中已包含这些模块。仅替换一个 session.wasm 文件无法提供完整详情。
 
 ## 切换和回退
 

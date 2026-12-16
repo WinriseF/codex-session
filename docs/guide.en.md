@@ -126,6 +126,8 @@ From an application with the local tarball installed, copy into a dedicated stat
 mkdir -p public/session/sdk
 cp node_modules/@winrisef/codex-session/examples/worker/{index.html,worker.js} public/session/
 cp node_modules/@winrisef/codex-session/dist/*.js node_modules/@winrisef/codex-session/dist/*.wasm public/session/sdk/
+# Optional for the audit entry
+cp -R node_modules/@winrisef/codex-session/dist/audit public/session/sdk/
 ```
 
 Use Bash or Zsh for these commands. Serve the application over HTTP and open `/session/index.html`. This layout worked with Next.js 16.4.6 (Pages Router, webpack) and Vite 8.2.1 production builds on desktop Chrome 158. These checks used static files, with no automatic bundler rewriting of WASM imports. When hosting below a prefix, adjust the page URL accordingly. A missing module, HTML fallback or stale WASM can cause initialization failure. Check the Worker network log for all JS files and a valid `session.wasm` response with `application/wasm`.
@@ -163,3 +165,12 @@ For sequential import, use `await timeline.import([{sourceId, input}])`. Each su
 `inspectTrace(input, {query, maxMatches})` searches nonempty user and assistant messages by lowercase substring, including event mirrors as separate physical records. It returns locations, never message bodies. The default page holds up to 1,000 hits. Check matchingMessages, invalidRecords and truncatedRecords. It also returns explicit read_file calls with unambiguous structured success results and successful patch_apply_end changes. File evidence is independent of the query. Treat paths as untrusted labels.
 
 `indexedRecords(blob)` reads headers from decoded JSONL and exposes a lazy read method. `scanImages(blob)` fingerprints literal inline Base64 image URLs under recognized media keys, with separate raw and binary hashes. `createArchive([{id, blob}])` shares identical URL strings within or across files. It preserves all bytes including malformed lines. `restoreArchive(blob)` checks the manifest and each reconstructed file before returning Blob objects. Default output budget is 16 GiB. IDs are opaque, untrusted labels. Integrity checks do not authenticate the author. Archives contain private data and apply no redaction, encryption or image transcoding.
+
+## Detailed audit
+
+Use `@winrisef/codex-session/audit` or the static module `./sdk/audit/index.js`. The root timeline and summary API do not load this entry. Timeline storage includes top5Bytes and top10Bytes. Pass largest, smallest, newest, oldest, steps, duration or tokens as the storageRanking order before pagination.
+
+- `analyzeDetail(input, options)` consumes one stream. It keeps projected records and a JS evidence graph. The default body limit per needed record is 64 MiB, adjustable via maxRecordBytes up to 512 MiB. Set maxDecodedBytes on untrusted input. Offsets refer to decoded JSONL and source.size counts physical bytes.
+- `parseDetail(file, options)` also keeps a decoded snapshot for searchTrace, inspectTrace and conversation export. It defaults to 8 GiB decoded and allows 512 MiB per requested body. The audit inspectTrace accepts a snapshot and a trace event.
+- Check result.diagnostics and coverage for unknowns, truncation and unmatched calls. Shell analysis uses bundled Bash, PowerShell and CMD grammars. Set shell to false to omit shell inference or supply a trusted absolute shellBaseUrl ending in a slash. Use a Worker for large files.
+- Pass a PriceCatalog to `estimateApiCost(result.tokenUsage, catalog)`. Missing evidence can yield undefined. Use `verifyCompaction(file)` to check an edited JSONL copy. Review checks before saving. Edits can discard information even if equal is true. Use the root archive API for byte-exact restoration.

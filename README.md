@@ -2,7 +2,7 @@
 
 [![SDK checks](https://github.com/WinriseF/codex-session/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/WinriseF/codex-session/actions/workflows/ci.yml) · [简体中文](README.zh-CN.md) · [Developer guide](docs/guide.en.md) · [Changelog](CHANGELOG.md) · [MIT](LICENSE)
 
-Read Codex rollout JSONL locally in Node.js or a desktop browser Worker. Reconcile token counters, locate records by byte range and query many sessions without reopening files. Rust handles the computation. One ESM package includes both WASM binaries, TypeScript declarations and the optional Acorn parser. No separate runtime packages are needed.
+Read Codex rollout JSONL locally in Node.js or a desktop browser Worker. Reconcile token counters, locate records by byte range and query many sessions without reopening files. Rust handles the core calculations. One ESM package includes two core WASM files, TypeScript declarations, Acorn and four optional Tree-sitter WASM assets for shell analysis. No separate runtime packages are needed.
 
 **Local alpha · 0.1.0-alpha.0** is unpublished. Supply UTF-8 JSONL, gzip or Zstandard. Files ending in `.jsonl.gz` or `.jsonl.zst` are decoded automatically. For byte streams, pass `{ input: stream, compression: 'zstd' }`. Default summaries skip image bodies. The SDK never runs logged commands or uploads input. Results can contain private paths. This community project is independent of OpenAI.
 
@@ -29,6 +29,8 @@ Open the printed loopback URL in desktop Chrome. Choose **Load sample** to see 4
 | Repeatedly filter and rank files | `createSessionDatabase()` | Per-file summaries and steps in WASM |
 | Query daily usage, turns, tool intervals and storage | `createTimeline()` → `import`, `query`, `storageRanking` | Normalized timeline samples in WASM |
 | Locate messages and confirmed file operations | `inspectTrace(input, {query})` | Source ranges and explicit file evidence |
+| Inspect tool relationships, shell commands, patches and costs | `@winrisef/codex-session/audit` → `analyzeDetail`, `parseDetail` | JS evidence graph, plus a decoded snapshot with `parseDetail` |
+| Compare an edited JSONL copy with its source | `verifyCompaction` from the audit entry | Decoded files and comparison results |
 | Load selected messages from decoded JSONL | `indexedRecords(blob)` | One small read window and requested bodies |
 | Find repeated inline images and restore original bytes | `scanImages`, `createArchive`, `restoreArchive` | Image positions, hashes and Blob slices |
 | Follow a verified append-only stream | `createSessionTail()` | Parser state for one source |

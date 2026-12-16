@@ -4,6 +4,8 @@
 
 This local preview supports Node.js and desktop module Workers. The package is private. No registry release has been made.
 
+- Add the optional `/audit` entry for streaming detail, source inspection, tool and message relationships, shell commands, patch counts, caller-supplied prices and JSONL compaction checks.
+- Expand bounded local functions and loops in nested tool calls. Report top-five and top-ten byte totals and support seven storage ranking orders.
 - Import streams directly into the timeline and query storage statistics and rankings with the same date, project and model filters.
 - Parse direct nested tool call sites with bundled Acorn, with an opt-out and an overridable decoder.
 - Locate visible messages, explicit reads and successful patch changes with inspectTrace. Cancel blocked media reads and invalidate stale provisional tail totals.

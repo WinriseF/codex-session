@@ -4,7 +4,7 @@
 
 Read Codex rollout JSONL locally in Node.js or a desktop browser Worker. Reconcile token counters, locate records by byte range and query many sessions without reopening files. Rust handles the computation. One ESM package ships the WASM binary and TypeScript declarations with no npm runtime dependencies.
 
-**Local alpha · 0.1.0-alpha.0** is unpublished. Supply UTF-8 JSONL, gzip or Zstandard. Files ending in `.jsonl.gz` or `.jsonl.zst` are decoded automatically. For byte streams, pass `{ input: stream, compression: 'zstd' }`. The SDK skips image bodies, never runs logged commands and never uploads input. Results can contain private paths. This community project is independent of OpenAI.
+**Local alpha · 0.1.0-alpha.0** is unpublished. Supply UTF-8 JSONL, gzip or Zstandard. Files ending in `.jsonl.gz` or `.jsonl.zst` are decoded automatically. For byte streams, pass `{ input: stream, compression: 'zstd' }`. Default summaries skip image bodies. The SDK never runs logged commands or uploads input. Results can contain private paths. This community project is independent of OpenAI.
 
 ## Run the demo
 
@@ -27,6 +27,9 @@ Open the printed loopback URL in desktop Chrome. Choose **Load sample** to see 4
 | Locate records without loading bodies | `engine.scan(input)` | Batches as consumed |
 | Process independent files once | `summarizeMany(inputs)` | Up to two outstanding tasks |
 | Repeatedly filter and rank files | `createSessionDatabase()` | Per-file summaries and steps in WASM |
+| Query daily usage, turns and tool intervals | `createTimeline()` | Normalized timeline samples in WASM |
+| Load selected messages from decoded JSONL | `indexedRecords(blob)` | One small read window and requested bodies |
+| Find repeated inline images and restore original bytes | `scanImages`, `createArchive`, `restoreArchive` | Image positions, hashes and Blob slices |
 | Follow a verified append-only stream | `createSessionTail()` | Parser state for one source |
 
 ## Install locally

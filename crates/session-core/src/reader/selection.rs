@@ -8,6 +8,7 @@ pub(crate) enum Selection {
     Inspect,
     Combined,
     Timeline,
+    Headers,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -54,6 +55,7 @@ impl Scope {
                     | "result"
                     | "data"
             ),
+            Self::Payload if selection == Selection::Headers => keys!("type" | "role"),
             Self::Payload => match key {
                 "info" | "usage" | "response_id" | "thread_token_usage"
                     if selection == Selection::Inspect =>
@@ -153,7 +155,7 @@ impl Fields {
         if let Some((_, FieldValue::Scalar(Value::String(body)))) =
             self.0.iter_mut().find(|(key, _)| *key == "text")
         {
-            if body.len() + text.len() + 1 <= limit {
+            if body.len() + text.len() < limit {
                 body.push('\n');
                 body.push_str(text)
             } else {

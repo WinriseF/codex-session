@@ -1,10 +1,11 @@
-import { bind, limits, loadModule } from './wasm.js'
+import { bind, limit, limits, loadModule } from './wasm.js'
 import { check, combineSignals, createScheduler, pump, decodeInput as decoded } from './input.js'
 import {
   SessionError,
   type Batch,
   type Engine,
   type Input,
+  type IndexRecord,
   type Options,
   type ManyOptions,
   type SessionInput,
@@ -16,6 +17,7 @@ import {
 } from './types.js'
 export * from './types.js'
 export * from './timeline.js'
+export * from './archive.js'
 export function decodeInput(
   input: Input,
   options?: { signal?: AbortSignal }
@@ -226,4 +228,76 @@ export async function* summarizeMany(
     if (pending.size) stop.abort()
     await Promise.all(pending)
   }
+}
+
+export interface IndexedRecord extends IndexRecord {
+  timestamp: string | null
+  payloadType: string | null
+  role: string | null
+  read(): Promise<unknown>
+}
+
+/** Index an immutable, already decoded JSONL Blob. Read only selected bodies.
+ * Adjacent small reads reuse a bounded byte window, never a decoded document. */
+export async function* indexedRecords(
+  blob: Blob,
+  options: {
+    wasm?: WasmSource
+    signal?: AbortSignal
+    maxRecordBytes?: number
+    onProgress?: (bytes: number) => void
+  } = {}
+): AsyncGenerator<IndexedRecord> {
+  const signal = options.signal ?? new AbortController().signal
+  check(signal)
+  const max = limit(options.maxRecordBytes ?? 64 * 1024 ** 2, Number.MAX_SAFE_INTEGER)
+  const parser = bind(await loadModule(options), {}, 'headers')
+  const scheduler = createScheduler()
+  let start = 0,
+    window = new Uint8Array()
+  const decoder = new TextDecoder('utf-8', { fatal: true })
+  function wrap(row: IndexRecord): IndexedRecord {
+    const { byteStart, byteEnd } = row
+    return {
+      ...(row as Omit<IndexedRecord, 'read'>),
+      async read() {
+        check(signal)
+        if (row.type === null || byteStart < 0 || byteEnd > blob.size || byteEnd < byteStart)
+          throw new SessionError('INPUT_READ')
+        if (byteEnd - byteStart > max) throw new SessionError('RESOURCE_LIMIT')
+        let bytes = window,
+          base = start
+        if (byteStart < base || byteEnd > base + bytes.length) {
+          base = byteStart
+          bytes = new Uint8Array(await blob.slice(base, Math.max(byteEnd, base + 1024 ** 2)).arrayBuffer())
+          check(signal)
+          if (bytes.length <= 1024 ** 2) {
+            start = base
+            window = bytes
+          }
+        }
+        return JSON.parse(decoder.decode(bytes.subarray(byteStart - base, byteEnd - base)))
+      }
+    }
+  }
+  for await (const rows of pump(
+    { input: blob, compression: 'none' },
+    signal,
+    parser,
+    scheduler,
+    options.onProgress
+  )) {
+    for (const row of rows) {
+      check(signal)
+      yield wrap(row)
+    }
+  }
+  const tail = parser.feed()
+  if (Array.isArray(tail))
+    for (const row of tail) {
+      check(signal)
+      yield wrap(row)
+    }
+  options.onProgress?.(scheduler.bytesRead)
+  check(signal)
 }

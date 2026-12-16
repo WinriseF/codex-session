@@ -15,6 +15,7 @@ npm run verify
 npm run bench
 npm run bench:profile
 npm run bench:append
+npm run bench:archive
 npm run bench:compression
 npm run bench:database
 npm run bench:js

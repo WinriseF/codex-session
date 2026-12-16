@@ -67,6 +67,10 @@ impl Reader {
         Self::with_selection(Selection::Index)
     }
 
+    pub fn headers() -> Self {
+        Self::with_selection(Selection::Headers)
+    }
+
     pub(crate) fn with_selection(selection: Selection) -> Self {
         let mut reader = Self::default();
         reader.projection.selection = selection;

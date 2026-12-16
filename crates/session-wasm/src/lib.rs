@@ -13,6 +13,7 @@ enum Mode {
     Inspect(Box<Inspector>),
     Summary(Box<Analyzer>),
     Index(Box<Reader>),
+    Headers(Box<Reader>),
 }
 
 struct Bridge {
@@ -73,6 +74,11 @@ pub extern "C" fn begin_inspect(diagnostics: u32) -> *const u8 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn begin_headers() -> *const u8 {
+    start(Mode::Headers(Box::new(Reader::headers())), true)
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn begin_events(samples: u32, diagnostics: u32) -> *const u8 {
     start(
         Mode::Summary(Box::new(Analyzer::with_events(
@@ -119,6 +125,9 @@ impl Bridge {
         let bytes = self.input.get(..len).ok_or(Error::Limit)?;
         self.output.clear();
         self.task = match self.task.take().ok_or(Error::Limit)? {
+            Mode::Headers(reader) => {
+                index::headers(reader, bytes, last, &mut self.output)?.map(Mode::Headers)
+            }
             Mode::Index(reader) => {
                 index::batch(reader, bytes, last, self.v2, &mut self.output)?.map(Mode::Index)
             }
@@ -194,5 +203,31 @@ pub extern "C" fn next_steps() -> usize {
             b.output.push(b']');
         }
         b.output.len()
+    })
+}
+
+thread_local! {
+    static MEDIA:RefCell<Option<codex_session_core::media::Scanner>>=const { RefCell::new(None) };
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn media_v1(len: usize, first: bool, last: bool, images: bool) -> i32 {
+    respond(|bridge| {
+        MEDIA.with_borrow_mut(|state| {
+            bridge.output.clear();
+            if first {
+                *state = Some(codex_session_core::media::Scanner::new(images))
+            }
+            let bytes = bridge.input.get(..len).ok_or(Error::Limit)?;
+            state.as_mut().ok_or(Error::Limit)?.push(bytes)?;
+            if last {
+                serde_json::to_writer(
+                    &mut bridge.output,
+                    &state.take().ok_or(Error::Limit)?.finish(),
+                )
+                .unwrap()
+            }
+            Ok(())
+        })
     })
 }

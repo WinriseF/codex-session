@@ -3,6 +3,7 @@
 
 mod analysis;
 pub mod database;
+pub mod media;
 mod reader;
 pub mod timeline;
 

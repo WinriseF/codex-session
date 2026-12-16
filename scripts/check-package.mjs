@@ -36,7 +36,7 @@ try {
   for (const { path } of pack.files) {
     assert.match(
       path,
-      /^(dist\/(index|types|input|database|compression|timeline|wasm)\.(js|d\.ts)|dist\/(session|zstd)\.wasm|examples\/worker\/(index\.html|worker\.js)|README(\.zh-CN)?\.md|(GOALS|ROADMAP|CONTRIBUTING|CHANGELOG)\.md|docs\/(api|architecture|validation|migration|guide\.en)\.md|package\.json|LICENSE|THIRD_PARTY_NOTICES\.txt)$/
+      /^(dist\/(index|types|input|database|compression|timeline|archive|wasm)\.(js|d\.ts)|dist\/(session|zstd)\.wasm|examples\/worker\/(index\.html|worker\.js)|README(\.zh-CN)?\.md|(GOALS|ROADMAP|CONTRIBUTING|CHANGELOG)\.md|docs\/(api|architecture|validation|migration|guide\.en)\.md|package\.json|LICENSE|THIRD_PARTY_NOTICES\.txt)$/
     )
   }
   writeFileSync(join(cwd, 'package.json'), '{"type":"module","private":true}')
@@ -111,12 +111,21 @@ try {
       assert.ok(!wasm.includes(path), 'local build path embedded in installed WASM')
   }
   const workerScript = `
-      import {createEngine, createSessionDatabase, createSessionTail, summarizeMany} from './sdk/index.js'
+      import {createEngine, createSessionDatabase, createSessionTail, summarizeMany,createTimeline,timelineFile,createArchive,restoreArchive,indexedRecords} from './sdk/index.js'
       self.onmessage = async ({data}) => {
         try {
           const engine = await createEngine()
           const file = new File([data], 'test.jsonl')
           const summary = await engine.summarize(file)
+          const timeline = await createTimeline()
+          timeline.put(timelineFile('one',await timeline.analyze(file)))
+          if(timeline.query().total.total!==150)throw Error('timeline')
+          timeline.dispose()
+          const pack=await createArchive([{id:'one',blob:file}])
+          const [restored]=await restoreArchive(pack.blob)
+          if(await restored.blob.text()!==await file.text())throw Error('archive')
+          const headers=await Array.fromAsync(indexedRecords(restored.blob))
+          if(headers.length!==4||(await headers[0].read()).type!=='session_meta')throw Error('headers')
           const overview=await engine.inspect(file)
           const combined=await engine.summarize(file,{includeInspection:true})
           if (overview.inventory.records.event_msg.records!==1 || combined.inspection.inventory.events.token_count.records!==1) throw Error('missing inspection')

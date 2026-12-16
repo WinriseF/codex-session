@@ -1,0 +1,39 @@
+// Synthetic, deterministic long-range repetitions. Encoding is out of band.
+import { constants as c, gzipSync, gunzipSync, zstdCompressSync, zstdDecompressSync } from 'node:zlib'
+import { createArchive, restoreArchive } from '../dist/index.js'
+import assert from 'node:assert/strict'
+let state = 42
+function noise(size) {
+  const bytes = Buffer.alloc(size)
+  for (let i = 0; i < size; i++) {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0
+    bytes[i] = state >>> 24
+  }
+  return bytes.toString('base64')
+}
+const url = 'data:image/png;base64,' + noise(2 * 1024 ** 2)
+const row = (image_url) =>
+  JSON.stringify({ type: 'compacted', payload: { replacement_history: [{ image_url }] } }) + '\n'
+const raw = Buffer.from(row(url) + row('data:image/png;base64,' + noise(7 * 1024 ** 2)) + row(url))
+const input = new Blob([raw])
+const archive = await createArchive([{ id: 'one', blob: input }])
+const packed = Buffer.from(await archive.blob.arrayBuffer())
+const sizes = { raw: raw.length, archive: packed.length }
+const ldm = { params: { [c.ZSTD_c_windowLog]: 25, [c.ZSTD_c_enableLongDistanceMatching]: 1 } }
+for (const [label, encode, decode] of [
+  ['gzip', gzipSync, gunzipSync],
+  ['zstd', zstdCompressSync, zstdDecompressSync],
+  ['zstdLdm', (data) => zstdCompressSync(data, ldm), zstdDecompressSync]
+]) {
+  for (const [key, bytes] of [
+    [label, raw],
+    ['archive+' + label, packed]
+  ]) {
+    const encoded = encode(bytes)
+    assert.deepEqual(decode(encoded), bytes)
+    sizes[key] = encoded.length
+  }
+}
+const restored = await restoreArchive(archive.blob)
+assert.deepEqual(Buffer.from(await restored[0].blob.arrayBuffer()), raw)
+console.table(sizes)

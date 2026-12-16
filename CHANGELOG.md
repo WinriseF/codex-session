@@ -4,6 +4,8 @@
 
 This local preview supports Node.js and desktop module Workers. The package is private. No registry release has been made.
 
+- Correlate turns and tool execution windows, restore cached timeline facts, follow append-only sources and query daily and project groups.
+- Read selected JSONL bodies lazily. Audit embedded images and verify byte-exact single or multi-file CSAR1 archives.
 - Stream plain, Zstd or gzip Codex JSONL through Rust and WASM. Inspect byte ranges across chunk boundaries and recover after invalid lines.
 - Inspect record counts, decoded byte distributions and explicit terminal timing samples separately or alongside summaries in one pass.
 - Reconcile response and legacy token samples, report inherited usage and expose the unallocated balance.

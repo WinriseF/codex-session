@@ -129,3 +129,26 @@ test('bundled WASM loads share pending compilation, retry failures and isolate o
   assert.equal(await load(), first)
   assert.equal(attempts, 2)
 })
+
+test('detail header index skips huge bodies, preserves CRLF and supports late random reads', async () => {
+  const { indexedRecords } = await import('../dist/index.js')
+  const record = { type: 'response_item', payload: { type: 'message', role: 'user', content: '消息' } }
+  const blob = new Blob([
+    '\uFEFF',
+    JSON.stringify({ type: 'compacted', payload: { pad: 'x'.repeat(2 ** 21) } }),
+    '\r\n!\n',
+    JSON.stringify(record)
+  ])
+  const rows = await Array.fromAsync(indexedRecords(blob, { maxRecordBytes: 1024 }))
+  assert.deepEqual(
+    rows.map((r) => r.type),
+    ['compacted', null, 'response_item']
+  )
+  assert.equal(rows[0].byteStart, 3)
+  assert.equal(rows[0].lineEnd - rows[0].byteEnd, 2)
+  assert.equal(rows[2].payloadType, 'message')
+  assert.equal(rows[2].role, 'user')
+  assert.deepEqual(await rows[2].read(), record)
+  await assert.rejects(rows[0].read(), { code: 'RESOURCE_LIMIT' })
+  await assert.rejects(rows[1].read(), { code: 'INPUT_READ' })
+})

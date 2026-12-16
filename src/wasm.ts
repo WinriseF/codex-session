@@ -15,6 +15,7 @@ interface Binding {
   capacity(): number
   begin(index: number, samples: number, diagnostics: number): number
   timeline_v1?(len: number, first: number, last: number): number
+  begin_headers?(): number
   begin_events?(samples: number, diagnostics: number): number
   begin_combined?(samples: number, diagnostics: number): number
   begin_inspect?(diagnostics: number): number
@@ -138,7 +139,7 @@ export function limits({ maxSamples, maxDiagnostics }: Pick<Options, 'maxSamples
 export function bind(
   module: WebAssembly.Module,
   options: Options,
-  mode: 'index' | 'inspect' | 'summary' | 'tail' | 'database' | 'events',
+  mode: 'index' | 'inspect' | 'summary' | 'tail' | 'database' | 'events' | 'headers',
   onEvent?: (row: unknown) => void
 ) {
   const wasm = new WebAssembly.Instance(module).exports as unknown as Binding
@@ -147,6 +148,10 @@ export function bind(
   const { maxSamples, maxDiagnostics } = limits(options)
   if (mode === 'database' && typeof wasm.database_v1 !== 'function') throw new SessionError('WASM_INIT')
   function begin() {
+    if (mode === 'headers') {
+      if (!wasm.begin_headers) throw new SessionError('WASM_INIT')
+      return wasm.begin_headers()
+    }
     if (mode === 'events') {
       if (!wasm.begin_events || !wasm.begin_v2) throw new SessionError('WASM_INIT')
       return wasm.begin_events(maxSamples, maxDiagnostics)

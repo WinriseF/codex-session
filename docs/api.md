@@ -186,3 +186,30 @@ try {
 - `timeline.put(timelineFile(id, analysis))` 提交或替换文件，也可用缓存中的 TimelineFile 恢复。单次命令上限 64 MiB，索引按编码大小限 128 MiB、最多一万个文件。调用 `query({ dateFrom, dateTo, project, model, minBytes, maxBytes })` 按闭区间日期查询，字节上界不含，未分配量只在未指定日期、模型及项目时加入。分位数由命中的原始样本重算。文件按时间跨度入选，每个命中文件只计算一次存储量。
 - `timeline.follow(id)` 为已验证只追加的来源保留一个解析实例。按已解压偏移调用 `append(offset, suffix)`，解析末行快照并原子替换索引。不要让多个写入者共用同一 ID。对账和关联仍基于已收集的全部证据。读取失败后丢弃跟踪器并重建。跟踪器与时间线各自调用 dispose。
 - `decodeInput(input, { signal })` 逐块返回独立字节数组，用于需要按解压偏移读取的详情快照。对任意外部归档建议显式设置 maxDecodedBytes。
+
+## 按需读取与原件归档
+
+`indexedRecords(blob)` 接受不可变、已解压的 JSONL。逐行返回索引、timestamp、payloadType 和 role。只有调用 `await row.read()` 时才反序列化该行。默认单行读取上限 64 MiB，可传 maxRecordBytes，损坏行可查看诊断。调用方需保证原始 Blob 仍可读。
+
+`scanImages(blob)` 对 JSONL 记录中的字面量 data:image/...;base64, 字符串计算原始内容与解码二进制两种 SHA-256。支持标准有填充和无填充 Base64 及 JSON 斜杠转义。报告中的 byteStart、byteEnd 为不含引号的半开区间。distanceBytes 表示相同二进制的起点间距，snapshotBytes 统计 compacted 行内的图片字符串。每文件最多 10 万处。此检查以 URI 语法为准，不解码像素、不验证图片类型，不识别任意 Unicode 转义拼出的 URI。未识别内容由原文保留。
+
+`createArchive([{ id, blob }])` 以 CSAR1 封装一个或多个不可变 Blob。原始字符串完全相同才共用存储，二进制相同但原文不同的分别保留。压缩输入直接打包只保留其字节，需先解压才能识别内嵌资源。duplicateBytes 是去除的重复串字节，archiveBytes 包含索引和校验信息，小文件可能增大。另行使用 Gzip 等压缩时先解开外层再调用 `restoreArchive(blob)`。
+
+归档按文件顺序保存标识、大小、SHA-256 和片段索引。先验证清单摘要及全部边界，再逐文件核验字节数和哈希。最多 1 万个文件、30 万次片段引用、16 MiB 清单。默认恢复总量上限 16 GiB，可传 maxRestoredBytes。清单和内容损坏返回 INVALID_ARCHIVE，超预算返回 RESOURCE_LIMIT。校验不认证来源。标识仅为不可信字符串，不能直接作为文件路径。API 只返回 Blob，不写入原文件，不提供脱敏或加密。
+
+```js
+import {createTimeline, timelineFile, createArchive, restoreArchive} from '@winrisef/codex-session'
+import {readFile} from 'node:fs/promises'
+
+const file = new Blob([await readFile('tests/fixtures/usage.jsonl')])
+const timeline = await createTimeline()
+try {
+  timeline.put(timelineFile('demo', await timeline.analyze(file)))
+  console.log(timeline.query({model: 'model-a'}).total.total)
+  const pack = await createArchive([{id: 'demo', blob: file}])
+  const [restored] = await restoreArchive(pack.blob)
+  console.log(restored.blob.size === file.size)
+} finally {
+  timeline.dispose()
+}
+```

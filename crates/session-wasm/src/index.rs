@@ -64,3 +64,49 @@ pub(super) fn batch(
     }
     Ok(next)
 }
+
+// Descriptive index for detail readers. Only the selected rows need JSON.parse.
+pub(super) fn headers(
+    mut reader: Box<Reader>,
+    bytes: &[u8],
+    last: bool,
+    out: &mut Vec<u8>,
+) -> Result<Option<Box<Reader>>, Error> {
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Header<'a> {
+        #[serde(flatten)]
+        row: &'a Record,
+        timestamp: Option<&'a str>,
+        payload_type: Option<&'a str>,
+        role: Option<&'a str>,
+    }
+    if reader.bytes_read() + bytes.len() as u64 > MAX_SAFE {
+        return Err(Error::Overflow);
+    }
+    let mut emit = |row: Record| {
+        out.push(if out.is_empty() { b'[' } else { b',' });
+        let payload = row.payload();
+        serde_json::to_writer(
+            &mut *out,
+            &Header {
+                row: &row,
+                timestamp: row.timestamp(),
+                payload_type: payload["type"].as_str(),
+                role: payload["role"].as_str(),
+            },
+        )
+        .unwrap();
+    };
+    reader.push(bytes, &mut emit);
+    let next = if last {
+        reader.finish(emit);
+        None
+    } else {
+        Some(reader)
+    };
+    if !out.is_empty() {
+        out.push(b']')
+    }
+    Ok(next)
+}

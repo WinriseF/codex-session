@@ -18,7 +18,8 @@ const lines = [
 ]
 for (const pkg of packages.filter((p) => p.source).sort((a, b) => a.name.localeCompare(b.name, 'en'))) {
   const files = {
-    MIT: ['LICENSE-MIT'],
+    MIT: [pkg.name === 'generic-array' ? 'LICENSE' : 'LICENSE-MIT'],
+    'MIT/Apache-2.0': ['LICENSE-MIT'],
     'MIT OR Apache-2.0': ['LICENSE-MIT'],
     'Unlicense OR MIT': ['LICENSE-MIT'],
     '(MIT OR Apache-2.0) AND Unicode-3.0': ['LICENSE-MIT', 'LICENSE-UNICODE'],
@@ -30,7 +31,9 @@ for (const pkg of packages.filter((p) => p.source).sort((a, b) => a.name.localeC
   const name = pkg.name + ' ' + pkg.version
   lines.push(name + ' — ' + pkg.license)
   for (const file of files) {
-    const body = readFileSync(join(dirname(pkg.manifest_path), file), 'utf8').trimEnd()
+    const body = readFileSync(join(dirname(pkg.manifest_path), file), 'utf8')
+      .replaceAll('\r\n', '\n')
+      .trimEnd()
     if (!texts.has(body)) texts.set(body, [])
     texts.get(body).push(name + ' / ' + file)
   }

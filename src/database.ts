@@ -1,4 +1,4 @@
-import { check, createScheduler, pump } from './input.js'
+import { check, combineSignals, createScheduler, pump } from './input.js'
 import { bind, limit, limits, loadModule } from './wasm.js'
 import {
   SessionError,
@@ -61,7 +61,7 @@ export async function createSessionDatabase(
   return {
     async import(sources, { signal: external, onProgress } = {}) {
       const task = ready()
-      const signal = external ? AbortSignal.any([lifetime.signal, external]) : lifetime.signal
+      const signal = combineSignals(lifetime.signal, external)
       check(signal)
       active = true
       try {

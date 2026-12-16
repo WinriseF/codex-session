@@ -1,5 +1,5 @@
 import { bind, limits, loadModule } from './wasm.js'
-import { check, createScheduler, pump } from './input.js'
+import { check, combineSignals, createScheduler, pump } from './input.js'
 import {
   SessionError,
   type Batch,
@@ -30,8 +30,7 @@ function createRunner(module: WebAssembly.Module, tail?: TailState) {
   let active = false
   const lifetime = new AbortController()
 
-  const taskSignal = (options: Options) =>
-    options.signal ? AbortSignal.any([lifetime.signal, options.signal]) : lifetime.signal
+  const taskSignal = (options: Options) => combineSignals(lifetime.signal, options.signal)
 
   function dispose() {
     lifetime.abort()
@@ -167,7 +166,7 @@ export async function* summarizeMany(
   const width = options.concurrency ?? 2
   if (width !== 1 && width !== 2) throw new SessionError('RESOURCE_LIMIT')
   const stop = new AbortController()
-  const signal = options.signal ? AbortSignal.any([stop.signal, options.signal]) : stop.signal
+  const signal = combineSignals(stop.signal, options.signal)
   check(signal)
   if (!inputs.length) return
   const { maxSamples, maxDiagnostics } = limits(options)

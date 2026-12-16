@@ -1,7 +1,7 @@
 // Decoded chunks are borrowed until the consumer asks for the next one.
 // Only the parser sees these views. Public results never alias decoder memory.
 import { SessionError, type WasmSource, type Input, type EncodedInput } from './types.js'
-import { compile } from './wasm.js'
+import { moduleLoader } from './wasm.js'
 
 export function describe(input: Input): EncodedInput {
   if ('compression' in input) return input
@@ -19,15 +19,14 @@ interface Decoder {
   decode(size: number, eof: number): number
 }
 
-let cached: Promise<WebAssembly.Module> | undefined
-async function open(source?: WasmSource) {
+const zstdModule = moduleLoader(() => new URL('./zstd.wasm', import.meta.url))
+// Output page size is part of the ABI in session-compression/src/decoder.rs.
+const OUTPUT_PAGE = 128 * 1024
+const INPUT_BATCH = 64 * 1024
+
+async function openDecoder(source?: WasmSource) {
   try {
-    const compiled = source
-      ? await compile(source)
-      : await (cached ??= compile(new URL('./zstd.wasm', import.meta.url)).catch((e) => {
-          cached = undefined
-          throw e
-        }))
+    const compiled = await zstdModule(source)
     const api = new WebAssembly.Instance(compiled).exports as unknown as Decoder
     if (
       !(api.memory instanceof WebAssembly.Memory) ||
@@ -40,43 +39,42 @@ async function open(source?: WasmSource) {
   }
 }
 
-async function* zstd(chunks: AsyncIterable<Uint8Array>, signal: AbortSignal, source?: WasmSource) {
-  // Node runs native decompression on its worker pool. Avoid making browser
-  // bundlers resolve built-ins, and honor an explicitly selected WASM binary.
-  if (source === undefined && typeof process !== 'undefined' && process.versions?.node) {
-    const zlib = 'node:zlib',
-      streams = 'node:stream'
-    const { createZstdDecompress, constants }: typeof import('node:zlib') = await import(zlib)
-    if (typeof createZstdDecompress === 'function') {
-      const { Readable, pipeline }: typeof import('node:stream') = await import(streams)
-      const decoder = createZstdDecompress({
-        chunkSize: 1024 * 1024,
-        params: { [constants.ZSTD_d_windowLogMax]: 23 }
-      })
-      const src = Readable.from(chunks, { objectMode: false, signal })
-      // Pipeline forwards source failures to the decoder's async iterator.
-      pipeline(src, decoder, () => {})
-      try {
-        for await (const part of decoder) yield part as Uint8Array
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException)?.code === 'ZSTD_error_frameParameter_windowTooLarge')
-          throw new SessionError('RESOURCE_LIMIT')
-        throw error
-      } finally {
-        decoder.destroy()
-        src.destroy()
-      }
-      return
-    }
+// Dynamic imports keep Node built-ins out of browser bundles.
+async function* nodeZstd(chunks: AsyncIterable<Uint8Array>, signal: AbortSignal) {
+  const zlib = 'node:zlib'
+  const streams = 'node:stream'
+  const { createZstdDecompress, constants }: typeof import('node:zlib') = await import(zlib)
+  if (typeof createZstdDecompress !== 'function') return yield* wasmZstd(chunks)
+
+  const { Readable, pipeline }: typeof import('node:stream') = await import(streams)
+  const decoder = createZstdDecompress({
+    chunkSize: 1024 * 1024,
+    params: { [constants.ZSTD_d_windowLogMax]: 23 } // Same 8 MiB window as WASM.
+  })
+  const src = Readable.from(chunks, { objectMode: false, signal })
+  // Pipeline forwards source failures to the decoder's async iterator.
+  pipeline(src, decoder, () => {})
+  try {
+    for await (const part of decoder) yield part as Uint8Array
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ZSTD_error_frameParameter_windowTooLarge')
+      throw new SessionError('RESOURCE_LIMIT')
+    throw error
+  } finally {
+    decoder.destroy()
+    src.destroy()
   }
-  const api = await open(source)
+}
+
+async function* wasmZstd(chunks: AsyncIterable<Uint8Array>, source?: WasmSource) {
+  const api = await openDecoder(source)
   function* drain(size: number, final: boolean) {
     while (true) {
       const n = api.decode(size, Number(final))
       if (n < 0) throw new SessionError(n === -2 ? 'RESOURCE_LIMIT' : 'DECOMPRESSION_FAILED')
       if (!n) return
       yield new Uint8Array(api.memory.buffer, api.output(), n)
-      if (n < 131072) return
+      if (n < OUTPUT_PAGE) return
       size = 0
     }
   }
@@ -92,7 +90,7 @@ async function* zstd(chunks: AsyncIterable<Uint8Array>, signal: AbortSignal, sou
       new Uint8Array(api.memory.buffer, api.input() + buffered, part.length).set(part)
       buffered += part.length
       pos += part.length
-      if (buffered >= 65536 || part.length === space) {
+      if (buffered >= INPUT_BATCH || part.length === space) {
         yield* drain(buffered, false)
         buffered = 0
       }
@@ -134,11 +132,10 @@ export async function* decode(
   if (options.compression !== 'gzip' && options.compression !== 'zstd')
     throw new SessionError('DECOMPRESSION_FAILED')
   try {
-    const stream =
-      options.compression === 'gzip' ? gzip(chunks, signal) : zstd(chunks, signal, options.zstdWasm)
-    for await (const chunk of stream) {
-      yield chunk
-    }
+    if (options.compression === 'gzip') yield* gzip(chunks, signal)
+    else if (options.zstdWasm === undefined && typeof process !== 'undefined' && process.versions?.node)
+      yield* nodeZstd(chunks, signal)
+    else yield* wasmZstd(chunks, options.zstdWasm)
   } catch (e) {
     if (signal.aborted) throw new SessionError('ABORTED')
     if (e instanceof SessionError) throw e

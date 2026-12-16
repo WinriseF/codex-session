@@ -1,13 +1,6 @@
-import { limit } from './wasm.js'
+import { limit, type bind } from './wasm.js'
 import { decode, describe } from './compression.js'
-import {
-  SessionError,
-  type Input,
-  type RawInput,
-  type IndexRecord,
-  type Inspection,
-  type Summary
-} from './types.js'
+import { SessionError, type Input, type RawInput } from './types.js'
 
 // Cancel pending reads even when upstream stops producing chunks. A rejected
 // iterator.return() on an abandoned producer must not hide the original error.
@@ -60,6 +53,10 @@ async function* chunks(input: RawInput, signal: AbortSignal): AsyncGenerator<Uin
 
 const YIELD_INTERVAL_MS = 32
 
+export function combineSignals(lifetime: AbortSignal, external?: AbortSignal) {
+  return external ? AbortSignal.any([lifetime, external]) : lifetime
+}
+
 export function check(signal: AbortSignal) {
   if (signal.aborted) throw new SessionError('ABORTED')
 }
@@ -80,10 +77,7 @@ export function createScheduler(bytesRead = 0) {
 export async function* pump(
   input: Input,
   signal: AbortSignal,
-  {
-    capacity,
-    feed
-  }: { capacity: number; feed(data: Uint8Array): Summary | Inspection | IndexRecord[] | undefined },
+  { capacity, feed }: Pick<ReturnType<typeof bind>, 'capacity' | 'feed'>,
   scheduler: ReturnType<typeof createScheduler>,
   onProgress?: (n: number) => void
 ) {
@@ -92,19 +86,24 @@ export async function* pump(
   const initial = scheduler.bytesRead
   const compressed = source.compression !== 'none'
   const stop = compressed ? new AbortController() : undefined
-  const upstream = stop ? AbortSignal.any([signal, stop.signal]) : signal
+  const upstream = combineSignals(signal, stop?.signal)
   scheduler.sourceBytes = 0
+
+  async function reportProgress() {
+    onProgress?.(scheduler.bytesRead)
+    await scheduler.pause()
+    check(signal)
+  }
+
+  // Compressed input can consume many chunks before producing any output.
+  // Keep both sides of the decoder responsive to progress and cancellation.
   async function* counted() {
     try {
       for await (const chunk of chunks(source.input, upstream)) {
         scheduler.sourceBytes += chunk.length
         check(signal)
         yield chunk
-        if (scheduler.due()) {
-          onProgress?.(scheduler.bytesRead)
-          await scheduler.pause()
-          check(signal)
-        }
+        if (scheduler.due()) await reportProgress()
       }
     } catch (e) {
       if (e instanceof SessionError) throw e
@@ -127,10 +126,7 @@ export async function* pump(
           yield output
           check(signal)
         }
-        if (scheduler.due()) {
-          onProgress?.(scheduler.bytesRead)
-          await scheduler.pause()
-        }
+        if (scheduler.due()) await reportProgress()
       } while (pos < chunk.length)
     }
   } finally {

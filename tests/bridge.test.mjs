@@ -115,3 +115,17 @@ test('starting a new mode discards unread step pages on the same instance', asyn
     assert.equal(api.next_steps(), 0)
   }
 })
+
+test('bundled WASM loads share pending compilation, retry failures and isolate overrides', async () => {
+  const { moduleLoader } = await import('../dist/wasm.js')
+  let attempts = 0
+  const load = moduleLoader(
+    () => new URL(++attempts === 1 ? '../dist/missing.wasm' : '../dist/zstd.wasm', import.meta.url)
+  )
+  await assert.rejects(load())
+  const [first, second] = await Promise.all([load(), load()])
+  assert.equal(first, second)
+  assert.equal(await load(module), module)
+  assert.equal(await load(), first)
+  assert.equal(attempts, 2)
+})

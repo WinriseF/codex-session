@@ -74,7 +74,7 @@ function decodeIndex(data: DataView, decoder: TextDecoder, sequence: number) {
   return rows
 }
 
-export async function compile(source: WasmSource): Promise<WebAssembly.Module> {
+async function compile(source: WasmSource): Promise<WebAssembly.Module> {
   if (source instanceof WebAssembly.Module) return source
   if (!(source instanceof URL)) return WebAssembly.compile(source)
   if (source.protocol === 'file:' && typeof process !== 'undefined' && process.versions?.node) {
@@ -87,6 +87,40 @@ export async function compile(source: WasmSource): Promise<WebAssembly.Module> {
   return WebAssembly.compile(await response.arrayBuffer())
 }
 
+// Share compilation of each bundled binary. A custom source belongs to its
+// caller, and a failed load must not poison subsequent requests.
+export function moduleLoader(url: () => URL) {
+  let cached: Promise<WebAssembly.Module> | undefined
+  return (source?: WasmSource) => {
+    if (source) return compile(source)
+    return (cached ??= compile(url()).catch((error) => {
+      cached = undefined
+      throw error
+    }))
+  }
+}
+
+const sessionModule = moduleLoader(() => new URL('./session.wasm', import.meta.url))
+
+export async function loadModule(options: { wasm?: WasmSource }, requireSnapshot = false) {
+  try {
+    const module = await sessionModule(options.wasm)
+    const kinds = new Map(WebAssembly.Module.exports(module).map(({ name, kind }) => [name, kind]))
+    const required = ['begin', 'capacity', 'feed', 'output']
+    if (requireSnapshot) required.push('snapshot')
+    if (kinds.has('begin_v2')) required.push('begin_v2', 'next_steps')
+    if (
+      WebAssembly.Module.imports(module).length ||
+      kinds.get('memory') !== 'memory' ||
+      required.some((name) => kinds.get(name) !== 'function')
+    )
+      throw new SessionError('WASM_INIT')
+    return module
+  } catch {
+    throw new SessionError('WASM_INIT')
+  }
+}
+
 export function limit(value: number, max: number) {
   if (!Number.isSafeInteger(value) || value < 0 || value > max) throw new SessionError('RESOURCE_LIMIT')
   return value
@@ -97,34 +131,6 @@ export function limits({ maxSamples, maxDiagnostics }: Pick<Options, 'maxSamples
     maxSamples: limit(maxSamples ?? 100_000, 100_000),
     maxDiagnostics: limit(maxDiagnostics ?? 32, 1024)
   }
-}
-
-let defaultModule: Promise<WebAssembly.Module> | undefined
-
-export async function loadModule(options: { wasm?: WasmSource }, requireSnapshot = false) {
-  let module: WebAssembly.Module
-  try {
-    module = options.wasm
-      ? await compile(options.wasm)
-      : await (defaultModule ??= compile(new URL('./session.wasm', import.meta.url)).catch((error) => {
-          defaultModule = undefined
-          throw error
-        }))
-    const kinds = new Map(WebAssembly.Module.exports(module).map(({ name, kind }) => [name, kind]))
-    if (
-      WebAssembly.Module.imports(module).length ||
-      kinds.get('memory') !== 'memory' ||
-      (requireSnapshot && kinds.get('snapshot') !== 'function') ||
-      (kinds.has('begin_v2') &&
-        (kinds.get('begin_v2') !== 'function' || kinds.get('next_steps') !== 'function')) ||
-      !['begin', 'capacity', 'feed', 'output'].every((name) => kinds.get(name) === 'function')
-    )
-      throw new SessionError('WASM_INIT')
-  } catch {
-    throw new SessionError('WASM_INIT')
-  }
-
-  return module
 }
 
 export function bind(
@@ -155,36 +161,34 @@ export function bind(
   const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
   let sequence = 0
 
-  function outputText(length: number) {
+  function readResult<T>(length: number): T | undefined {
+    if (!length) return
     // Allocations may have grown memory and detached the previous view.
-    return decoder.decode(new Uint8Array(wasm.memory.buffer, wasm.output(), length))
+    const bytes = new Uint8Array(wasm.memory.buffer, wasm.output(), Math.abs(length))
+    const text = decoder.decode(bytes)
+    if (length < 0) throw new SessionError(text as ErrorCode)
+    return JSON.parse(text) as T
   }
   function feed(data?: Uint8Array) {
     if (data) new Uint8Array(wasm.memory.buffer, ptr, data.length).set(data)
     const length = !data && mode === 'tail' ? wasm.snapshot!() : wasm.feed(data?.length ?? 0, Number(!data))
-    if (!length) return
     if (length > 0 && mode === 'index' && wasm.begin_v2) {
       const rows = decodeIndex(new DataView(wasm.memory.buffer, wasm.output(), length), decoder, sequence)
       sequence += rows.length
       return rows
     }
-    const text = outputText(Math.abs(length))
-    if (length < 0) throw new SessionError(text as ErrorCode)
-    return JSON.parse(text) as Summary | Inspection | IndexRecord[]
+    return readResult<Summary | Inspection | IndexRecord[]>(length)
   }
 
   function nextSteps(): Step[] | undefined {
-    const size = wasm.begin_v2 ? wasm.next_steps!() : 0
-    if (size) return JSON.parse(outputText(size))
+    if (wasm.begin_v2) return readResult<Step[]>(wasm.next_steps!())
   }
   const encoder = mode === 'database' ? new TextEncoder() : undefined
   function command<T>(value: unknown): T {
     const bytes = encoder!.encode(JSON.stringify(value))
     if (bytes.length > capacity) throw new SessionError('RESOURCE_LIMIT')
     new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes)
-    const length = wasm.database_v1!(bytes.length)
-    if (length < 0) throw new SessionError(outputText(-length) as ErrorCode)
-    return (length ? JSON.parse(outputText(length)) : undefined) as T
+    return readResult<T>(wasm.database_v1!(bytes.length)) as T
   }
   return { capacity, feed, nextSteps, startFile, command }
 }

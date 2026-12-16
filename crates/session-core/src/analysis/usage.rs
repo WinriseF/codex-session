@@ -1,6 +1,6 @@
+use crate::reader::FieldValue;
 use crate::{Diagnostics, Error, Location, MAX_SAFE, Record};
 use serde::Serialize;
-use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -13,7 +13,7 @@ fn shared(value: &str, current: &Option<Text>) -> Text {
     }
 }
 
-fn update_text(current: &mut Option<Text>, value: &Value) {
+fn update_text(current: &mut Option<Text>, value: &FieldValue) {
     if let Some(text) = value.as_str() {
         *current = Some(shared(text, current));
     }
@@ -32,14 +32,14 @@ pub struct Counts {
     pub visible_output: u64,
 }
 
-fn counter(v: &Value) -> Option<u64> {
+fn counter(v: &FieldValue) -> Option<u64> {
     // JSON may spell an integer as 1.0 or 1e2. Match Number.isSafeInteger.
     let n = v.as_f64()?;
     ((0.0..=MAX_SAFE as f64).contains(&n) && n.fract() == 0.0).then_some(n as u64)
 }
 
 impl Counts {
-    fn read(v: &Value) -> Option<Self> {
+    fn read(v: &FieldValue) -> Option<Self> {
         let optional = |key: &str| v.get(key).map_or(Some(0), counter);
         let input = optional("input_tokens")?;
         let output = optional("output_tokens")?;
@@ -101,12 +101,14 @@ pub struct TokenUsage {
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct Ledger {
+pub(super) struct Ledger {
     turn: Option<Text>,
     model: Option<Text>,
     cwd: Option<Text>,
     // A snapshot only needs to modify the ID set for an unterminated response.
     ids: Arc<HashSet<String>>,
+    // A response-only log often repeats a small number of model names.
+    response_models: HashSet<Text>,
     legacy: Vec<Step>,
     responses: Vec<Step>,
     latest: Option<(Counts, Location)>,
@@ -138,6 +140,13 @@ fn pair_responses(legacy: &[Step], responses: &[Step]) -> Vec<Option<usize>> {
         .collect()
 }
 
+fn attach(mirror: &mut Step, response: Step) {
+    if response.model.is_some() {
+        mirror.model = response.model;
+    }
+    mirror.response_ref = response.response_ref;
+}
+
 // Preserve legacy locations and count the steps without a response mirror.
 // Only a fully matched legacy stream can use the thread total.
 fn merge_steps(mut steps: Vec<Step>, responses: Vec<Step>) -> (Vec<Step>, usize) {
@@ -149,15 +158,24 @@ fn merge_steps(mut steps: Vec<Step>, responses: Vec<Step>) -> (Vec<Step>, usize)
         return (steps, legacy_len);
     }
 
+    // When both streams agree in order, this is precisely FIFO pairing,
+    // including duplicate signatures. No signature table or target list.
+    if responses.len() == legacy_len
+        && steps
+            .iter()
+            .zip(&responses)
+            .all(|(a, b)| a.turn_id == b.turn_id && a.usage == b.usage)
+    {
+        for (mirror, response) in steps.iter_mut().zip(responses) {
+            attach(mirror, response);
+        }
+        return (steps, 0);
+    }
     let mut unmatched = legacy_len;
     let targets = pair_responses(&steps, &responses);
     for (response, target) in responses.into_iter().zip(targets) {
         if let Some(i) = target {
-            let mirror = &mut steps[i];
-            if response.model.is_some() {
-                mirror.model = response.model;
-            }
-            mirror.response_ref = response.response_ref;
+            attach(&mut steps[i], response);
             unmatched -= 1;
         } else {
             steps.push(response);
@@ -176,9 +194,9 @@ impl Ledger {
         diagnostics: &mut Diagnostics,
         max_steps: usize,
     ) -> Result<(), Error> {
-        let p = row.payload();
-        let step = match (row.kind.as_deref(), p["type"].as_str()) {
-            (Some("session_meta" | "turn_context"), _) => {
+        let p = row.fields();
+        let step = match row.kind.as_deref() {
+            Some("session_meta" | "turn_context") => {
                 update_text(&mut self.model, &p["model"]);
                 update_text(&mut self.cwd, &p["cwd"]);
                 if row.kind.as_deref() == Some("turn_context") {
@@ -186,12 +204,15 @@ impl Ledger {
                 }
                 None
             }
-            (Some("event_msg"), Some("task_started")) => {
-                update_text(&mut self.turn, &p["turn_id"]);
-                None
-            }
-            (Some("event_msg"), Some("token_count")) => self.legacy_step(row, diagnostics),
-            (Some("token_usage_record"), _) => self.response_step(row, diagnostics),
+            Some("event_msg") => match p["type"].as_str() {
+                Some("task_started") => {
+                    update_text(&mut self.turn, &p["turn_id"]);
+                    None
+                }
+                Some("token_count") => self.legacy_step(row, diagnostics),
+                _ => None,
+            },
+            Some("token_usage_record") => self.response_step(row, diagnostics),
             _ => None,
         };
         if let Some(step) = step {
@@ -202,7 +223,7 @@ impl Ledger {
 
     fn legacy_step(&mut self, row: &Record, diagnostics: &mut Diagnostics) -> Option<Step> {
         let loc = row.location;
-        let info = &row.payload()["info"];
+        let info = &row.fields()["info"];
         if !info.is_object() {
             return None;
         }
@@ -242,7 +263,7 @@ impl Ledger {
 
     fn response_step(&mut self, row: &Record, diagnostics: &mut Diagnostics) -> Option<Step> {
         let loc = row.location;
-        let p = row.payload();
+        let p = row.fields();
         let Some(usage) = Counts::read(&p["usage"]) else {
             self.incomplete = true;
             diagnostics.add("TOKEN_SAMPLE_MALFORMED", loc);
@@ -269,7 +290,14 @@ impl Ledger {
             response_ref: Some(loc),
             turn_id,
             cwd,
-            model: p["model"].as_str().map(|s| shared(s, &self.model)),
+            model: p["model"].as_str().map(|s| {
+                if let Some(existing) = self.response_models.get(s) {
+                    return existing.clone();
+                }
+                let model = shared(s, &self.model);
+                self.response_models.insert(model.clone());
+                model
+            }),
             timestamp: row.timestamp().map(String::from),
             usage,
         })
@@ -292,16 +320,23 @@ impl Ledger {
         {
             return Err(Error::Limit);
         }
-        if step.response_ref.is_some() {
-            self.responses.push(step);
+        let (steps, other) = if step.response_ref.is_some() {
+            (&mut self.responses, self.legacy.len())
         } else {
-            self.legacy.push(step);
+            (&mut self.legacy, self.responses.len())
+        };
+        // Do not let geometric growth reserve more slots than we can admit.
+        if steps.len() == steps.capacity() && steps.capacity().saturating_mul(2) > max_steps - other
+        {
+            steps.reserve_exact(max_steps - other - steps.len());
         }
+        steps.push(step);
         Ok(())
     }
 
     pub fn finish(self, inherited: bool, damaged: bool) -> Result<TokenUsage, Error> {
         drop(self.ids);
+        drop(self.response_models);
         let has_responses = !self.responses.is_empty();
         let (steps, unmatched) = merge_steps(self.legacy, self.responses);
         let mut sum = Counts::default();

@@ -1,7 +1,10 @@
 //! Incremental JSON projection. A skipped subtree still participates in syntax
 //! validation, but never becomes an owned string or array in the result.
-use crate::ascii::ascii_prefix;
-use serde_json::{Map, Value};
+use super::{
+    ascii::ascii_prefix,
+    selection::{FieldValue, Fields, Scope},
+};
+use serde_json::Value;
 
 const MAX_DEPTH: usize = 128;
 const MAX_FIELD: usize = 16 * 1024;
@@ -16,79 +19,6 @@ pub enum Invalid {
 
 type Result<T> = std::result::Result<T, Invalid>;
 use Invalid::Syntax;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Scope {
-    Root,
-    Payload,
-    Git,
-    Thread,
-    Info,
-    Counters,
-    Origin,
-    Skip,
-}
-
-impl Scope {
-    fn select(self, key: &str) -> Option<&'static str> {
-        // Intern only the bounded set of known keys. Input strings never escape.
-        macro_rules! keys {
-            ($($k:literal)|+) => {
-                match key { $($k => Some($k),)+ _ => None }
-            }
-        }
-        match self {
-            Self::Root => keys!("type" | "timestamp" | "payload"),
-            Self::Payload => keys!(
-                "id" | "session_id"
-                    | "type"
-                    | "timestamp"
-                    | "model"
-                    | "turn_id"
-                    | "cwd"
-                    | "cli_version"
-                    | "git"
-                    | "parent_session_id"
-                    | "forked_from_id"
-                    | "thread_source"
-                    | "source"
-                    | "originator"
-                    | "info"
-                    | "usage"
-                    | "response_id"
-                    | "thread_token_usage"
-            ),
-            Self::Git => keys!("branch"),
-            Self::Thread => {
-                keys!("parent_thread_id" | "parent_session_id" | "subagent" | "sub_agent" | "fork")
-            }
-            Self::Origin => keys!("subagent" | "sub_agent" | "fork"),
-            Self::Info => keys!("total_token_usage" | "last_token_usage" | "model_context_window"),
-            Self::Counters => keys!(
-                "input_tokens"
-                    | "cached_input_tokens"
-                    | "cache_write_input_tokens"
-                    | "output_tokens"
-                    | "reasoning_output_tokens"
-                    | "total_tokens"
-            ),
-            Self::Skip => None,
-        }
-    }
-
-    fn child(self, key: &str) -> Self {
-        match (self, key) {
-            (Self::Root, "payload") => Self::Payload,
-            (Self::Payload, "git") => Self::Git,
-            (Self::Payload, "thread_source") => Self::Thread,
-            (Self::Payload, "source" | "originator") => Self::Origin,
-            (Self::Payload, "info") => Self::Info,
-            (Self::Info, "last_token_usage" | "total_token_usage")
-            | (Self::Payload, "usage" | "thread_token_usage") => Self::Counters,
-            _ => Self::Skip,
-        }
-    }
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -106,7 +36,7 @@ struct Frame {
     array: bool,
     phase: Phase,
     key: Option<&'static str>,
-    fields: Map<String, Value>,
+    fields: Fields,
 }
 
 #[derive(Clone, Default)]
@@ -125,9 +55,9 @@ pub struct Projection {
     pub(crate) index_only: bool,
     stack: Vec<Frame>,
     done: bool,
-    kind: Value,
-    timestamp: Option<Value>,
-    payload: Value,
+    kind: FieldValue,
+    timestamp: Option<FieldValue>,
+    payload: FieldValue,
     token: Token,
     bytes: Vec<u8>,
     escape: bool,
@@ -150,7 +80,7 @@ impl Projection {
         }
     }
 
-    fn accept(&mut self, value: Value) {
+    fn accept(&mut self, value: FieldValue) {
         if let Some(parent) = self.stack.last_mut() {
             if let Some(key) = parent.key.take() {
                 match (parent.scope, key) {
@@ -159,7 +89,7 @@ impl Projection {
                     (Scope::Root, "payload") => self.payload = value,
                     _ if self.index_only => {}
                     _ => {
-                        parent.fields.insert(key.to_owned(), value);
+                        parent.fields.insert(key, value);
                     }
                 }
             }
@@ -170,8 +100,17 @@ impl Projection {
     }
 
     fn literal(&mut self) -> Result<()> {
-        let value = serde_json::from_slice(&self.bytes).map_err(|_| Syntax)?;
-        self.accept(value);
+        // The common unsigned integer fits exactly and needs no JSON allocation.
+        let raw = &self.bytes;
+        let value = if raw.len() <= 15
+            && (raw.len() == 1 || raw[0] != b'0')
+            && raw.iter().all(u8::is_ascii_digit)
+        {
+            Value::from(raw.iter().fold(0u64, |n, &b| n * 10 + u64::from(b - b'0')))
+        } else {
+            serde_json::from_slice(raw).map_err(|_| Syntax)?
+        };
+        self.accept(FieldValue::Scalar(value));
         self.token = Token::Idle;
         Ok(())
     }
@@ -208,9 +147,9 @@ impl Projection {
             };
             frame.phase = Phase::Colon;
         } else if keep && !(self.index_only && self.stack.len() > 1) {
-            self.accept(Value::String(text()?.to_owned()));
+            self.accept(FieldValue::Scalar(Value::String(text()?.to_owned())));
         } else {
-            self.accept(Value::Null);
+            self.accept(FieldValue::default());
         }
         self.token = Token::Idle;
         Ok(())
@@ -314,13 +253,13 @@ impl Projection {
         } else if keep && self.index_only && self.stack.len() > 1 && !self.bytes.contains(&b'\\') {
             // Already validated and budgeted. Escapes still go through serde
             // so a malformed surrogate has the same diagnostic as in summaries.
-            self.accept(Value::Null);
+            self.accept(FieldValue::default());
         } else if keep {
             self.bytes.push(b'"');
             let decoded = serde_json::from_slice(&self.bytes).map_err(|_| Syntax)?;
-            self.accept(Value::String(decoded));
+            self.accept(FieldValue::Scalar(Value::String(decoded)));
         } else {
-            self.accept(Value::Null);
+            self.accept(FieldValue::default());
         }
         self.token = Token::Idle;
         Ok(i + 1)
@@ -365,9 +304,9 @@ impl Projection {
                         return Err(Syntax);
                     }
                     self.accept(if f.array {
-                        serde_json::Value::Array(Vec::new())
+                        FieldValue::Scalar(serde_json::Value::Array(Vec::new()))
                     } else {
-                        serde_json::Value::Object(f.fields)
+                        FieldValue::Object(f.fields)
                     });
                 }
                 (AfterValue, b',') => {
@@ -403,7 +342,7 @@ impl Projection {
                         array,
                         phase: if array { ArrayStart } else { ObjectStart },
                         key: None,
-                        fields: Map::new(),
+                        fields: Fields::default(),
                     });
                 }
                 (Value | ArrayStart, b'-' | b'0'..=b'9' | b'n' | b'f' | b't') => {
@@ -417,19 +356,19 @@ impl Projection {
         Ok(())
     }
 
-    pub fn finish(&mut self) -> Result<(String, Option<String>, Value)> {
+    pub fn finish(&mut self) -> Result<(String, Option<String>, FieldValue)> {
         if !self.done {
             return Err(Syntax);
         }
-        let Value::String(kind) = self.kind.take() else {
+        let FieldValue::Scalar(Value::String(kind)) = std::mem::take(&mut self.kind) else {
             return Err(Syntax);
         };
         let timestamp = match self.timestamp.take() {
-            Some(Value::String(text)) => Some(text),
+            Some(FieldValue::Scalar(Value::String(text))) => Some(text),
             None => None,
             _ => return Err(Syntax),
         };
-        Ok((kind, timestamp, self.payload.take()))
+        Ok((kind, timestamp, std::mem::take(&mut self.payload)))
     }
 
     // Keep bounded scratch allocations, including after an invalid line.
@@ -438,9 +377,9 @@ impl Projection {
         self.bytes.clear();
         self.utf8.clear();
         self.done = false;
-        self.kind = Value::Null;
+        self.kind = FieldValue::default();
         self.timestamp = None;
-        self.payload = Value::Null;
+        self.payload = FieldValue::default();
         self.token = Token::Idle;
         self.escape = false;
         self.hex = 0;

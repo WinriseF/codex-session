@@ -189,3 +189,15 @@ fn escaped_keys_and_duplicates_do_not_leak_across_lines() {
         assert!(rows[3].payload().is_null());
     }
 }
+
+#[test]
+fn projected_objects_replace_duplicate_subtrees_and_preserve_nulls() {
+    let input = br#"{"payload":{"usage":{"total_tokens":33},"usage":{"total_tokens":0,"input_tokens":null},"extra":1,"id":"ok"},"type":"token_usage_record"}"#;
+    for width in [1, 7, input.len()] {
+        let (_, rows) = scan(input, width);
+        assert_eq!(
+            rows[0].payload(),
+            &json!({"usage":{"total_tokens":0,"input_tokens":null},"id":"ok"})
+        );
+    }
+}

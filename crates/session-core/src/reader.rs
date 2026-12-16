@@ -1,7 +1,12 @@
-use crate::project::{Invalid, Projection};
+mod ascii;
+mod project;
+mod selection;
 use memchr::memchr_iter;
+use project::{Invalid, Projection};
+pub(crate) use selection::FieldValue;
 use serde::Serialize;
 use serde_json::Value;
+use std::sync::OnceLock;
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -25,7 +30,9 @@ pub struct Record {
     #[serde(skip)]
     timestamp: Option<String>,
     #[serde(skip)]
-    payload: Value,
+    fields: FieldValue,
+    #[serde(skip)]
+    payload: OnceLock<Value>,
 }
 
 impl Record {
@@ -34,7 +41,10 @@ impl Record {
     }
     /// Selected metadata and usage fields only, never the original message body.
     pub fn payload(&self) -> &Value {
-        &self.payload
+        self.payload.get_or_init(|| self.fields.json())
+    }
+    pub(crate) fn fields(&self) -> &FieldValue {
+        &self.fields
     }
 }
 
@@ -143,7 +153,8 @@ impl Reader {
                 location,
                 kind: Some(kind),
                 timestamp,
-                payload,
+                fields: payload,
+                payload: OnceLock::new(),
                 diagnostic: None,
             }),
             Err(reason) => {
@@ -156,7 +167,8 @@ impl Reader {
                     location,
                     kind: None,
                     timestamp: None,
-                    payload: Value::Null,
+                    fields: FieldValue::default(),
+                    payload: OnceLock::new(),
                     diagnostic: Some(code),
                 });
             }

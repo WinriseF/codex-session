@@ -37,9 +37,13 @@ M3 的工具、性能和聚合计算优先放在 `session-core` 内的独立模�
 | --- | --- | --- |
 | 任务调度 | `src/index.ts`、`src/input.ts` | 公开接口、输入分块、进度、取消和并发 |
 | WASM 通信 | `src/wasm.ts`、`crates/session-wasm/src/{lib,index}.rs` | 加载、实例管理、步骤分页和索引编解码。变更索引格式时须同步检查两端 |
-| JSONL 解析 | `crates/session-core/src/{reader,project,ascii}.rs` | 分行、字段提取、字符串校验和普通 ASCII 扫描 |
+| JSONL 解析 | `crates/session-core/src/reader.rs`、`reader/{selection,project,ascii}.rs` | 分行、字段提取、字符串校验和普通 ASCII 扫描 |
 | 常驻查询 | `src/database.ts`、两个 crate 的 `src/database.rs` | 按文件提交，按条件聚合，分页读取 |
-| Token 对账 | `crates/session-core/src/usage.rs` | 分别读取两类用量记录，按出现顺序配对，再选择累计值 |
+| Token 对账 | `crates/session-core/src/analysis/usage.rs` | 分别读取两类用量记录，按出现顺序配对，再选择累计值 |
+
+## 解析与分析
+
+`reader/selection.rs` 声明各层可识别的键，`reader/project.rs` 只为命中的字段保存值。对象使用静态键和小型向量，重复键由后值覆盖。Rust 调用方显式访问 `Record::payload()` 时才构造兼容的 JSON 对象。已验证的整行交给 `analysis.rs` 分发，元数据与 Token 分别维护状态。两路用量顺序、计数和回合完全一致时直接逐项配对，其他情况按签名先进先出匹配。
 
 ## 超大文件路径
 

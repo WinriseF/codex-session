@@ -1,0 +1,145 @@
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Scope {
+    Root,
+    Payload,
+    Git,
+    Thread,
+    Info,
+    Counters,
+    Origin,
+    Skip,
+}
+
+impl Scope {
+    pub(super) fn select(self, key: &str) -> Option<&'static str> {
+        // Intern only the bounded set of known keys. Input strings never escape.
+        macro_rules! keys {
+            ($($k:literal)|+) => {
+                match key { $($k => Some($k),)+ _ => None }
+            }
+        }
+        match self {
+            Self::Root => keys!("type" | "timestamp" | "payload"),
+            Self::Payload => keys!(
+                "id" | "session_id"
+                    | "type"
+                    | "timestamp"
+                    | "model"
+                    | "turn_id"
+                    | "cwd"
+                    | "cli_version"
+                    | "git"
+                    | "parent_session_id"
+                    | "forked_from_id"
+                    | "thread_source"
+                    | "source"
+                    | "originator"
+                    | "info"
+                    | "usage"
+                    | "response_id"
+                    | "thread_token_usage"
+            ),
+            Self::Git => keys!("branch"),
+            Self::Thread => {
+                keys!("parent_thread_id" | "parent_session_id" | "subagent" | "sub_agent" | "fork")
+            }
+            Self::Origin => keys!("subagent" | "sub_agent" | "fork"),
+            Self::Info => keys!("total_token_usage" | "last_token_usage" | "model_context_window"),
+            Self::Counters => keys!(
+                "input_tokens"
+                    | "cached_input_tokens"
+                    | "cache_write_input_tokens"
+                    | "output_tokens"
+                    | "reasoning_output_tokens"
+                    | "total_tokens"
+            ),
+            Self::Skip => None,
+        }
+    }
+
+    pub(super) fn child(self, key: &str) -> Self {
+        match (self, key) {
+            (Self::Root, "payload") => Self::Payload,
+            (Self::Payload, "git") => Self::Git,
+            (Self::Payload, "thread_source") => Self::Thread,
+            (Self::Payload, "source" | "originator") => Self::Origin,
+            (Self::Payload, "info") => Self::Info,
+            (Self::Info, "last_token_usage" | "total_token_usage")
+            | (Self::Payload, "usage" | "thread_token_usage") => Self::Counters,
+            _ => Self::Skip,
+        }
+    }
+}
+
+use serde_json::Value;
+
+// Each scope has a small, fixed vocabulary. Borrow keys from the schema,
+// never from an input chunk. Repeated keys replace their previous value.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Fields(Vec<(&'static str, FieldValue)>);
+
+impl Fields {
+    pub(super) fn insert(&mut self, key: &'static str, value: FieldValue) {
+        if let Some((_, v)) = self.0.iter_mut().find(|(k, _)| *k == key) {
+            *v = value;
+        } else {
+            self.0.push((key, value));
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum FieldValue {
+    Scalar(Value),
+    Object(Fields),
+}
+impl Default for FieldValue {
+    fn default() -> Self {
+        Self::Scalar(Value::Null)
+    }
+}
+impl std::ops::Index<&str> for FieldValue {
+    type Output = Self;
+    fn index(&self, key: &str) -> &Self {
+        self.get(key).unwrap_or(&Self::Scalar(Value::Null))
+    }
+}
+
+impl FieldValue {
+    pub fn get(&self, key: &str) -> Option<&Self> {
+        let Self::Object(fields) = self else {
+            return None;
+        };
+        fields.0.iter().find(|(k, _)| *k == key).map(|(_, v)| v)
+    }
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::Scalar(v) => v.as_str(),
+            _ => None,
+        }
+    }
+    pub fn as_f64(&self) -> Option<f64> {
+        match self {
+            Self::Scalar(v) => v.as_f64(),
+            _ => None,
+        }
+    }
+    pub fn is_object(&self) -> bool {
+        matches!(self, Self::Object(_))
+    }
+    pub fn is_null(&self) -> bool {
+        matches!(self, Self::Scalar(Value::Null))
+    }
+    pub fn json(&self) -> Value {
+        match self {
+            Self::Scalar(v) => v.clone(),
+            Self::Object(fields) => Value::Object(
+                fields
+                    .0
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.json()))
+                    .collect(),
+            ),
+        }
+    }
+}

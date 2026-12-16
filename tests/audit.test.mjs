@@ -568,3 +568,21 @@ test('streamed search and compaction handle blank lines across pages without sli
   )
   assert.equal(scan.rows.at(-1).end, file.size)
 })
+
+test('history byte accounting handles escapes, Unicode, mixed text and raw image payloads', async () => {
+  const media = 'data:image/png;base64,' + '////'.repeat(18000)
+  const history = [
+    { image_url: media, note: '雪🌳"\\', nested: [{ b64_json: 'YWJj' }, '附图 ' + media + ' tail'] },
+    { image_url: media }
+  ]
+  const source = JSON.stringify(line('compacted', { replacement_history: history })).replaceAll('/', '\\/')
+  const file = new File([source], 'snap.jsonl')
+  const scan = await scanSessionCompression(file)
+  assert.equal(
+    scan.rules.find((r) => r.id === 'compaction-history').candidateBytes,
+    Buffer.byteLength(JSON.stringify(history))
+  )
+  assert.equal(scan.rows[0].mediaBytes, media.length * 3 + 4)
+  assert.equal(scan.rows[0].media.length, 4)
+  assert.equal(await file.text(), source)
+})

@@ -71,9 +71,28 @@ type RecordOptions = {
 }
 
 // Traversal order is shared by the scan, media picker and export. Remove fields only after visiting them.
-export function processRecord(
+export function processRecord(record: CodexRecord, options: RecordOptions = {}) {
+  return transform(record, options)
+}
+
+// The scan only needs counts and byte lengths. Exact ASCII media strings
+// serialize unchanged between quotes. Count them without copying them through
+// JSON.stringify and TextEncoder a second time.
+export function scanRecord(record: CodexRecord) {
+  let omitted = 0
+  const result = transform(record, {}, (bytes) => {
+    omitted += bytes
+  })
+  const history = result.next.replacement_history
+  const historyBytes =
+    record.type === 'compacted' && history !== undefined ? jsonBytes(history) + omitted : undefined
+  return { ...result, historyBytes }
+}
+
+function transform(
   record: CodexRecord,
-  { rules = [], options = defaults, keep, previewIndex, collect }: RecordOptions = {}
+  { rules = [], options = defaults, keep, previewIndex, collect }: RecordOptions,
+  countHistory?: (bytes: number) => void
 ) {
   const payload = recordPayload(record)
   const media: ArchiveMedia[] = []
@@ -84,12 +103,16 @@ export function processRecord(
   let preview: string | undefined
   let history = false
   let metadataHasMedia = false
-  function attachment(value: string, type: string) {
+  function attachment(value: string, type: string, whole = true) {
     collect?.(value)
     const index = media.length
     const bytes = value.length
     media.push({ type: type.toLowerCase(), bytes, history })
     mediaBytes += bytes
+    if (history && whole && countHistory) {
+      countHistory(bytes)
+      return ''
+    }
     if (
       index === previewIndex &&
       /^image\/(png|jpeg|gif|webp|avif)$/i.test(type) &&
@@ -113,7 +136,8 @@ export function processRecord(
       let cursor = 0,
         prefix = ''
       for (const match of value.matchAll(dataUri)) {
-        prefix += redact(value.slice(cursor, match.index)) + attachment(match[0], match[1])
+        if (match[0].length === value.length) return attachment(value, match[1])
+        prefix += redact(value.slice(cursor, match.index)) + attachment(match[0], match[1], false)
         cursor = match.index + match[0].length
       }
       if (cursor) return prefix + redact(value.slice(cursor))

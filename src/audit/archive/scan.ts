@@ -17,7 +17,7 @@ import type {
 } from '../types.js'
 import { recordKind, recordLabel, recordPreview } from './preview.js'
 import { defaults, rules } from './rules.js'
-import { jsonBytes, processRecord } from './transform.js'
+import { jsonBytes, scanRecord } from './transform.js'
 
 export type Progress = Parameters<typeof visitJsonlFile>[2]
 
@@ -119,7 +119,7 @@ export async function scanSessionCompression(
         actions: []
       }
       if (record) {
-        const { media, mediaBytes, longest, sensitive, metadataHasMedia } = processRecord(record)
+        const { media, mediaBytes, longest, sensitive, metadataHasMedia, historyBytes } = scanRecord(record)
         row.media = media
         fact.media = media.length
         fact.mediaBytes = row.mediaBytes = mediaBytes
@@ -135,8 +135,7 @@ export async function scanSessionCompression(
         )
           fact.snapshot = true
         if (record.type === 'turn_context') fact.context = contextKeys.map((k) => JSON.stringify(p[k]))
-        if (record.type === 'compacted' && p.replacement_history !== undefined)
-          fact.history = jsonBytes(p.replacement_history)
+        fact.history = historyBytes
         // Audit compares direct tool calls byte-for-byte, including passthrough metadata.
         const metadata = p.internal_chat_message_metadata_passthrough
         if (kind !== 'tool-call' && metadata !== undefined && !metadataHasMedia)

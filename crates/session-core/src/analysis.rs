@@ -77,6 +77,7 @@ struct State<A> {
 }
 
 trait Analysis {
+    fn invalid_row(&mut self, _row: &Record) {}
     fn accept(&mut self, row: &Record, diagnostics: &mut Diagnostics) -> Result<(), Error>;
 }
 
@@ -86,9 +87,20 @@ struct SummaryAnalysis {
     ledger: usage::Ledger,
     measurements: Option<Box<Measurements>>,
     events: Option<Vec<serde_json::Value>>,
+    detail: bool,
 }
 
 impl Analysis for SummaryAnalysis {
+    fn invalid_row(&mut self, row: &Record) {
+        if self.detail
+            && let Some(events) = &mut self.events
+        {
+            events.push(
+                serde_json::json!({"source":row.location,"kind":null,"diagnostic":row.diagnostic}),
+            );
+        }
+    }
+
     fn accept(&mut self, row: &Record, diagnostics: &mut Diagnostics) -> Result<(), Error> {
         if let Some(m) = &mut self.measurements {
             m.observe(row)?;
@@ -130,11 +142,17 @@ impl Analysis for SummaryAnalysis {
                 ),
                 _ => false,
             };
-            if wanted {
+            // Detail needs the location of every physical record. Reuse
+            // ordinary event locations and emit only headers for other rows.
+            if wanted || self.detail {
                 if events.len() >= 100_000 {
                     return Err(Error::Limit);
                 }
-                events.push(serde_json::json!({"source":row.location,"timestamp":row.timestamp(),"kind":kind,"payload":row.payload()}));
+                if wanted {
+                    events.push(serde_json::json!({"source":row.location,"timestamp":row.timestamp(),"kind":kind,"payload":row.payload()}));
+                } else {
+                    events.push(serde_json::json!({"source":row.location,"timestamp":row.timestamp(),"kind":kind,"sub":sub}));
+                }
             }
         }
         self.ledger.observe(row, diagnostics, self.max_samples)
@@ -172,6 +190,7 @@ impl<A: Analysis> State<A> {
     fn accept(&mut self, row: Record) -> Result<(), Error> {
         self.rows += 1;
         if let Some(code) = row.diagnostic {
+            self.analysis.invalid_row(&row);
             self.invalid += 1;
             self.diagnostics.add(code, row.location);
             return Ok(());
@@ -265,6 +284,13 @@ impl Analyzer {
         Self::build(Selection::Timeline, max_samples, max_diagnostics)
     }
 
+    /// Header-inclusive event stream for one-shot detail analysis.
+    pub fn with_detail(max_samples: usize, max_diagnostics: usize) -> Self {
+        let mut analyzer = Self::with_events(max_samples, max_diagnostics);
+        analyzer.state.analysis.detail = true;
+        analyzer
+    }
+
     pub fn take_events(&mut self) -> Vec<serde_json::Value> {
         self.state
             .analysis
@@ -278,6 +304,7 @@ impl Analyzer {
         let analysis = SummaryAnalysis {
             max_samples,
             ledger: usage::Ledger::default(),
+            detail: false,
             events: (selection == Selection::Timeline).then(Vec::new),
             measurements: (selection == Selection::Combined).then(Box::default),
         };

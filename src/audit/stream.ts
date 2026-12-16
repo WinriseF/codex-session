@@ -1,6 +1,5 @@
-import { bind, limit, loadModule } from '../wasm.js'
-import { decodedViews } from '../input.js'
-import { SessionError, type Input, type IndexRecord } from '../types.js'
+import { limit, type DetailPage } from '../wasm.js'
+import { SessionError, type IndexRecord } from '../types.js'
 import { parseBody, type RecordEnvelope, type CodexRecord } from './record-utils.js'
 import { projectDetailRecord } from './projection.js'
 
@@ -109,36 +108,26 @@ export function recordSink(
   return {
     consume,
     release() {
-      if (scratch.resizable) scratch.resize(0)
+      if (scratch.resizable && scratch.byteLength) scratch.resize(0)
     }
   }
 }
 
-// Share a single decoded stream with the timeline. The Rust header reader
-// owns validation and positions. Buffer at most one unfinished JSONL row.
-// Once over budget, a skipped history or reasoning row can still be indexed.
-export async function* detailChunks(
-  input: Input,
-  records: RecordEnvelope[],
-  onSourceBytes: (n: number) => void,
-  signal?: AbortSignal,
-  maxRecordBytes = 64 * 1024 ** 2,
-  snapshot?: Blob[]
-) {
-  const headers = bind(await loadModule({}), {}, 'headers')
+export function detailSink(records: RecordEnvelope[], maxRecordBytes = 64 * 1024 ** 2, snapshot?: Blob[]) {
   const sink = recordSink((row) => records.push(row), maxRecordBytes, needsBody, 'detail')
-  try {
-    for await (const bytes of decodedViews(input, { signal, onSourceBytes })) {
-      // Disk-backed File slices may become unreadable after an append.
-      if (snapshot && bytes.length) snapshot.push(new Blob([fixed(bytes)]))
-      for (let start = 0; start < bytes.length; start += headers.capacity) {
-        const page = bytes.subarray(start, start + headers.capacity)
-        sink.consume(page, headers.feed(page) as Header[] | undefined)
-        yield page
-      }
-    }
-    sink.consume(undefined, headers.feed() as Header[] | undefined)
-  } finally {
-    sink.release()
+  const consume: DetailPage = (page, rows) => {
+    if (snapshot && page) snapshot.push(new Blob([fixed(page)]))
+    sink.consume(
+      page,
+      rows.map(({ source, kind, timestamp, diagnostic, payload, sub }) => ({
+        ...source,
+        type: kind,
+        timestamp: timestamp ?? null,
+        diagnostic,
+        payloadType: payload?.type ?? sub ?? null
+      }))
+    )
+    if (!page) sink.release()
   }
+  return { consume, release: sink.release }
 }

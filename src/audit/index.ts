@@ -4,10 +4,11 @@ import { prepare, type CachedEdit, type Edits } from './archive/export.js'
 import { compareAudit, compareMedia } from './archive/validation.js'
 import type { PriceCatalog } from './api-cost.js'
 
-import { createTimeline, SessionError, type Options, type Input, type TimelineAnalysis } from '../index.js'
+import { openTimeline } from '../timeline.js'
+import { SessionError, type Options, type Input, type TimelineAnalysis } from '../index.js'
 import { describe } from '../compression.js'
 import { limit } from '../wasm.js'
-import { detailChunks } from './stream.js'
+import { detailSink } from './stream.js'
 import type { RecordEnvelope } from './record-utils.js'
 import { parseCodexSession } from './parser.js'
 import { FileEvidenceCollector } from './file-evidence.js'
@@ -76,34 +77,27 @@ async function readDetail(input: Input, options: StreamOptions, parts?: Blob[]) 
     limit(options.maxDecodedBytes ?? Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER),
     limit(source.maxDecodedBytes ?? Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER)
   )
-  let size = 0
+  const sink = detailSink(records, options.maxRecordBytes, parts)
   // Each import has its own cache. Do not reuse a decode for a repeated
   // call ID unless the source also matches byte-for-byte.
   const memo = new Map<string, { source: string; batch: ReturnType<typeof decodeExecSource> }>()
-  const db = await createTimeline({
-    decodeExec(source, id) {
-      const batch = decodeExecSource(source, id)
-      memo.set(id, { source, batch })
-      return batch.calls
-    }
-  })
-  const analysis = await db
-    .analyze(
-      detailChunks(
-        { ...source, maxDecodedBytes },
-        records,
-        (n) => (size = n),
-        signal,
-        options.maxRecordBytes,
-        parts
-      ),
-      {
-        signal,
-        onProgress,
-        maxDiagnostics: 1024
+  const db = await openTimeline(
+    {
+      decodeExec(source, id) {
+        const batch = decodeExecSource(source, id)
+        memo.set(id, { source, batch })
+        return batch.calls
       }
-    )
-    .finally(() => db.dispose())
+    },
+    sink.consume
+  )
+  const analysis = await db
+    .analyze({ ...source, maxDecodedBytes }, { signal, onProgress, maxDiagnostics: 1024 })
+    .finally(() => {
+      sink.release()
+      db.dispose()
+    })
+  const size = analysis.sizeBytes
   const file = source.input instanceof File ? source.input : undefined
   if (file && size !== file.size) throw new SessionError('INPUT_READ')
   return finishDetail(records, analysis, options, memo, {

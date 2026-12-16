@@ -1,5 +1,5 @@
 import { filter as baseFilter, key, page } from './database.js'
-import { bind, limit, loadModule } from './wasm.js'
+import { bind, limit, loadModule, type DetailPage } from './wasm.js'
 import { check, combineSignals, createScheduler, pump } from './input.js'
 import {
   SessionError,
@@ -401,6 +401,11 @@ function validateFilter(filter: TimelineFilter) {
 
 /** Keep the index in one Worker. Analysis and cache restoration share the same query path. */
 export async function createTimeline(options: TimelineOptions = {}) {
+  return openTimeline(options)
+}
+
+// Internal path used by /audit. The public timeline never retains detail headers.
+export async function openTimeline(options: TimelineOptions, detail?: DetailPage) {
   const module = await loadModule(options, true)
   if (options.decodeExec === undefined) {
     try {
@@ -436,16 +441,22 @@ export async function createTimeline(options: TimelineOptions = {}) {
     const controller = new AbortController()
     const events: string[] = []
     const stats = { truncatedFields: 0, execCount: 0, opaqueExecs: 0 }
-    let parser: ReturnType<typeof bind> | undefined = bind(module, opts, 'events', (row) => {
-      const event = evidence(row as Row, options, stats)
-      if (event) {
-        const encoded = JSON.stringify(event)
-        weight += encoded.length
-        if (weight > 48 * 1024 ** 2) throw new SessionError('RESOURCE_LIMIT')
-        events.push(encoded)
-      }
-      if (events.length > 250000) throw new SessionError('RESOURCE_LIMIT')
-    })
+    let parser: ReturnType<typeof bind> | undefined = bind(
+      module,
+      opts,
+      'events',
+      (row) => {
+        const event = evidence(row as Row, options, stats)
+        if (event) {
+          const encoded = JSON.stringify(event)
+          weight += encoded.length
+          if (weight > 48 * 1024 ** 2) throw new SessionError('RESOURCE_LIMIT')
+          events.push(encoded)
+        }
+        if (events.length > 250000) throw new SessionError('RESOURCE_LIMIT')
+      },
+      detail
+    )
     function release() {
       parser = undefined
       events.length = 0

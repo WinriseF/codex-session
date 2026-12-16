@@ -105,6 +105,12 @@ pub extern "C" fn begin_events(samples: u32, diagnostics: u32) -> *const u8 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn begin_detail(samples: u32, diagnostics: u32) -> *const u8 {
+    let analyzer = Analyzer::with_detail(samples as usize, diagnostics as usize);
+    start(Mode::Summary(Box::new(analyzer)), true)
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn begin_combined(samples: u32, diagnostics: u32) -> *const u8 {
     let analyzer = Analyzer::with_inspection(samples as usize, diagnostics as usize);
     start(Mode::Summary(Box::new(analyzer)), true)

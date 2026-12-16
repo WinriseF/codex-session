@@ -3,6 +3,7 @@ import {
   SessionError,
   type ErrorCode,
   type IndexRecord,
+  type Location,
   type Options,
   type Step,
   type Inspection,
@@ -25,6 +26,7 @@ interface Binding {
   timeline_v1?: PageWriter
   begin_trace?(len: number, max: number): number
   begin_headers?(): number
+  begin_detail?(samples: number, diagnostics: number): number
   begin_events?(samples: number, diagnostics: number): number
   begin_combined?(samples: number, diagnostics: number): number
   begin_inspect?(diagnostics: number): number
@@ -145,11 +147,22 @@ export function limits({ maxSamples, maxDiagnostics }: Pick<Options, 'maxSamples
   }
 }
 
+type DetailRow = {
+  source: Location
+  kind: string | null
+  timestamp?: string | null
+  diagnostic?: IndexRecord['diagnostic']
+  payload?: { type?: string }
+  sub?: string | null
+}
+
+export type DetailPage = (data: Uint8Array | undefined, rows: DetailRow[]) => void
 export function bind(
   module: WebAssembly.Module,
   options: Options,
   mode: 'index' | 'inspect' | 'summary' | 'tail' | 'database' | 'events' | 'headers',
-  onEvent?: (row: unknown) => void
+  onEvent?: (row: unknown) => void,
+  detail?: DetailPage
 ) {
   const wasm = new WebAssembly.Instance(module).exports as unknown as Binding
   const capacity = wasm.capacity()
@@ -163,6 +176,10 @@ export function bind(
     }
     if (mode === 'events') {
       if (!wasm.begin_events || !wasm.begin_v2) throw new SessionError('WASM_INIT')
+      if (detail) {
+        if (!wasm.begin_detail) throw new SessionError('WASM_INIT')
+        return wasm.begin_detail(maxSamples, maxDiagnostics)
+      }
       return wasm.begin_events(maxSamples, maxDiagnostics)
     }
     if (mode === 'inspect') {
@@ -199,13 +216,18 @@ export function bind(
       sequence += rows.length
       return rows
     }
-    if (mode === 'events' && length > 0) {
+    if (mode === 'events' && length >= 0) {
+      function emit(rows: DetailRow[]) {
+        detail?.(data, rows)
+        for (const row of rows) if (!detail || Object.hasOwn(row, 'payload')) onEvent!(row)
+      }
       if (data) {
-        for (const row of readResult<unknown[]>(length)!) onEvent!(row)
+        if (length || detail) emit(readResult<DetailRow[]>(length) ?? [])
         return
       }
-      const summary = readResult<Summary & { events?: unknown[] }>(length)!
-      for (const row of summary.events ?? []) onEvent!(row)
+      const summary = readResult<Summary & { events?: DetailRow[] }>(length)
+      if (!summary) return
+      emit(summary.events ?? [])
       delete summary.events
       return summary
     }

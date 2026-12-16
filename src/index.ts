@@ -17,7 +17,8 @@ import {
   type WasmSource
 } from './types.js'
 export * from './types.js'
-export * from './timeline.js'
+export type * from './timeline.js'
+export { createTimeline, timelineFile } from './timeline.js'
 export * from './archive.js'
 export function decodeInput(
   input: Input,

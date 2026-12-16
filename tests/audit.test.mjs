@@ -284,6 +284,28 @@ test('detail snapshots detach from a changing file in one pass and reject short 
   const short = new File([raw, 'missing'], 'changed.jsonl')
   short.stream = () => file.stream()
   await assert.rejects(parseDetail(short), { code: 'INPUT_READ' })
+  await assert.rejects(searchTrace(short, 'marker'), { code: 'INPUT_READ' })
+  await assert.rejects(scanSessionCompression(short), { code: 'INPUT_READ' })
+})
+
+test('detail joins physical headers with timeline events around blanks and invalid rows', async () => {
+  const prefix = Buffer.from('\ufeffx\r\n\n{"type":"world_state"}\r\n')
+  const body = Buffer.from(JSON.stringify(msg(text)))
+  const input = Buffer.concat([prefix, body, Buffer.from('\r\n!')])
+  const { snapshot, result: r } = await parseDetail(new File([input], 'mixed.jsonl'), { shell: false })
+  assert.deepEqual(Buffer.from(await snapshot.arrayBuffer()), input)
+  assert.equal(r.source.lineCount, 5)
+  assert.equal(r.source.recordCount, 4)
+  assert.deepEqual(r.trajectory.find((e) => e.kind === 'user').refs, [
+    { line: 4, byteStart: prefix.length, byteEnd: prefix.length + body.length }
+  ])
+  assert.deepEqual(
+    r.diagnostics.filter((d) => d.code === 'JSONL_LINE_INVALID').map((d) => d.sourceRef),
+    [
+      { line: 1, byteStart: 3, byteEnd: 4 },
+      { line: 5, byteStart: input.length - 1, byteEnd: input.length }
+    ]
+  )
 })
 
 test('archive pairing and duplicate rules survive batch boundaries without crossing turns', async () => {

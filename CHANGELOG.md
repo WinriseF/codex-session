@@ -4,6 +4,9 @@
 
 This local preview supports Node.js and desktop module Workers. The package is private. No registry release has been made.
 
+- Share one Rust scan between detail headers and timeline events. Consume search and compaction rows directly from input pages and avoid reserializing whole media strings for history size estimates.
+- Store resident search data per field. Raise the default logical search budget from 64 to 96 MiB. Explicit limits still apply.
+- Use incremental Node SHA-256 for media and archives by default. Pass `{hash: 'wasm'}` for the portable path. Both paths skip unused decoded image digests during packing.
 - Add single-session activity and performance, timeline cacheRate and outputPerStep, and a disposable createTraceIndex for repeated detail searches.
 - Compute primary project attribution, request message counts, shell tokenization, patch grouping, image reuse, CSAR1 plans and compaction presets in Rust. Preserve the existing archive byte layout.
 - Move tool and process joins, message ordering, command classification, read evidence, cost calculations and compaction checks into Rust. Keep audit state separate from resident queries.

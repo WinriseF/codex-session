@@ -25,7 +25,7 @@
 | 11 多会话 · collection / summary-parser | database 与 timeline 常驻索引、模型日期筛选、项目主归属、分组和增量替换 | 输入版本、时区与项目键，验证追加保证 | database、timeline、tail、refresh |
 | 12 文件存储 · storage | database 与 timeline 分桶、P50/P95、大文件、前五/前十占用及七种排序 | 提供物理大小、选择筛选条件 | database、timeline |
 | 13 费用 · api-cost | audit/pricing 匹配别名与上下文分档、核算单步与累计费用 | 使用方传入价格，SDK 验证输入 | audit |
-| 14 媒体与原件归档 · archive 的扩展 | media 和 media/archive 计算双哈希、重复距离、跨文件复用、清单与还原校验 | 按范围组装 Blob 并校对整文件摘要 | archive |
+| 14 媒体与原件归档 · archive 的扩展 | media 和 media/archive 校验 Base64、提供可移植哈希、计算重复距离、跨文件复用、清单与还原校验 | Node 默认以原生 SHA-256 增量计算摘要，按范围组装 Blob 并校对整文件摘要 | archive |
 | 15 精简副本 · archive / session-compression | audit/archive 配对、判断规则、累计候选字节、生成预设、核对工具拓扑与空间分布 | 识别字段、保留选择、改写、对照正文、导出 JSONL 或 Markdown | audit |
 
 `npm run verify` 同时运行上述 SDK 测试、语法树对照、大流和安装包检查。安装包的 Worker 使用独立的时间线与详情搜索实例。多会话列表无需建立全文索引，搜索结束后应释放单独的索引。

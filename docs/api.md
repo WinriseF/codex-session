@@ -225,6 +225,10 @@ try {
 }
 ```
 
+### 归档哈希后端
+
+`scanImages`、`createArchive` 和 `restoreArchive` 的第二个参数可传 `{ hash: 'wasm' }`，默认 `'auto'`。Node 默认流式使用原生 SHA-256，浏览器和强制 WASM 模式使用 Rust SHA-256。Rust 仍负责图片识别、Base64 校验及解码、位置、去重和 CSAR1 清单。打包只按原文字节共享资源，省去二进制哈希。扫描仍计算双哈希，恢复仍校验整文件。两种路径可互相还原。
+
 ## 消息定位与文件证据
 
 `await inspectTrace(input, { query, maxMatches, signal, onProgress, wasm })` 在 Rust 中单遍扫描。支持与摘要相同的流、Gzip 和 Zstd 输入。按 Unicode 小写后的字面子串搜索 user、assistant 消息及 user_message、agent_message 事件。query 为空时匹配所有非空可见消息。按物理记录返回位置，镜像事件分别保留。跳过推理密文、图片和历史替换快照。query 最多 4096 个 UTF-8 字节。matchingMessages 为命中行数，messages 默认最多返回 1000 条，可设为 0 到 100000。
@@ -279,7 +283,3 @@ try {
 ### 详情资源限制
 
 分析器逐块读取输入，详情对象仍会随保留的记录、工具和消息数量增长。每个内部命令上限 64 MiB，包括提交给 Rust 的单会话工具和轨迹索引。工具结果与子调用关联限制为 200 万次，轨迹中的工具批次有 100 万节点保护。命令路径的花括号列表最多展开 256 项，展开后有 64 MiB 处理预算。归档候选每 256 行或累计输入达到 1 MiB 时提交，回合内未配对消息有 64 MiB 预算。超出任务资源限制会返回 RESOURCE_LIMIT。需要全量文件统计时可使用独立的时间线接口。调用方应分别检查投影覆盖情况和导出检查结果。
-
-### 归档哈希后端
-
-`scanImages`、`createArchive` 和 `restoreArchive` 的第二个参数可传 `{ hash: 'wasm' }`，默认 `'auto'`。Node 默认流式使用原生 SHA-256，浏览器和强制 WASM 模式使用 Rust SHA-256。Rust 仍负责图片识别、Base64 校验及解码、位置、去重和 CSAR1 清单。打包只按原文字节共享资源，省去二进制哈希。扫描仍计算双哈希，恢复仍校验整文件。两种路径可互相还原。

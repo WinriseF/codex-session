@@ -240,7 +240,7 @@ console.log(report.messages[0].source.line)
 
 ## 单会话审计
 
-从 `@winrisef/codex-session/audit` 导入。静态部署使用 `./sdk/audit/index.js`。大文件优先在 Worker 中调用流式入口。
+从 `@winrisef/codex-session/audit` 导入。该 ESM 入口使用顶层 await 编译本地 session.wasm，适用于 Node 24 和桌面浏览器模块 Worker。主入口不会主动导入详情模块。静态部署使用 `./sdk/audit/index.js`。大文件优先在 Worker 中调用流式入口。
 
 ```js
 import { createReadStream } from 'node:fs'
@@ -255,3 +255,7 @@ console.log(result.tokenUsage.total.total, result.trajectory.length, coverage)
 - 两个入口都返回 result 和 coverage。检查 truncatedFields、opaqueExecs、unlinkedContinuations 和 unlinkedResults。静态识别有上限，未知状态不能当作执行成功。默认启用 Bash、PowerShell 和 CMD 分析，按需加载本地 Tree-sitter 资源。shellBaseUrl 可指定以斜杠结尾的可信资源目录。设置 shell 为 false 可跳过命令语法解析及相关文件推断。
 - `estimateApiCost(result.tokenUsage, catalog, fallbackModel)` 按调用方提供的 PriceCatalog 估算费用。用量不完整、模型缺价或无法对账时返回 undefined。
 - `verifyCompaction(file, { edits: 'audit' })` 返回编辑副本 blob、报告 report、记录大小 sizes、逐项 checks 和汇总结论 equal。也支持 deep 或自定义 Edits。精简可能删除内容。equal 只说明选定检查通过。要求原件可还原时使用根入口的 CSAR1 归档，并保留源文件。
+
+### 详情资源限制
+
+分析器逐块读取输入，详情对象仍会随保留的记录、工具和消息数量增长。每个内部命令上限 64 MiB，包括提交给 Rust 的单会话工具和轨迹索引。工具结果与子调用关联限制为 200 万次，轨迹中的工具批次有 100 万节点保护。命令路径的花括号列表最多展开 256 项，展开后有 64 MiB 处理预算。归档候选每 256 行或累计输入达到 1 MiB 时提交，回合内未配对消息有 64 MiB 预算。超出任务资源限制会返回 RESOURCE_LIMIT。需要全量文件统计时可使用独立的时间线接口。调用方应分别检查投影覆盖情况和导出检查结果。

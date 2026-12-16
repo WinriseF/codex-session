@@ -168,9 +168,11 @@ For sequential import, use `await timeline.import([{sourceId, input}])`. Each su
 
 ## Detailed audit
 
-Use `@winrisef/codex-session/audit` or the static module `./sdk/audit/index.js`. The root timeline and summary API do not load this entry. Timeline storage includes top5Bytes and top10Bytes. Pass largest, smallest, newest, oldest, steps, duration or tokens as the storageRanking order before pagination.
+Use `@winrisef/codex-session/audit` (ESM with top-level await) or the static module `./sdk/audit/index.js`. The root timeline and summary API do not load this entry. Timeline storage includes top5Bytes and top10Bytes. Pass largest, smallest, newest, oldest, steps, duration or tokens as the storageRanking order before pagination.
 
 - `analyzeDetail(input, options)` consumes one stream. It keeps projected records and a JS evidence graph. The default body limit per needed record is 64 MiB, adjustable via maxRecordBytes up to 512 MiB. Set maxDecodedBytes on untrusted input. Offsets refer to decoded JSONL and source.size counts physical bytes.
 - `parseDetail(file, options)` also keeps a decoded snapshot for searchTrace, inspectTrace and conversation export. It defaults to 8 GiB decoded and allows 512 MiB per requested body. The audit inspectTrace accepts a snapshot and a trace event.
 - Check result.diagnostics and coverage for unknowns, truncation and unmatched calls. Shell analysis uses bundled Bash, PowerShell and CMD grammars. Set shell to false to omit shell inference or supply a trusted absolute shellBaseUrl ending in a slash. Use a Worker for large files.
 - Pass a PriceCatalog to `estimateApiCost(result.tokenUsage, catalog)`. Missing evidence can yield undefined. Use `verifyCompaction(file)` to check an edited JSONL copy. Review checks before saving. Edits can discard information even if equal is true. Use the root archive API for byte-exact restoration.
+
+The audit entry uses the private audit_v1 export in the matching session.wasm. Replace the JS and WASM files together. Rust processes identifiers, groupings, lexical paths and exact compaction candidates. JavaScript keeps selected bodies, shell tree traversal, output objects and Blob editing. Each internal message, including a tool graph or trace plan, is limited to 64 MiB. Use the root timeline for low-memory aggregate queries.

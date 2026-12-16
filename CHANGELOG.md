@@ -4,6 +4,8 @@
 
 This local preview supports Node.js and desktop module Workers. The package is private. No registry release has been made.
 
+- Move tool and process joins, message ordering, command classification, read evidence, cost calculations and compaction checks into Rust. Keep audit state separate from resident queries.
+- Compile pinned Bash, PowerShell and Batch lexers as smaller functions. Check syntax tree shapes and source ranges against upstream binaries.
 - Add the optional `/audit` entry for streaming detail, source inspection, tool and message relationships, shell commands, patch counts, caller-supplied prices and JSONL compaction checks.
 - Expand bounded local functions and loops in nested tool calls. Report top-five and top-ten byte totals and support seven storage ranking orders.
 - Import streams directly into the timeline and query storage statistics and rankings with the same date, project and model filters.

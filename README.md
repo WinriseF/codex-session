@@ -6,6 +6,8 @@ Read Codex rollout JSONL locally in Node.js or a desktop browser Worker. Reconci
 
 **Local alpha · 0.1.0-alpha.0** is unpublished. Supply UTF-8 JSONL, gzip or Zstandard. Files ending in `.jsonl.gz` or `.jsonl.zst` are decoded automatically. For byte streams, pass `{ input: stream, compression: 'zstd' }`. Default summaries skip image bodies. The SDK never runs logged commands or uploads input. Results can contain private paths. This community project is independent of OpenAI.
 
+Use the root entry for repeated timeline queries. The optional [audit entry](docs/guide.en.md#detailed-audit) runs tool and process joins, message pairing, path grouping, patch statistics, pricing and compaction rules in Rust. TypeScript connects file streams, Acorn and Tree-sitter and materializes detailed results.
+
 ## Run the demo
 
 From a checkout with rustup, Clang with wasm32 support, Node.js 24 and npm 11, run

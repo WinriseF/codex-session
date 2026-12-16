@@ -6,6 +6,8 @@
 
 **当前为本地预览版 0.1.0-alpha.0，尚未发布到 npm。** 调用方传入 UTF-8 JSONL，File 的 `.jsonl.gz` 和 `.jsonl.zst` 后缀会自动触发流式解压。字节流可传 `{ input: stream, compression: 'zstd' }`。默认摘要跳过图片正文，不执行日志内命令，也不上传输入。摘要可能包含私有路径。本项目由社区独立维护，与 OpenAI 无隶属关系。
 
+多会话筛选使用包根入口。单会话深度分析使用 [`/audit`](docs/api.md#单会话审计)。Rust 负责工具和进程关联、消息配对、路径归并、补丁统计、计价及归档规则。TypeScript 对接文件流、Acorn 和 Tree-sitter，并按需还原详情对象。
+
 ## 三步体验
 
 准备 rustup、支持 wasm32 的 Clang、Node.js 24 和 npm 11，在仓库根目录运行

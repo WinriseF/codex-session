@@ -42,6 +42,7 @@ M3 的工具、性能和聚合计算优先放在 `session-core` 内的独立模�
 | 流式解压 | `src/compression.ts`、`crates/session-compression/src/decoder.rs` | 根据输入和运行环境选择解压器，按块向解析器提供解压数据 |
 | WASM 通信 | `src/wasm.ts`、`crates/session-wasm/src/{lib,index}.rs` | 加载、实例管理、步骤分页和索引编解码。变更索引格式时须同步检查两端 |
 | JSONL 解析 | `crates/session-core/src/reader.rs`、`reader/{selection,project,ascii}.rs` | 分行、字段提取、字符串校验和普通 ASCII 扫描 |
+| 单会话审计 | `crates/session-core/src/audit/`、`crates/session-wasm/src/audit.rs`、`src/audit/` | 工具与进程关联、消息顺序、命令分类、路径归并、费用和归档规则 |
 | 轨迹证据 | `crates/session-core/src/trace.rs` | 流式定位可见消息、配对读取结果、确认成功补丁 |
 | 时间线 | `src/{timeline,exec}.ts`、核心 `timeline.rs` 与 `timeline/activity.rs` | 静态调用分析、回合与工具关联、日期分组、排行 |
 | 常驻查询 | `src/database.ts`、核心与绑定的 `src/database.rs` | 按文件提交，按条件聚合，分页读取 |
@@ -94,7 +95,7 @@ M3 的工具、性能和聚合计算优先放在 `session-core` 内的独立模�
 | --- | --- | --- |
 | JSONL、用量、证据位置 | Rust 核心 | 一次扫描共享状态，减少大对象跨边界传递 |
 | WASM 初始化、流桥接、取消 | TypeScript 与绑定层 | 不同运行环境提供的资源访问方式不同 |
-| Shell 与嵌套 JavaScript 语法 | Acorn 和可选的 Tree-sitter WASM | 时间线静态展开受限的工具调用。详情入口用三套语法解析命令，TypeScript 整理执行关系和文件证据，Rust 统计补丁增删 |
+| Shell 与嵌套 JavaScript 语法 | Acorn 和可选的 Tree-sitter WASM | 时间线静态展开受限的工具调用。详情入口用三套语法解析命令，Rust 关联执行记录、判断命令类别、归并路径并统计补丁。TypeScript 提取语法树节点并生成摘要 |
 | 价格、项目分组、时区、语言 | 使用方 | 这些策略会随站点和用户变化 |
 | 原文归档、压缩 | Rust 流式哈希、宿主 Blob 切片和独立解压器 | 与只读统计具有不同的内存预算和完整性要求 |
 
@@ -103,6 +104,15 @@ M3 的工具、性能和聚合计算优先放在 `session-core` 内的独立模�
 轻量数据库适合精确目录查询和步骤分页。时间线单独选择工具证据，在同一遍读取中完成用量扫描。TypeScript 将选中的结果头、时间戳和静态语法分析结果转成事件，Rust 关联回合、执行与步骤，裁剪区间并合并重叠时间。事件和步骤在分析期间会跨越 JS 与 WASM 边界，内存随证据数增长。常驻索引保存按本地日期和项目归一化的步骤与回合。日期筛选无需重新解析原文。
 
 只读详情索引返回记录头与字节范围。调用方自行保存解压后的不可变快照，可按需读取单条正文。独立的 inspectTrace 通过 Rust 读取消息文本和文件操作证据，跳过历史替换快照、推理密文和图片字段。匹配按物理行返回，便于直接查验原始字节。
+
+## 详情审计
+
+`/audit` 加载同包的 session.wasm。绑定层把有状态的审计任务与常驻时间线分开，使用不同的私有入口 audit_v1 和 timeline_v1。小命令直接读取输入页，大命令分块组装，每条命令最多 64 MiB。导出 JS、类型和 WASM 必须来自同一构建。
+
+- 工具分析按记录号、调用标识和续接句柄建立索引。Rust 区分共享结果、单个子调用、显式进程和缺失结果，保留乱序诊断的顺序。JS 复用单次导入的 Acorn 结果，按索引还原参数、输出和字节范围。
+- 轨迹与归档共用回合判断。详情在回合内按角色、预览和指纹一对一配对，模型步骤需要前置时在最后一次遍历完成。归档仅比较完整文本，保护附件，超出 256 Ki 个 UTF-16 码元的消息不参与精简配对。
+- Tree-sitter 运行时与语法各自使用 WASM。JS 处理树遍历和参数分词，Rust 处理类别、子命令、路径、去重、补丁及费用。Shell 字符串、日志路径都只作数据处理。
+- 归档按批次提交候选字段。Rust 计算重复记录、上下文变化、媒体空间分布和工具关联差异。JS 负责 Blob 切片、字段改写、原文对照、附件核对及生成导出文件。
 
 ## 存储分析与还原
 

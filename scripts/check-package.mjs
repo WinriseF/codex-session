@@ -140,6 +140,17 @@ try {
           if(jobs.some(job=>job.analysis.commands[0]?.normalizedName!=='git'||job.analysis.notes.some(n=>n.includes('AST'))))throw Error('shell grammars')
           const detail=await audit.parseDetail(file)
           if(detail.result.tokenUsage.total.total!==150 || !(await audit.verifyCompaction(file)).equal)throw Error('audit')
+          const auditRows=[
+            {type:'turn_context',payload:{turn_id:'t',model:'demo',cwd:'/repo'}},
+            {type:'response_item',payload:{type:'function_call',name:'exec_command',call_id:'one',arguments:{cmd:'cat src/{a,b}.ts; git status',shell:'bash'}}},
+            {type:'response_item',payload:{type:'function_call_output',call_id:'one',output:{exit_code:0}}},
+            {type:'token_usage_record',payload:{turn_id:'t',model:'demo',usage:{input_tokens:2,output_tokens:1,total_tokens:3}}}
+          ]
+          const rich=new File([auditRows.map(r=>JSON.stringify(r)).join('\\n')],'rich.jsonl')
+          const {result:r}=await audit.analyzeDetail(rich)
+          if(r.fileAudit.reads.length!==2||r.processes[0].analysis.commands[0].category!=='git'||r.trajectory.findIndex(e=>e.step)!==1)throw Error('audit graph')
+          const price=audit.estimateApiCost(r.tokenUsage,{unitTokens:1,models:{demo:{rates:{input:1,cachedInput:1,cacheWriteInput:0,output:2}}}})
+          if(price?.total!==4)throw Error('price')
           const timeline = await createTimeline()
           const nested=await timeline.analyze(new Blob([JSON.stringify({type:'response_item',payload:{type:'custom_tool_call',name:'exec',input:'await tools.read_file({})'}})]))
           if(nested.execCount!==1||nested.executions[0].names[0]!=='read_file')throw Error('exec')

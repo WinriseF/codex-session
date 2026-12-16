@@ -1,0 +1,261 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { gzipSync, zstdCompressSync } from 'node:zlib'
+import { createTimeline } from '../dist/index.js'
+import {
+  analyzeDetail,
+  parseDetail,
+  inspectTrace,
+  searchTrace,
+  estimateApiCost,
+  createPatchAnalyzer,
+  analyzeShellProcesses,
+  verifyCompaction,
+  scanSessionCompression,
+  prepare,
+  defaults,
+  conversation,
+  breakdown,
+  presetPlan,
+  decodeExecSource
+} from '@winrisef/codex-session/audit'
+
+const line = (type, payload) => ({ type, payload })
+const item = (type, p) => line('response_item', { type, ...p })
+const event = (type, p) => line('event_msg', { type, ...p })
+const msg = (t) => item('message', { role: 'user', content: [{ type: 'input_text', text: t }] })
+const context = line('turn_context', { model: 'demo', turn_id: 't', cwd: '/repo' })
+const step = line('token_usage_record', {
+  turn_id: 't',
+  model: 'demo',
+  usage: {
+    total_tokens: 110,
+    input_tokens: 100,
+    output_tokens: 10,
+    cached_input_tokens: 20,
+    cache_write_input_tokens: 5
+  }
+})
+const call = (name, call_id, args) =>
+  item('function_call', { name, call_id, arguments: JSON.stringify(args) })
+const result = (call_id, output) => item('function_call_output', { call_id, output })
+const bytes = (...rows) =>
+  Buffer.from(
+    '\ufeff' +
+      rows
+        .map((r, i) =>
+          JSON.stringify({ ...r, timestamp: new Date(Date.UTC(2026, 0, 1) + i * 1000).toISOString() })
+        )
+        .join('\r\n')
+  )
+const text = '中文 🌲 query'
+const raw = bytes(
+  context,
+  event('user_message', { message: text }),
+  msg(text),
+  item('custom_tool_call', {
+    call_id: 'x',
+    name: 'exec',
+    input: "const read=path=>tools.read_file({path});await Promise.all(['a.ts','b.ts'].map(read))"
+  }),
+  item('custom_tool_call_output', { call_id: 'x', output: 'shared marker' }),
+  call('exec_command', 'p', { cmd: 'git status' }),
+  result('p', { session_id: 12 }),
+  call('write_stdin', 'w', { session_id: 12 }),
+  result('w', { exit_code: 0, output: 'final-marker' }),
+  event('agent_message', { message: 'complete' }),
+  step,
+  event('task_complete', { turn_id: 't', duration_ms: 8000 })
+)
+const file = new File([raw], 'fixture.jsonl', { lastModified: 1 })
+const prices = {
+  unitTokens: 100,
+  models: {
+    base: {
+      aliases: ['demo'],
+      rates: { input: 1, cachedInput: 1, cacheWriteInput: 1, output: 1 },
+      longContext: { minInputTokens: 100, rates: { input: 2, cachedInput: 1, cacheWriteInput: 4, output: 3 } }
+    }
+  }
+}
+
+test('detail graph preserves mirrors, process continuations, tool evidence and step attribution', async () => {
+  const { result: r } = await parseDetail(file, { shell: false })
+  assert.equal(r.trajectory.filter((e) => e.kind === 'user').length, 1)
+  assert.deepEqual(
+    r.trajectory.find((e) => e.kind === 'user').refs.map((r) => r.line),
+    [3, 2]
+  )
+  assert.equal(r.trajectory.filter((e) => e.step).length, 1)
+  const child = r.trajectory.find((e) => e.kind === 'subtool')
+  assert.equal(child.parentId, r.trajectory.find((e) => e.tool?.name === 'exec').id)
+  assert.equal(JSON.parse((await inspectTrace(file, child)).input).path, 'a.ts')
+  assert.deepEqual(await searchTrace(file, 'FINAL-marker'), [9])
+  assert.deepEqual(await searchTrace(file, 'git status'), [6])
+  assert.equal(r.processes[0].status, 'completed')
+  assert.deepEqual(r.processes[0].continuationCallIds, ['w'])
+  assert.deepEqual(
+    r.fileAudit.reads.map((f) => f.path),
+    ['/repo/a.ts', '/repo/b.ts']
+  )
+  assert.equal(r.fileAudit.reads[0].occurrences[0].status, 'unknown')
+  assert.equal(r.performance.turns[0].durationMs, 8000)
+  const db = await createTimeline()
+  const a = await db.analyze(raw)
+  assert.equal(r.activity.requests[0].toolCallCount, a.requests[0].toolCallCount)
+  assert.equal(r.activity.requests[0].toolDurationMs, a.requests[0].toolDurationMs)
+  assert.equal(r.tokenUsage.total.total, a.summary.tokenUsage.total.total)
+  db.dispose()
+  const price = estimateApiCost(r.tokenUsage, prices)
+  assert.ok(Math.abs(price.total - 2.2) < 1e-12)
+  assert.equal(estimateApiCost({ ...r.tokenUsage, complete: false }, prices), undefined)
+  assert.equal(estimateApiCost({ ...r.tokenUsage, scope: 'possibly-inherited' }, prices), undefined)
+})
+
+test('bounded streaming detail matches indexed detail for byte splits, CRLF, BOM and compressed inputs', async () => {
+  const expected = await parseDetail(file, { shell: false })
+  let reads = 0
+  async function* feed() {
+    reads++
+    for (const byte of raw) yield Uint8Array.of(byte)
+  }
+  for (const input of [
+    feed(),
+    { input: gzipSync(raw), compression: 'gzip' },
+    { input: zstdCompressSync(raw), compression: 'zstd' }
+  ]) {
+    const got = await analyzeDetail(input, { shell: false })
+    const { source, ...details } = got.result
+    const { source: _, ...original } = expected.result
+    assert.deepEqual(details, original)
+    assert.equal(source.lineCount, 12)
+  }
+  assert.equal(reads, 1)
+  const data = bytes(line('compacted', { replacement_history: ['x'.repeat(1024 ** 2)] }), msg('test'))
+  const a = await analyzeDetail(data, { maxRecordBytes: 512, shell: false })
+  assert.deepEqual(
+    a.result.trajectory.map((e) => e.kind),
+    ['compact', 'user']
+  )
+  await assert.rejects(analyzeDetail(data, { maxRecordBytes: 4 }), { code: 'RESOURCE_LIMIT' })
+  await assert.rejects(analyzeDetail(data, { signal: AbortSignal.abort() }), { code: 'ABORTED' })
+  const packed = new File([zstdCompressSync(raw)], 'source.jsonl.zst')
+  const { snapshot, result: r } = await parseDetail(packed)
+  assert.equal(r.source.size, packed.size)
+  assert.deepEqual(Buffer.from(await snapshot.arrayBuffer()), raw)
+})
+
+test('Tree-sitter identifies three dialects, nested commands, loops and quoted argv without invoking them', async () => {
+  const jobs = ['powershell', 'bash', 'cmd'].map((shellHint, id) => ({
+    id: String(id),
+    shellHint,
+    command: 'git status'
+  }))
+  jobs[0].command =
+    'foreach($file in $files){ git diff -- "$file" }; docker compose exec app sh -lc "git status"'
+  await analyzeShellProcesses(jobs)
+  assert.deepEqual(
+    jobs[0].analysis.commands.map((c) => c.normalizedName),
+    ['git', 'docker', 'git']
+  )
+  assert.equal(jobs[0].analysis.commands[0].inLoop, true)
+  assert.equal(jobs[0].analysis.commands[2].depth, 1)
+  for (const p of jobs) assert.equal(p.analysis.commands[0].category, 'git')
+  const { result: r } = await parseDetail(
+    new File(
+      [
+        bytes(
+          context,
+          call('exec_command', 'a', { cmd: 'cat src/{a,b}.ts', shell: 'bash' }),
+          result('a', { exit_code: 0 })
+        )
+      ],
+      'read.jsonl'
+    )
+  )
+  assert.deepEqual(
+    r.fileAudit.reads.map((f) => f.path),
+    ['/repo/src/a.ts', '/repo/src/b.ts']
+  )
+  assert.equal(r.fileAudit.readOperations, 1)
+})
+
+test('Rust patch normalization, successful moves and failed edits', async () => {
+  const analyze = await createPatchAnalyzer()
+  assert.equal(analyze({ path: 'f', operation: 'delete', diff: '-a\n-b' }).deletions, 2)
+  assert.equal(analyze({ path: 'f', operation: 'modify', diff: '-old\n+new' }).mode, 'fragment')
+  const rows = [false, true].map((success) =>
+    event('patch_apply_end', {
+      success,
+      changes: { 'a.ts': { type: 'update', move_path: 'b.ts', unified_diff: '@@ -1 +1 @@\n-before\n+after' } }
+    })
+  )
+  const { result: r } = await analyzeDetail(bytes(context, ...rows))
+  assert.equal(r.fileAudit.patchAttempts, 2)
+  assert.equal(r.fileAudit.failedPatchAttempts, 1)
+  assert.deepEqual(
+    r.fileAudit.changes.map((f) => [f.path, f.additions, f.deletions]),
+    [['/repo/b.ts', 1, 1]]
+  )
+  assert.equal(r.fileAudit.changes[0].patches[0].operation, 'move')
+})
+
+test('audit compaction preserves content, accounts for original media, and detects intentional edits', async () => {
+  const media = 'data:image/png;base64,YWJj'
+  const src = new File(
+    [
+      bytes(
+        context,
+        msg(text),
+        event('user_message', { message: text }),
+        line('compacted', { replacement_history: [{ image_url: media }] }),
+        step
+      )
+    ],
+    'session.jsonl'
+  )
+  const scan = await scanSessionCompression(src)
+  const split = breakdown(scan.rows, src.size)
+  assert.equal(
+    Object.values(split.bytes).reduce((a, b) => a + b, 0),
+    src.size
+  )
+  assert.equal(split.count, 1)
+  const audit = await verifyCompaction(src, { catalog: prices })
+  assert.equal(audit.equal, true)
+  assert.equal(audit.report.rewrittenRecords, 1)
+  assert.ok((await audit.blob.text()).includes(media))
+  const deep = await verifyCompaction(src, { edits: 'deep' })
+  assert.ok(!(await deep.blob.text()).includes(media))
+  assert.equal(
+    (await (await conversation(src, (await parseDetail(src)).result.trajectory)).text()).split(text).length,
+    2
+  )
+  const plan = presetPlan(scan.rows, 'custom')
+  plan.set(999, ['record'])
+  await assert.rejects(prepare(src, scan, { plan, options: defaults, keep: new Map() }), RangeError)
+  assert.equal(decodeExecSource('globalThis.shouldNotRun=true; tools[name]()', 'x').calls.length, 0)
+  assert.equal(globalThis.shouldNotRun, undefined)
+})
+
+test('physical bytes survive compressed async iterables and both detail paths honor the decoded limit', async () => {
+  const packed = gzipSync(raw)
+  async function* chunks() {
+    yield packed.subarray(0, 4)
+    yield packed.subarray(4)
+  }
+  const input = { compression: 'gzip', input: chunks() }
+  const res = await analyzeDetail(input, { shell: false })
+  assert.equal(res.result.source.size, packed.length)
+  await assert.rejects(analyzeDetail({ ...input, input: chunks() }, { maxDecodedBytes: raw.length - 1 }), {
+    code: 'RESOURCE_LIMIT'
+  })
+  await assert.rejects(parseDetail(file, { maxDecodedBytes: raw.length - 1 }), { code: 'RESOURCE_LIMIT' })
+  const blocked = new AbortController()
+  const reader = new ReadableStream()
+  const parsing = analyzeDetail(reader, { signal: blocked.signal })
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  blocked.abort()
+  await assert.rejects(parsing, { code: 'ABORTED' })
+  assert.equal(reader.locked, false)
+})

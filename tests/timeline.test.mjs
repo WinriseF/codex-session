@@ -493,3 +493,15 @@ test('timeline sorts whole files after filtering and exposes the top-five and to
   assert.equal(db.storageRanking({ order: 'oldest', offset: 12 })[0].sourceId, 'undated')
   db.dispose()
 })
+
+test('an observed turn without output does not report a token rate', async () => {
+  const db = await createTimeline()
+  await db.import([
+    {
+      sourceId: 'a',
+      input: bytes(context(), event(30, 'task_complete', { turn_id: 'one', duration_ms: 30 }))
+    }
+  ])
+  assert.equal(db.query().performance.outputTokensPerSecond, null)
+  db.dispose()
+})

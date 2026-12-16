@@ -1,0 +1,36 @@
+// Explicit list shared by the offline package verifier and loopback fixture server.
+const modules = [
+  'activity-analysis',
+  'adapt',
+  'api-cost',
+  'command-semantics',
+  'file-evidence',
+  'index',
+  'jsonl-reader',
+  'parser',
+  'patch-analysis',
+  'process-tracker',
+  'projection',
+  'record-utils',
+  'session-compression',
+  'shell-analysis',
+  'stream',
+  'tool-record',
+  'trajectory-reader',
+  'trajectory',
+  'types',
+  ...['export', 'gzip', 'preview', 'records', 'rules', 'scan', 'transform', 'validation'].map(
+    (name) => 'archive/' + name
+  )
+]
+export const auditAssets = [
+  ...modules.map((name) => name + '.js'),
+  'runtime.js',
+  'web-tree-sitter.wasm',
+  'tree-sitter-bash.wasm',
+  'tree-sitter-pwsh.wasm',
+  'tree-sitter-batch.wasm'
+].map((name) => 'audit/' + name)
+export const auditPackage = new Set(
+  [...auditAssets, ...modules.map((name) => 'audit/' + name + '.d.ts')].map((file) => 'dist/' + file)
+)

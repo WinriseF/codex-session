@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { auditPackage } from './audit-assets.mjs'
 import { checkDocs } from './check-docs.mjs'
 import { serveSdk } from './serve-sdk.mjs'
 import { tmpdir, homedir } from 'node:os'
@@ -28,6 +29,7 @@ try {
     'CHANGELOG.md',
     'README.md',
     'README.zh-CN.md',
+    ...auditPackage,
     'dist/acorn.js',
     'dist/exec.js',
     'dist/zstd.wasm',
@@ -36,6 +38,7 @@ try {
     assert.ok(paths.has(required), 'missing package file ' + required)
   }
   for (const { path } of pack.files) {
+    if (auditPackage.has(path)) continue
     assert.match(
       path,
       /^(dist\/(index|types|input|database|compression|timeline|archive|wasm|exec)\.(js|d\.ts)|dist\/acorn\.js|dist\/(session|zstd)\.wasm|examples\/worker\/(index\.html|worker\.js)|README(\.zh-CN)?\.md|(GOALS|ROADMAP|CONTRIBUTING|CHANGELOG)\.md|docs\/(api|architecture|validation|migration|guide\.en)\.md|package\.json|LICENSE|THIRD_PARTY_NOTICES\.txt)$/
@@ -72,8 +75,11 @@ try {
     `
     import {createEngine, createSessionDatabase, createSessionTail, summarizeMany, type Summary} from '@winrisef/codex-session'
     import {createTimeline, type TimelineImport,inspectTrace,type TraceReport} from '@winrisef/codex-session'
+    import {parseDetail,verifyCompaction, type SessionParseResult} from '@winrisef/codex-session/audit'
     declare const wasm: WebAssembly.Module
     declare const file: File
+    const detail:SessionParseResult=(await parseDetail(file)).result
+    const equal:boolean=(await verifyCompaction(file)).equal
     const trace:TraceReport = await inspectTrace(file,{wasm,query:'hello'})
     const timeline = await createTimeline({wasm})
     const reports:TimelineImport[] = await timeline.import([{sourceId:'file',input:file}])
@@ -128,6 +134,12 @@ try {
           const summary = await engine.summarize(file)
           const trace=await inspectTrace(new Blob([JSON.stringify({type:'event_msg',payload:{type:'user_message',message:'hello'}})]),{query:'HELLO'})
           if(trace.messages[0].source.line!==1) throw Error('trace search')
+          const audit=await import('./sdk/audit/index.js')
+          const jobs=['powershell','cmd','bash'].map((shellHint,i)=>({shellHint,command:'git status',id:String(i)}))
+          await audit.analyzeShellProcesses(jobs)
+          if(jobs.some(job=>job.analysis.commands[0]?.normalizedName!=='git'||job.analysis.notes.some(n=>n.includes('AST'))))throw Error('shell grammars')
+          const detail=await audit.parseDetail(file)
+          if(detail.result.tokenUsage.total.total!==150 || !(await audit.verifyCompaction(file)).equal)throw Error('audit')
           const timeline = await createTimeline()
           const nested=await timeline.analyze(new Blob([JSON.stringify({type:'response_item',payload:{type:'custom_tool_call',name:'exec',input:'await tools.read_file({})'}})]))
           if(nested.execCount!==1||nested.executions[0].names[0]!=='read_file')throw Error('exec')

@@ -140,13 +140,21 @@ export async function* pump(
  * Copies borrowed WASM views before handing them to the caller. */
 export async function* decodeInput(
   input: Input,
-  options: { signal?: AbortSignal } = {}
+  options: { signal?: AbortSignal; onSourceBytes?: (n: number) => void } = {}
 ): AsyncGenerator<Uint8Array<ArrayBuffer>> {
   const stop = new AbortController()
   const signal = combineSignals(stop.signal, options.signal)
   const source = describe(input)
   const max = limit(source.maxDecodedBytes ?? Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER)
-  const raw = chunks(source.input, signal)
+  async function* counted() {
+    let bytes = 0
+    for await (const part of chunks(source.input, signal)) {
+      bytes += part.length
+      options.onSourceBytes?.(bytes)
+      yield part
+    }
+  }
+  const raw = options.onSourceBytes ? counted() : chunks(source.input, signal)
   const stream = source.compression === 'none' ? raw : decode(raw, source, signal)
   let bytes = 0
   try {

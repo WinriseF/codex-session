@@ -9,7 +9,7 @@ const texts = new Map()
 const lines = [
   'Third-party notices for the SDK',
   '',
-  'Includes Cargo build dependencies and the bundled Acorn ESM module.',
+  'Includes Cargo dependencies, Acorn, adapted session modules and Tree-sitter assets.',
   'The Rust standard library is distributed under MIT or Apache-2.0 with exceptions.',
   'See share/doc/rust/COPYRIGHT-library.html in the corresponding Rust toolchain.',
   '',
@@ -54,6 +54,24 @@ lines.push(
   '',
   readFileSync('vendor/blog.LICENSE', 'utf8').trimEnd()
 )
+for (const name of [
+  'web-tree-sitter',
+  'tree-sitter-bash',
+  'tree-sitter-batch',
+  'tree-sitter-pwsh'
+]) {
+  const pkg = JSON.parse(readFileSync('node_modules/' + name + '/package.json', 'utf8'))
+  if (pkg.license !== 'MIT') throw Error('Review ' + name + ' license')
+  lines.push(
+    '',
+    '='.repeat(72),
+    name + ' ' + pkg.version + ' / LICENSE',
+    '',
+    readFileSync('node_modules/' + name + '/LICENSE', 'utf8')
+      .replaceAll('\r\n', '\n')
+      .trimEnd()
+  )
+}
 const file = 'THIRD_PARTY_NOTICES.txt'
 const content = lines.join('\n') + '\n'
 if (process.argv.includes('--write')) writeFileSync(file, content)

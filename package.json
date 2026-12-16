@@ -11,7 +11,11 @@
       "default": "./dist/index.js"
     },
     "./zstd.wasm": "./dist/zstd.wasm",
-    "./session.wasm": "./dist/session.wasm"
+    "./session.wasm": "./dist/session.wasm",
+    "./audit": {
+      "types": "./dist/audit/index.d.ts",
+      "default": "./dist/audit/index.js"
+    }
   },
   "files": [
     "dist",
@@ -46,7 +50,11 @@
     "acorn": "8.15.0",
     "playwright": "1.63.0",
     "prettier": "3.10.1",
-    "typescript": "5.9.3"
+    "tree-sitter-bash": "0.25.1",
+    "tree-sitter-batch": "0.11.1",
+    "tree-sitter-pwsh": "0.38.1",
+    "typescript": "5.9.3",
+    "web-tree-sitter": "0.26.12"
   },
   "license": "MIT",
   "author": "WinriseF",

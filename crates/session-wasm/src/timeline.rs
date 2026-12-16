@@ -16,6 +16,7 @@ enum Command {
         events: Vec<Event>,
         samples: Vec<Sample>,
     },
+    Patch(codex_session_core::patch::Patch),
     Put(File),
     Query(Filter),
     Ranking {
@@ -63,6 +64,7 @@ pub extern "C" fn timeline_v1(len: usize, first: bool, last: bool) -> i32 {
                 Command::Analyze { events, samples } => {
                     serde_json::to_writer(out, &analyze(events, samples)?).unwrap()
                 }
+                Command::Patch(patch) => serde_json::to_writer(out, &patch.analyze()).unwrap(),
                 Command::Put(file) => state.store.insert(file, size)?,
                 Command::Query(filter) => {
                     serde_json::to_writer(out, &state.store.query(&filter)?).unwrap()

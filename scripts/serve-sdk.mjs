@@ -1,3 +1,4 @@
+import { auditAssets } from './audit-assets.mjs'
 import { readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
@@ -10,6 +11,7 @@ export async function serveSdk(root, worker, html) {
     ['/worker.js', ['text/javascript', worker]]
   ])
   for (const file of [
+    ...auditAssets,
     'index.js',
     'input.js',
     'database.js',

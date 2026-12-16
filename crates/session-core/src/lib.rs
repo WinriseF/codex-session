@@ -4,6 +4,7 @@
 mod analysis;
 pub mod database;
 pub mod media;
+pub mod patch;
 mod reader;
 pub mod timeline;
 pub mod trace;

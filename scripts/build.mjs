@@ -1,5 +1,6 @@
+import { buildPowerShell } from './build-powershell.mjs'
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, mkdirSync } from 'node:fs'
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -53,3 +54,17 @@ copyFileSync(join(release, 'codex_session_wasm.wasm'), 'dist/session.wasm')
 copyFileSync(join(release, 'codex_session_compression.wasm'), 'dist/zstd.wasm')
 // Only the optional timeline decoder imports this ESM asset.
 copyFileSync('node_modules/acorn/dist/acorn.mjs', 'dist/acorn.js')
+
+mkdirSync('dist/audit', { recursive: true })
+for (const [input, output] of [
+  ['web-tree-sitter/web-tree-sitter.js', 'runtime.js'],
+  ['web-tree-sitter/web-tree-sitter.wasm', 'web-tree-sitter.wasm'],
+  ['tree-sitter-bash/tree-sitter-bash.wasm', 'tree-sitter-bash.wasm'],
+  ['tree-sitter-batch/tree-sitter-batch.wasm', 'tree-sitter-batch.wasm']
+])
+  copyFileSync(join('node_modules', input), join('dist/audit', output))
+
+// The package contains no source maps or development paths.
+const runtime = 'dist/audit/runtime.js'
+writeFileSync(runtime, readFileSync(runtime, 'utf8').replace(/^\/\/# sourceMappingURL=.*$/m, ''))
+buildPowerShell(rustc('--print', 'sysroot'), host)

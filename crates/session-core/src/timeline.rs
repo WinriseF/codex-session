@@ -257,7 +257,10 @@ impl Performance {
             self.first_response_p95_ms = Some(self.first[(n * 95).div_ceil(100) - 1]);
         }
         self.average_turn_duration_ms = ratio(self.duration, self.completed_turn_count as f64);
-        self.output_tokens_per_second = ratio(self.completed_output as f64, self.duration / 1000.);
+        if self.completed_output > 0 {
+            self.output_tokens_per_second =
+                ratio(self.completed_output as f64, self.duration / 1000.);
+        }
     }
 }
 

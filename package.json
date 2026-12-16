@@ -10,6 +10,7 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./zstd.wasm": "./dist/zstd.wasm",
     "./session.wasm": "./dist/session.wasm"
   },
   "files": [

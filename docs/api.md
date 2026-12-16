@@ -21,6 +21,13 @@
 
 一项任务可提供 `sourceId`、`signal`、`onProgress(bytesRead)`、`maxSamples` 和 `maxDiagnostics`。相同引擎首版按顺序运行，重入请求返回忙状态。取消后仍可开始新任务。一次性流不保证能重读。
 
+## 流式解压
+
+- 具名 File 使用 `.jsonl.gz`、`.jsonl.zst` 自动识别。普通字节流显式传入 `{ input: stream, compression: 'zstd', maxDecodedBytes: 1024 ** 3 }`。也可选择 `gzip`，已解压但保留原文件名时用 `none`。解压上限按每次输入的解码字节数计算，默认 JS 安全整数上限。
+- Node 24 优先使用原生 Zstd，浏览器按需加载 `zstd.wasm`，也可在输入描述中用 `zstdWasm` 指定可信 URL、字节或模块来强制使用独立解码器。Zstd 支持连续帧，窗口上限 8 MiB，无外部字典。Gzip 依赖平台的 `DecompressionStream`。
+- 进度、索引和追加偏移均指向已解压字节。压缩文件不能按这些偏移直接切片。数据库默认统计读到的原始输入大小，外部已解压时可显式传入 `sizeBytes`。每次追加须提供独立完整的压缩流，不能跨调用截断压缩帧。
+- 解压失败返回 `DECOMPRESSION_FAILED`，超预算返回 `RESOURCE_LIMIT`。扫描时此前的批次可能已发出，需要完整性保证的调用方应在迭代成功结束后再提交。摘要和常驻库在流结束并验证通过后才返回或替换。
+
 ## 桌面部署
 
 从已安装本地包的应用根目录运行以下 Bash 或 Zsh 命令。示例页面、Worker 与 SDK 放入同一静态目录，部署时保留相对位置。
@@ -28,7 +35,7 @@
 ```sh
 mkdir -p public/session/sdk
 cp node_modules/@winrisef/codex-session/examples/worker/{index.html,worker.js} public/session/
-cp node_modules/@winrisef/codex-session/dist/*.js node_modules/@winrisef/codex-session/dist/session.wasm public/session/sdk/
+cp node_modules/@winrisef/codex-session/dist/*.js node_modules/@winrisef/codex-session/dist/*.wasm public/session/sdk/
 ```
 
 构建并启动站点后访问 `/session/index.html`。部署在子路径时加上对应前缀。用合成样本验证过 Next.js 16.4.6（Pages Router、webpack）和 Vite 8.2.1 的生产静态目录。此测试未覆盖打包器自动转换 WASM 导入。检查 Worker 网络请求时，确认模块路径正确、WASM 返回真实二进制和 `application/wasm`，避免站点把缺失文件回退到 HTML 页面。
@@ -102,7 +109,7 @@ try {
 ### 导入与生命周期
 
 - 创建时可传 `wasm`、`maxSamples` 和 `maxDiagnostics`。自定义模块需导出 `database_v1`。每个文件独立应用样本和诊断限制。
-- `db.import(sources, { signal, onProgress })` 按顺序读取。每项提供非空的 `sourceId`（最多 4096 个 UTF-8 字节）和 `input`（单个输入或同步工厂）。可选 `sizeBytes` 表示实际存储大小，默认使用读取字节数。压缩文件请传原始大小和已解压的流。进度回调参数为文件下标和当前文件已读取字节数。
+- `db.import(sources, { signal, onProgress })` 按顺序读取。每项提供非空的 `sourceId`（最多 4096 个 UTF-8 字节）和 `input`（单个输入或同步工厂）。可选 `sizeBytes` 表示实际存储大小，默认使用输入源物理字节数。进度回调参数为文件下标和当前文件已读取字节数。
 - 相同标识成功导入后整份替换。遇到读取失败、取消或超限时停止该批次，保留之前成功的文件和失败项的旧版本。导入期间重入报 `ENGINE_BUSY`。需要只追加解析时单独使用 `createSessionTail`，当前数据库按文件整体更新。
 - `remove(sourceId)` 返回是否删除了记录。`clear()` 释放实例引用，下次使用时创建空库。`dispose()` 取消在途读取并永久关闭数据库。摘要仅在内存中保留，页面重载或 Worker 终止后需重新导入。
 - 最多 10,000 个来源。按结构体、向量容量和字符串计算 128 MiB 的摘要预算，共享字符串按步骤重复计费。解析临时空间、分配器开销、结果及 JS 堆另计。删除条目可复用空间，线性内存容量可能维持高水位。单条查询命令编码后最多 64 KiB。
@@ -122,7 +129,7 @@ try {
 - `tokenUsage.total` 是采用的累计或重建结果，`stepTotals` 是配对后所有已知步骤的和。累计记录只报告总数时，缺少的分类计数按基线规则填零。需要已知输入和输出明细时用 `stepTotals`。步骤携带 `sourceRef` 和可选的 `responseRef`。大于零的差额单列为 `unallocatedTokens`。
 - 摘要最多接收 100,000 个配对前的有效样本，可调低。样本文本与去重 ID 合计上限 16 MiB，模型名最多 1,024 种。超限返回 `RESOURCE_LIMIT`。诊断默认保留前 32 条，最多可配置 1,024 条，诊断总数独立计算。
 - 输入按 64 KiB 的块送入 WASM。嵌套深度上限 128，选中字符串最多 16 KiB 原始内容，数字等字面量最多 256 字节。超过这些限制时该行记录 `JSON_DEPTH_LIMIT` 或 `JSON_FIELD_LIMIT`，后续行仍可读取。未选中的图片和正文不受这个字符串上限约束。
-- 只支持已经解压的 UTF-8 JSONL。不会从输入中展开附件、执行脚本或读取外部引用。私有信息仍可能出现在元数据和工作目录字段中。
+- 解压后内容须为 UTF-8 JSONL。不会从输入中展开附件、执行脚本或读取外部引用。私有信息仍可能出现在元数据和工作目录字段中。
 
 ## 数据契约
 

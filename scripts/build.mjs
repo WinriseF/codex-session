@@ -4,7 +4,17 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 
 const target = 'wasm32-unknown-unknown'
-const args = ['build', '--locked', '--release', '--target', target, '-p', 'codex-session-wasm']
+const args = [
+  'build',
+  '--locked',
+  '--release',
+  '--target',
+  target,
+  '-p',
+  'codex-session-wasm',
+  '-p',
+  'codex-session-compression'
+]
 // Rust panic locations survive symbol stripping. Keep machine-specific paths
 // out of the shipped binary, including Cargo's dependency cache.
 const cargoHome = resolve(process.env.CARGO_HOME || join(homedir(), '.cargo'))
@@ -21,7 +31,6 @@ execFileSync('cargo', args, {
   env: { ...process.env, CARGO_ENCODED_RUSTFLAGS: flags.join('\x1f') }
 })
 mkdirSync('dist', { recursive: true })
-copyFileSync(
-  join(process.env.CARGO_TARGET_DIR || 'target', target, 'release', 'codex_session_wasm.wasm'),
-  'dist/session.wasm'
-)
+const release = join(process.env.CARGO_TARGET_DIR || 'target', target, 'release')
+copyFileSync(join(release, 'codex_session_wasm.wasm'), 'dist/session.wasm')
+copyFileSync(join(release, 'codex_session_compression.wasm'), 'dist/zstd.wasm')

@@ -58,13 +58,13 @@
     <small>CODEX SESSION / WEB WORKER</small>
     <h1>Query local sessions</h1>
     <p>
-      Try two synthetic sessions or choose UTF-8 JSONL files. Files stay in this tab. Loading replaces the
-      current selection.
+      Try two synthetic sessions or choose JSONL, JSONL.gz or JSONL.zst files. Files stay in this tab. Loading
+      replaces the current selection.
     </p>
     <fieldset id="controls" disabled>
       <legend>Session data</legend>
       <button id="sample">Load sample</button>
-      <input type="file" id="files" multiple accept=".jsonl" aria-label="Choose JSONL files" />
+      <input type="file" id="files" multiple accept=".jsonl,.gz,.zst" aria-label="Choose JSONL files" />
       <form id="filter">
         <label>Model <input id="model" placeholder="model-a" /></label>
         <button>Query</button>

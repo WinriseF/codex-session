@@ -4,11 +4,17 @@
 
 ## Local execution and trust
 
-The caller supplies uncompressed UTF-8 JSONL as a `Uint8Array`, `Blob`, `File`, `ReadableStream<Uint8Array>` or `AsyncIterable<Uint8Array>`. A Node read stream implements the last interface. Each operation consumes its input. Open a fresh stream for a second operation. No API interprets a string as a file path or fetches references found inside a log.
+The caller supplies UTF-8 JSONL as a `Uint8Array`, `Blob`, `File`, `ReadableStream<Uint8Array>` or `AsyncIterable<Uint8Array>`. A Node read stream implements the last interface. Each operation consumes its input. Open a fresh stream for a second operation. No API interprets a string as a file path or fetches references found inside a log.
 
 The SDK loads its own `session.wasm` relative to the JS modules. Use the `wasm` option with a trusted URL, bytes, ArrayBuffer or compiled WebAssembly.Module to override the location. Supply bytes for offline use. The default build uses SIMD128. A checkout can produce a scalar variant with `CODEX_SESSION_SIMD=0 npm run build`. Replace all JS and WASM assets together.
 
 Only share synthetic fixtures. Even a summary can contain working directories, repository branches and session identifiers.
+
+## Streaming compression
+
+Named Files ending in `.jsonl.gz` or `.jsonl.zst` are detected automatically. Wrap streams and buffers as `{ input: stream, compression: 'zstd', maxDecodedBytes: 1024 ** 3 }` or choose `gzip`. Use `none` to override an already decoded File. The optional byte limit applies to each decoded input. Browser Zstd loads `zstd.wasm` lazily. Node 24 prefers native Zstd. Set `zstdWasm` on the wrapper to supply a trusted decoder URL, module or bytes. Zstd accepts concatenated frames with windows up to 8 MiB and no external dictionaries. Gzip uses DecompressionStream.
+
+Database storage uses physical input bytes by default. Offsets and progress use decoded bytes. Each append needs a complete compressed stream. Corrupt input can raise `DECOMPRESSION_FAILED` after earlier scan batches have been delivered. Wait for successful completion before committing scan results.
 
 ## One source
 
@@ -73,7 +79,7 @@ try {
 
 | Method | Behavior |
 | --- | --- |
-| `import(sources, options)` | Each source has a stable `sourceId`, `input` or input factory and optional `sizeBytes`. Use original storage size for a compressed file. Default size is consumed bytes. Progress receives file index and bytes. The first failure stops the batch. Previous commits survive and the failed source retains its prior version. |
+| `import(sources, options)` | Each source has a stable `sourceId`, `input` or input factory and optional `sizeBytes`. Use original storage size for a compressed file. Default size is physical input bytes. Progress receives file index and bytes. The first failure stops the batch. Previous commits survive and the failed source retains its prior version. |
 | `query(filter)` | Returns counts of files, missing or incomplete usage and steps, plus `stepTotals`, `unallocatedTokens`, `totalTokens` and `storage`. No file reads occur during a query. |
 | `storageRanking(options)` | Returns IDs and sizes in descending size order, then ascending UTF-8 ID order. Default page size is 10. |
 | `sessionDetail(id, options)` | Returns the summary header, file size, step count and a separate page of steps. Default page size is 100. Missing IDs return null. Both paging methods use a zero-based `offset` and a `limit` up to 1,000. |
@@ -113,7 +119,7 @@ From an application with the local tarball installed, copy into a dedicated stat
 ```sh
 mkdir -p public/session/sdk
 cp node_modules/@winrisef/codex-session/examples/worker/{index.html,worker.js} public/session/
-cp node_modules/@winrisef/codex-session/dist/*.js node_modules/@winrisef/codex-session/dist/session.wasm public/session/sdk/
+cp node_modules/@winrisef/codex-session/dist/*.js node_modules/@winrisef/codex-session/dist/*.wasm public/session/sdk/
 ```
 
 Use Bash or Zsh for these commands. Serve the application over HTTP and open `/session/index.html`. This layout worked with Next.js 16.4.6 (Pages Router, webpack) and Vite 8.2.1 production builds on desktop Chrome 158. These checks used static files, with no automatic bundler rewriting of WASM imports. When hosting below a prefix, adjust the page URL accordingly. A missing module, HTML fallback or stale WASM can cause initialization failure. Check the Worker network log for all JS files and a valid `session.wasm` response with `application/wasm`.
@@ -134,7 +140,7 @@ Catch `SessionError` by `code`. `WASM_INIT` indicates a load or ABI problem. Rec
 
 The native `codex-session-core` crate owns JSON validation, byte offsets, reconciliation and aggregation. `codex-session-wasm` manages the input buffer and encodes results. TypeScript adapts streams, yields periodically and handles cancellation. Index batches use a 28-byte header with offsets and tags. One-shot summaries page steps internally and assemble the complete JS result. Resident imports move the vectors into Rust storage and only encode requested results.
 
-Keep source access, cache invalidation, decompression, time zones, pricing and presentation in the host. During migration compare stable counters, original byte ranges and severity on synthetic fixtures. Version caches when the output changes. Tool execution windows, first response latency, message search and media archives remain outside the current SDK. Preserve the existing host parser for views requiring them.
+Keep source access, cache invalidation, time zones, pricing and presentation in the host. During migration compare stable counters, original byte ranges and severity on synthetic fixtures. Version caches when the output changes. Tool execution windows, first response latency, message search and media archives remain outside the current SDK. Preserve the existing host parser for views requiring them.
 
 ## Measurements
 

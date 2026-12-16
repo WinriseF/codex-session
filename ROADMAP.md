@@ -30,6 +30,8 @@
 - [x] 验证 Next.js 16.4.6 与 Vite 8.2.1 生产构建下的[静态目录 Worker 示例](docs/api.md#桌面部署)，覆盖加载、导入和重复筛选。
 - [ ] 完成[发布检查](CONTRIBUTING.md)。可独立评估发布 `0.1.0-alpha`，无需等待博客切换。
 
+- [x] 在 SDK 中独立支持 JSONL、Zstd 和 Gzip 流式输入，核验物理存储与解压位置。博客目录筛选仍待切换。
+
 ## M3 · 接管会话数据计算
 
 优先补齐多 Session 看板依赖的计算。进度见各项勾选状态，验收口径见[迁移对照](docs/migration.md)和[验收矩阵](docs/validation.md)。

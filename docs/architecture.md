@@ -21,12 +21,13 @@
              调用方的 UI / CLI / 数据库
 ```
 
-### 两个 Rust crate，一个 npm 包
+### 三个 Rust crate，一个 npm 包
 
 | 层 | 当前职责 |
 | --- | --- |
 | `codex-session-core`（`crates/session-core`） | 原生 Rust 库，负责流式读取、元数据、Token 对账和诊断。可独立测试，不依赖浏览器、文件路径、系统时钟或网络 |
 | `codex-session-wasm`（`crates/session-wasm`） | 依赖核心库，编译成 `session.wasm`，负责实例状态、缓冲区、结果编码和错误转换 |
+| `codex-session-compression` | 单独生成 `zstd.wasm`，按完整块解压并在帧尾核对大小和可用校验和 |
 | `@winrisef/codex-session` | 一个 npm 包，包含 WASM、TypeScript 声明和 JS 运行时代码，负责输入适配、资源加载、调度和取消 |
 
 M3 的工具、性能和聚合计算优先放在 `session-core` 内的独立模块，原生 Rust 和 WASM 共享统计规则。需要隔离可选依赖或独立复用时再评估拆分 crate。桌面浏览器建议在独立 Worker 中执行。
@@ -38,7 +39,7 @@ M3 的工具、性能和聚合计算优先放在 `session-core` 内的独立模�
 | 任务调度 | `src/index.ts`、`src/input.ts` | 公开接口、输入分块、进度、取消和并发 |
 | WASM 通信 | `src/wasm.ts`、`crates/session-wasm/src/{lib,index}.rs` | 加载、实例管理、步骤分页和索引编解码。变更索引格式时须同步检查两端 |
 | JSONL 解析 | `crates/session-core/src/reader.rs`、`reader/{selection,project,ascii}.rs` | 分行、字段提取、字符串校验和普通 ASCII 扫描 |
-| 常驻查询 | `src/database.ts`、两个 crate 的 `src/database.rs` | 按文件提交，按条件聚合，分页读取 |
+| 常驻查询 | `src/database.ts`、核心与绑定的 `src/database.rs` | 按文件提交，按条件聚合，分页读取 |
 | Token 对账 | `crates/session-core/src/analysis/usage.rs` | 分别读取两类用量记录，按出现顺序配对，再选择累计值 |
 
 ## 解析与分析

@@ -82,7 +82,7 @@ export async function createSessionDatabase(
           }
           progress(scheduler.bytesRead)
           check(signal)
-          task.command({ commit: { sourceId, sizeBytes } })
+          task.command({ commit: { sourceId, sizeBytes: sizeBytes ?? scheduler.sourceBytes } })
           if (i + 1 < sources.length && scheduler.due()) await scheduler.pause()
         }
       } catch (error) {

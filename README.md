@@ -4,7 +4,7 @@
 
 Read Codex rollout JSONL locally in Node.js or a desktop browser Worker. Reconcile token counters, locate records by byte range and query many sessions without reopening files. Rust handles the computation. One ESM package ships the WASM binary and TypeScript declarations with no npm runtime dependencies.
 
-**Local alpha · 0.1.0-alpha.0** is unpublished. Supply uncompressed UTF-8 bytes. The SDK skips image bodies, never runs logged commands and never uploads input. Results can contain private paths. This community project is independent of OpenAI.
+**Local alpha · 0.1.0-alpha.0** is unpublished. Supply UTF-8 JSONL, gzip or Zstandard. Files ending in `.jsonl.gz` or `.jsonl.zst` are decoded automatically. For byte streams, pass `{ input: stream, compression: 'zstd' }`. The SDK skips image bodies, never runs logged commands and never uploads input. Results can contain private paths. This community project is independent of OpenAI.
 
 ## Run the demo
 
@@ -67,7 +67,7 @@ File / Blob / Node stream
             └────  metrics / pages / byte ranges  ◀─────────┘
 ```
 
-The host owns file access, decompression, scheduling and presentation. For repeated queries, create one database inside a long-lived Worker. Each query returns metrics or a page of results. Keep the original file if you need to retrieve text later.
+The host owns file access, scheduling and presentation. Browser Zstandard loads a separate `zstd.wasm` on demand. For repeated queries, create one database inside a long-lived Worker. Each query returns metrics or a page of results. Keep the original file if you need to retrieve text later.
 
 ## Measured performance
 

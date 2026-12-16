@@ -1,4 +1,11 @@
-export type Input = Uint8Array | Blob | ReadableStream<Uint8Array> | AsyncIterable<Uint8Array>
+export type RawInput = Uint8Array | Blob | ReadableStream<Uint8Array> | AsyncIterable<Uint8Array>
+export type Input = RawInput | EncodedInput
+export interface EncodedInput {
+  input: RawInput
+  compression: 'gzip' | 'zstd' | 'none'
+  zstdWasm?: WasmSource
+  maxDecodedBytes?: number
+}
 // Node-only TypeScript projects may not declare the WebAssembly namespace.
 type CompiledModule = typeof globalThis extends { WebAssembly: { Module: { prototype: infer M } } }
   ? M
@@ -96,6 +103,7 @@ export type ErrorCode =
   | 'WASM_INIT'
   | 'WASM_RUNTIME'
   | 'INPUT_READ'
+  | 'DECOMPRESSION_FAILED'
   | 'OFFSET_MISMATCH'
   | 'ABORTED'
   | 'ENGINE_BUSY'

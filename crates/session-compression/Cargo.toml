@@ -1,0 +1,12 @@
+[package]
+name = "codex-session-compression"
+version = "0.1.0-alpha.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ruzstd = "0.9.1"

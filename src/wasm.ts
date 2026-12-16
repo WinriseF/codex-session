@@ -71,7 +71,7 @@ function decodeIndex(data: DataView, decoder: TextDecoder, sequence: number) {
   return rows
 }
 
-async function compile(source: WasmSource): Promise<WebAssembly.Module> {
+export async function compile(source: WasmSource): Promise<WebAssembly.Module> {
   if (source instanceof WebAssembly.Module) return source
   if (!(source instanceof URL)) return WebAssembly.compile(source)
   if (source.protocol === 'file:' && typeof process !== 'undefined' && process.versions?.node) {

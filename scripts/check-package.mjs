@@ -7,6 +7,7 @@ import { checkDocs } from './check-docs.mjs'
 import { serveSdk } from './serve-sdk.mjs'
 import { tmpdir, homedir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { gzipSync, zstdCompressSync } from 'node:zlib'
 import { chromium } from 'playwright'
 
 const fixture = readFileSync('tests/fixtures/usage.jsonl')
@@ -27,6 +28,7 @@ try {
     'CHANGELOG.md',
     'README.md',
     'README.zh-CN.md',
+    'dist/zstd.wasm',
     'dist/session.wasm'
   ]) {
     assert.ok(paths.has(required), 'missing package file ' + required)
@@ -34,7 +36,7 @@ try {
   for (const { path } of pack.files) {
     assert.match(
       path,
-      /^(dist\/(index|types|input|database|wasm)\.(js|d\.ts)|dist\/session\.wasm|examples\/worker\/(index\.html|worker\.js)|README(\.zh-CN)?\.md|(GOALS|ROADMAP|CONTRIBUTING|CHANGELOG)\.md|docs\/(api|architecture|validation|migration|guide\.en)\.md|package\.json|LICENSE|THIRD_PARTY_NOTICES\.txt)$/
+      /^(dist\/(index|types|input|database|compression|wasm)\.(js|d\.ts)|dist\/(session|zstd)\.wasm|examples\/worker\/(index\.html|worker\.js)|README(\.zh-CN)?\.md|(GOALS|ROADMAP|CONTRIBUTING|CHANGELOG)\.md|docs\/(api|architecture|validation|migration|guide\.en)\.md|package\.json|LICENSE|THIRD_PARTY_NOTICES\.txt)$/
     )
   }
   writeFileSync(join(cwd, 'package.json'), '{"type":"module","private":true}')
@@ -101,7 +103,7 @@ try {
   const root = join(cwd, 'node_modules', pack.name, 'dist')
   checkDocs(join(cwd, 'node_modules', pack.name), cwd, paths, fixture)
   // The file whitelist cannot catch absolute build paths in panic strings.
-  const wasm = readFileSync(join(root, 'session.wasm'))
+  const wasm = Buffer.concat(['session.wasm', 'zstd.wasm'].map((name) => readFileSync(join(root, name))))
   for (const path of [homedir(), process.cwd(), process.env.CARGO_HOME].filter(Boolean)) {
     if (path === resolve(path) && path.length > 3)
       assert.ok(!wasm.includes(path), 'local build path embedded in installed WASM')
@@ -232,6 +234,13 @@ try {
   await waitForTotal(150)
   await ui.click('#clear')
   await waitForTotal(null)
+  await ui.setInputFiles('#files', [
+    { name: 'demo.jsonl.zst', mimeType: 'application/octet-stream', buffer: zstdCompressSync(fixture) },
+    { name: 'demo.jsonl.gz', mimeType: 'application/octet-stream', buffer: gzipSync(fixture) }
+  ])
+  await waitForTotal(300)
+  const measured = JSON.parse(await ui.locator('#result').innerText())
+  assert.equal(measured.storage.totalBytes, zstdCompressSync(fixture).length + gzipSync(fixture).length)
   await ui.setInputFiles('#files', join(cwd, 'sample.jsonl'))
   await waitForTotal(150)
   await ui.setInputFiles('#files', { name: 'broken.jsonl', mimeType: 'text/plain', buffer: Buffer.from('!') })

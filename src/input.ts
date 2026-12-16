@@ -1,4 +1,6 @@
-import { SessionError, type Input, type IndexRecord, type Summary } from './types.js'
+import { limit } from './wasm.js'
+import { decode, describe } from './compression.js'
+import { SessionError, type Input, type RawInput, type IndexRecord, type Summary } from './types.js'
 
 // Cancel pending reads even when upstream stops producing chunks. A rejected
 // iterator.return() on an abandoned producer must not hide the original error.
@@ -14,7 +16,7 @@ function next<T>(read: () => Promise<T>, signal: AbortSignal): Promise<T> {
   })
 }
 
-async function* chunks(input: Input, signal: AbortSignal): AsyncGenerator<Uint8Array> {
+async function* chunks(input: RawInput, signal: AbortSignal): AsyncGenerator<Uint8Array> {
   if (input instanceof Uint8Array) {
     yield input
     return
@@ -59,6 +61,7 @@ export function createScheduler(bytesRead = 0) {
   let lastYield = performance.now()
   return {
     bytesRead,
+    sourceBytes: 0,
     due: () => performance.now() - lastYield >= YIELD_INTERVAL_MS,
     async pause() {
       await new Promise((resolve) => setTimeout(resolve, 0))
@@ -74,24 +77,55 @@ export async function* pump(
   scheduler: ReturnType<typeof createScheduler>,
   onProgress?: (n: number) => void
 ) {
-  for await (const chunk of chunks(input, signal)) {
-    // Even an empty chunk must reach the cooperative scheduling check.
-    let pos = 0
-    do {
-      check(signal)
-      const part = chunk.subarray(pos, pos + capacity)
-      const output = part.length ? feed(part) : undefined
-      pos += part.length
-      scheduler.bytesRead += part.length
-      if (Array.isArray(output)) {
-        yield output
+  const source = describe(input)
+  const max = limit(source.maxDecodedBytes ?? Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER)
+  const initial = scheduler.bytesRead
+  const compressed = source.compression !== 'none'
+  const stop = compressed ? new AbortController() : undefined
+  const upstream = stop ? AbortSignal.any([signal, stop.signal]) : signal
+  scheduler.sourceBytes = 0
+  async function* counted() {
+    try {
+      for await (const chunk of chunks(source.input, upstream)) {
+        scheduler.sourceBytes += chunk.length
         check(signal)
+        yield chunk
+        if (scheduler.due()) {
+          onProgress?.(scheduler.bytesRead)
+          await scheduler.pause()
+          check(signal)
+        }
       }
-      if (scheduler.due()) {
-        onProgress?.(scheduler.bytesRead)
-        await scheduler.pause()
-      }
-    } while (pos < chunk.length)
+    } catch (e) {
+      if (e instanceof SessionError) throw e
+      throw new SessionError('INPUT_READ')
+    }
+  }
+  const stream = compressed ? decode(counted(), source, signal) : chunks(source.input, signal)
+  try {
+    for await (const chunk of stream) {
+      if (scheduler.bytesRead - initial + chunk.length > max) throw new SessionError('RESOURCE_LIMIT')
+      // Even an empty chunk must reach the cooperative scheduling check.
+      let pos = 0
+      do {
+        check(signal)
+        const part = chunk.subarray(pos, pos + capacity)
+        const output = part.length ? feed(part) : undefined
+        pos += part.length
+        scheduler.bytesRead += part.length
+        if (Array.isArray(output)) {
+          yield output
+          check(signal)
+        }
+        if (scheduler.due()) {
+          onProgress?.(scheduler.bytesRead)
+          await scheduler.pause()
+        }
+      } while (pos < chunk.length)
+    }
+  } finally {
+    stop?.abort()
   }
   check(signal)
+  if (!compressed) scheduler.sourceBytes = scheduler.bytesRead
 }

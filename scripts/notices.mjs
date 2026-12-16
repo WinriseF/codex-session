@@ -25,9 +25,8 @@ for (const pkg of packages.filter((p) => p.source).sort((a, b) => a.name.localeC
     throw Error('Review license for ' + pkg.name)
   const name = pkg.name + ' ' + pkg.version
   lines.push(name + ' — ' + pkg.license)
-  for (const file of pkg.license.includes('Unicode-3.0')
-    ? ['LICENSE-MIT', 'LICENSE-UNICODE']
-    : ['LICENSE-MIT']) {
+  const mit = pkg.name === 'ruzstd' ? 'LICENSE' : pkg.name === 'twox-hash' ? 'LICENSE.txt' : 'LICENSE-MIT'
+  for (const file of pkg.license.includes('Unicode-3.0') ? ['LICENSE-MIT', 'LICENSE-UNICODE'] : [mit]) {
     const body = readFileSync(join(dirname(pkg.manifest_path), file), 'utf8').trimEnd()
     if (!texts.has(body)) texts.set(body, [])
     texts.get(body).push(name + ' / ' + file)

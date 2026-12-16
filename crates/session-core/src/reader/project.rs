@@ -70,6 +70,8 @@ enum Token {
 #[derive(Clone, Default)]
 pub struct Projection {
     pub(super) selection: Selection,
+    pub(super) preserve_headers: bool,
+    pub(super) field_limit: bool,
     stack: Vec<Frame>,
     done: bool,
     kind: FieldValue,
@@ -286,13 +288,22 @@ impl Projection {
                 keep = false;
                 self.token = Token::String { key, keep };
             } else if len > max {
-                if !tool_text {
+                let frame = self.stack.last_mut().ok_or(Syntax)?;
+                if tool_text {
+                    frame
+                        .fields
+                        .insert("_truncated", FieldValue::Scalar(Value::Bool(true)));
+                } else if self.preserve_headers
+                    && frame.scope != Scope::Root
+                    && !(frame.scope == Scope::Payload
+                        && matches!(frame.key, Some("type" | "role")))
+                {
+                    // A timeline-only field overflow must not discard an otherwise
+                    // valid detail header. Continue validating through end of row.
+                    self.field_limit = true;
+                } else {
                     return Err(Invalid::Field);
                 }
-                let frame = self.stack.last_mut().ok_or(Syntax)?;
-                frame
-                    .fields
-                    .insert("_truncated", FieldValue::Scalar(Value::Bool(true)));
                 keep = false;
                 self.token = Token::String { key, keep };
             } else {
@@ -462,6 +473,7 @@ impl Projection {
         self.bytes.clear();
         self.utf8.clear();
         self.done = false;
+        self.field_limit = false;
         self.kind = FieldValue::default();
         self.timestamp = None;
         self.payload = FieldValue::default();

@@ -77,6 +77,10 @@ impl Reader {
         reader
     }
 
+    pub(crate) fn preserve_headers(&mut self) {
+        self.projection.preserve_headers = true;
+    }
+
     pub fn bytes_read(&self) -> u64 {
         self.offset + self.prefix.len() as u64
     }
@@ -154,6 +158,7 @@ impl Reader {
             line_end: self.offset,
         };
         // Commit the line only after validating its tail, including skipped fields.
+        let field_limit = self.projection.field_limit;
         let fields = invalid.map_or_else(|| self.projection.finish(), Err);
         self.projection.reset();
         match fields {
@@ -163,7 +168,7 @@ impl Reader {
                 timestamp,
                 fields: payload,
                 payload: OnceLock::new(),
-                diagnostic: None,
+                diagnostic: field_limit.then_some("JSON_FIELD_LIMIT"),
             }),
             Err(reason) => {
                 let code = match reason {

@@ -608,3 +608,24 @@ test('history byte accounting handles escapes, Unicode, mixed text and raw image
   assert.equal(scan.rows[0].media.length, 4)
   assert.equal(await file.text(), source)
 })
+
+test('timeline field limits preserve valid detail bodies and still reject malformed tails', async () => {
+  const payload = { cwd: 'x'.repeat(70000), ...msg(text).payload }
+  const row = item('message', payload)
+  const input = Buffer.concat([
+    bytes(context, row),
+    Buffer.from('\n' + JSON.stringify(row) + '!\n' + JSON.stringify(msg('next')))
+  ])
+  const { result: r } = await analyzeDetail(input, { shell: false })
+  assert.deepEqual(
+    r.trajectory.filter((e) => e.kind === 'user').map((e) => e.refs[0].line),
+    [2, 4]
+  )
+  assert.deepEqual(
+    r.diagnostics.filter((d) => d.code === 'JSONL_LINE_INVALID').map((d) => d.sourceRef.line),
+    [3]
+  )
+  await assert.rejects(analyzeDetail(input, { shell: false, maxRecordBytes: 1024 }), {
+    code: 'RESOURCE_LIMIT'
+  })
+})

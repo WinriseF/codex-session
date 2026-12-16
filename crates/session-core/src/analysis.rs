@@ -95,9 +95,10 @@ impl Analysis for SummaryAnalysis {
         if self.detail
             && let Some(events) = &mut self.events
         {
-            events.push(
-                serde_json::json!({"source":row.location,"kind":null,"diagnostic":row.diagnostic}),
-            );
+            events.push(serde_json::json!({
+                "source": row.location, "kind": row.kind, "diagnostic": row.diagnostic,
+                "timestamp": row.timestamp(), "sub": row.fields()["type"].as_str()
+            }));
         }
     }
 
@@ -288,6 +289,7 @@ impl Analyzer {
     pub fn with_detail(max_samples: usize, max_diagnostics: usize) -> Self {
         let mut analyzer = Self::with_events(max_samples, max_diagnostics);
         analyzer.state.analysis.detail = true;
+        analyzer.reader.preserve_headers();
         analyzer
     }
 

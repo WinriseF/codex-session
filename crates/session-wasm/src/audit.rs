@@ -2,8 +2,16 @@
 use super::respond;
 use codex_session_core::audit::{archive, command, files, pricing, tools, trajectory};
 use codex_session_core::{Error, audit::search::Search};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
+
+// Plain tokens need neither duplicate strings nor metadata on the wire.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Word<'a> {
+    Plain(&'a str),
+    Complex(command::Token<'a>),
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -98,7 +106,15 @@ pub extern "C" fn audit_v1(len: usize, first: bool, last: bool) -> i32 {
                 }
                 Command::Subcommand(inv) => serde_json::to_writer(out, &inv.subcommand()).unwrap(),
                 Command::Tokenize(s, d) => {
-                    serde_json::to_writer(out, &command::tokenize(&s, &d)).unwrap()
+                    use serde::ser::Serializer;
+                    let words = command::tokenize(&s, &d).into_iter().map(|t| {
+                        if !t.dynamic && !t.quoted && t.raw == t.value {
+                            Word::Plain(t.raw)
+                        } else {
+                            Word::Complex(t)
+                        }
+                    });
+                    serde_json::Serializer::new(out).collect_seq(words).unwrap()
                 }
                 Command::Changes(changes) => {
                     serde_json::to_writer(out, &files::changes(changes)).unwrap()

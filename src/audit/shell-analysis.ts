@@ -207,9 +207,8 @@ function parsedCommand(
   depth: number,
   parentId: string | undefined,
   counter: Counter,
-  partial: boolean,
   inherited?: NodeContext
-): ParsedCommand | undefined {
+) {
   const raw = node.text.trim()
   const tokens = tokenizeCommand(raw, dialect)
   const rawName = nameNode(node, dialect)?.text ?? tokens[0]?.value
@@ -219,7 +218,7 @@ function parsedCommand(
   const dynamic = tokens[index]?.dynamic || /\$|%[^%]+%|![^!]+!/.test(rawName)
   const subcommand = dynamic ? undefined : commandSubcommand(normalizedName, tokens, index)
   const context = nodeContext(node, dialect, inherited)
-  return {
+  const command: ParsedCommand = {
     id: `${processId}:command:${counter.value++}`,
     name: rawName.replace(/^['"]|['"]$/g, ''),
     normalizedName,
@@ -231,9 +230,11 @@ function parsedCommand(
     end: node.endIndex,
     depth,
     parentId,
-    confidence: partial || dynamic ? 'partial' : 'confirmed',
+    confidence: dynamic ? 'partial' : 'confirmed',
     ...context
   }
+  const nested = depth >= 3 ? undefined : nestedShell(tokens, normalizedName, index, subcommand)
+  return { command, nested }
 }
 
 type CommandFragment = { source: string; start: number; inPipeline: boolean }
@@ -418,7 +419,7 @@ function fallbackKnownCommands(
     const normalizedName = normalizeCommandName(value)
     const rawOffset = fragment.source.indexOf(token.raw) + recognized.offset
     const raw = fragment.source.slice(Math.max(rawOffset, 0)).trim()
-    const commandTokens = tokenizeCommand(raw, dialect)
+    const commandTokens = raw === fragment.source ? tokens : tokenizeCommand(raw, dialect)
     const subcommand = recognized.dynamic ? undefined : commandSubcommand(normalizedName, commandTokens, 0)
     commands.push({
       id: `${processId}:command:${counter.value++}`,
@@ -555,26 +556,18 @@ async function extractScript(options: {
     for (const node of root
       .descendantsOfType(commandTypes(options.dialect))
       .sort((left, right) => left.startIndex - right.startIndex)) {
-      const command = parsedCommand(
+      const parsed = parsedCommand(
         node,
         options.dialect,
         options.processId,
         options.depth,
         options.parentId,
         options.counter,
-        partial,
         options.inherited
       )
-      if (!command) continue
+      if (!parsed) continue
+      const { command, nested } = parsed
       commands.push(command)
-      if (partial || options.depth >= 3) continue
-      const tokens = tokenizeCommand(command.raw, options.dialect)
-      const nested = nestedShell(
-        tokens,
-        command.normalizedName,
-        commandIndex(tokens, command.normalizedName),
-        command.subcommand
-      )
       if (!nested) continue
       const children = await extractScript({
         ...options,

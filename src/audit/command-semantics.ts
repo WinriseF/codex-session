@@ -117,7 +117,10 @@ const COMMAND_SUMMARIES: Record<string, string> = {
 
 export function tokenizeCommand(source: string, dialect: ShellDialect): CommandToken[] {
   const run = source.length > 16384 ? auditTask() : smallCommand
-  return run<CommandToken[]>({ tokenize: [source, dialect] })
+  const words = run<(CommandToken | string)[]>({ tokenize: [source, dialect] })
+  return words.map((word) =>
+    typeof word === 'string' ? { value: word, raw: word, quoted: false, dynamic: false } : word
+  )
 }
 
 export function normalizeCommandName(value: string) {

@@ -233,14 +233,17 @@ export function bind(
   }
   function send<T>(entry: Binding['timeline_v1'], json: string): T {
     if (!entry) throw new SessionError('WASM_INIT')
-    const bytes = encoder!.encode(json)
-    if (bytes.length > 64 * 1024 ** 2) throw new SessionError('RESOURCE_LIMIT')
+    // The receiver checks the cumulative UTF-8 length before committing.
+    // Encode directly into each page, including for small shell commands.
+    if (json.length > 64 * 1024 ** 2) throw new SessionError('RESOURCE_LIMIT')
     let length = 0
-    for (let i = 0; i < bytes.length; i += capacity) {
-      const part = bytes.subarray(i, i + capacity)
-      new Uint8Array(wasm.memory.buffer, ptr, part.length).set(part)
-      length = entry(part.length, Number(i === 0), Number(i + part.length === bytes.length))
+    for (let pos = 0; pos < json.length;) {
+      const page = new Uint8Array(wasm.memory.buffer, ptr, capacity)
+      const { read, written } = encoder!.encodeInto(json.slice(pos), page)
+      if (!read) throw new SessionError('WASM_INIT')
+      length = entry(written, Number(pos === 0), Number(pos + read === json.length))
       if (length < 0) break
+      pos += read
     }
     return readResult<T>(length) as T
   }
@@ -250,6 +253,7 @@ export function bind(
     do {
       const page = new Uint8Array(wasm.memory.buffer, ptr, capacity)
       const { read, written } = encoder!.encodeInto(text.slice(pos), page)
+      if (!read && pos < text.length) throw new SessionError('WASM_INIT')
       pos += read
       readResult(wasm.search_field_v1(written, line, Number(pos === text.length)))
     } while (pos < text.length)

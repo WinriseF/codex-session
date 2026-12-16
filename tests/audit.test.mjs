@@ -11,6 +11,7 @@ import {
   estimateApiCost,
   createPatchAnalyzer,
   analyzeShellProcesses,
+  tokenizeCommand,
   verifyCompaction,
   scanSessionCompression,
   prepare,
@@ -508,4 +509,13 @@ test('request boundaries are per turn and previous samples reset only their own 
       ['2026-01-01T00:00:06.000Z', 0, 0, 6, 0.4]
     ]
   )
+})
+
+test('cross-page shell tokens preserve simple, quoted and dynamic source forms', () => {
+  const path = '目录🌳'.repeat(17000)
+  const tokens = tokenizeCommand('cat ' + path + ' "file name" $HOME', 'bash')
+  assert.equal(tokens.length, 4)
+  assert.deepEqual(tokens[1], { raw: path, value: path, dynamic: false, quoted: false })
+  assert.deepEqual(tokens[2], { raw: '"file name"', value: 'file name', dynamic: false, quoted: true })
+  assert.equal(tokens[3].dynamic, true)
 })

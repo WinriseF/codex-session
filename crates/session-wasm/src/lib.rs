@@ -215,6 +215,7 @@ fn receive<T: serde::de::DeserializeOwned>(
             .map_err(|_| Error::Limit);
     }
     if pending.len() + len > 64 * 1024 * 1024 {
+        *pending = Vec::new();
         return Err(Error::Limit);
     }
     pending.extend_from_slice(bytes);

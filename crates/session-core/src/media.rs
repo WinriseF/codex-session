@@ -23,7 +23,7 @@ pub struct Image {
     binary_bytes: u64,
     distance_bytes: Option<u64>,
 }
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
     bytes: u64,
@@ -36,9 +36,27 @@ pub struct Report {
 }
 
 const BLOCK: usize = 8192;
+
+#[derive(Clone, Copy, Default)]
+enum HashMode {
+    #[default]
+    Both,
+    RawOnly,
+    Host {
+        binary: bool,
+    },
+}
+impl HashMode {
+    fn external(self) -> bool {
+        matches!(self, Self::Host { .. })
+    }
+}
+
 #[derive(Default)]
 struct Candidate {
     start: u64,
+    mode: HashMode,
+    page: Vec<u8>,
     raw: Sha256,
     binary: Sha256,
     header: bool,
@@ -90,22 +108,42 @@ impl Candidate {
         let Ok(n) = codec.decode_slice(&self.buffer, &mut bytes) else {
             return false;
         };
-        self.binary.update(&bytes[..n]);
+        match self.mode {
+            HashMode::Both => self.binary.update(&bytes[..n]),
+            HashMode::Host { binary: true } => self.page.extend_from_slice(&bytes[..n]),
+            _ => {}
+        }
         self.decoded += n as u64;
         self.buffer.clear();
         true
     }
-    fn finish(mut self, end: u64) -> Option<Image> {
+    fn raw_bytes(&mut self, bytes: &[u8]) {
+        if !self.mode.external() {
+            self.raw.update(bytes);
+        }
+    }
+    fn finish(mut self, end: u64, emit: &mut impl FnMut(u64, Option<u64>, &[u8])) -> Option<Image> {
         if !self.header || !self.flush(true) || self.decoded == 0 {
             return None;
+        }
+        if self.mode.external() {
+            emit(self.start, Some(end), &self.page)
         }
         Some(Image {
             byte_start: self.start,
             byte_end: end,
             line: 0,
             snapshot: false,
-            raw_sha256: format!("{:x}", self.raw.finalize()),
-            binary_sha256: format!("{:x}", self.binary.finalize()),
+            raw_sha256: if self.mode.external() {
+                String::new()
+            } else {
+                format!("{:x}", self.raw.finalize())
+            },
+            binary_sha256: if matches!(self.mode, HashMode::Both) {
+                format!("{:x}", self.binary.finalize())
+            } else {
+                String::new()
+            },
             binary_bytes: self.decoded,
             distance_bytes: None,
         })
@@ -114,6 +152,7 @@ impl Candidate {
 
 #[derive(Default)]
 struct Images {
+    mode: HashMode,
     quoted: bool,
     // A fixed prefix suffices to recognize media keys. The independent
     // JSON reader remains authoritative for validation and row boundaries.
@@ -163,13 +202,18 @@ impl Images {
                 .extend_from_slice(&bytes[..bytes.len().min(24 - self.key.len())]);
         }
         if let Some(c) = self.current.as_mut() {
-            c.raw.update(bytes);
+            c.raw_bytes(bytes);
             if !c.append(bytes) {
                 self.current = None
             }
         }
     }
-    fn push(&mut self, input: &[u8], offset: u64) -> Result<(), Error> {
+    fn push(
+        &mut self,
+        input: &[u8],
+        offset: u64,
+        mut emit: impl FnMut(u64, Option<u64>, &[u8]),
+    ) -> Result<(), Error> {
         let mut pos = 0;
         for i in memchr3_iter(b'"', b'\\', b'\n', input) {
             if i > pos {
@@ -195,7 +239,7 @@ impl Images {
                 }
                 b'\\' if self.quoted => {
                     if let Some(c) = self.current.as_mut() {
-                        c.raw.update(b"\\")
+                        c.raw_bytes(b"\\")
                     }
                     self.escape = true
                 }
@@ -204,7 +248,7 @@ impl Images {
                     if let Some(image) = self
                         .current
                         .take()
-                        .and_then(|c| c.finish(offset + i as u64))
+                        .and_then(|c| c.finish(offset + i as u64, &mut emit))
                     {
                         if self.found.len() >= 100_000 {
                             return Err(Error::Limit);
@@ -217,6 +261,7 @@ impl Images {
                     self.key.clear();
                     self.current = self.media_value.then(|| Candidate {
                         start: offset + i as u64 + 1,
+                        mode: self.mode,
                         ..Default::default()
                     })
                 }
@@ -232,6 +277,12 @@ impl Images {
                 self.escape = false;
             }
             self.bytes(&input[pos..])
+        }
+        if self.mode.external()
+            && let Some(c) = &mut self.current
+        {
+            emit(c.start, None, &c.page);
+            c.page.clear();
         }
         Ok(())
     }
@@ -262,23 +313,82 @@ impl Scanner {
             ..Default::default()
         }
     }
+    /// Validate Base64 as usual, but CSAR1 only needs byte-exact identities.
+    pub fn for_archive() -> Self {
+        let mut scan = Self::new(true);
+        scan.images.mode = HashMode::RawOnly;
+        scan
+    }
+    /// The host hashes file bytes and the raw/decoded ranges emitted by each page.
+    pub fn with_host_hashes(binary: bool) -> Self {
+        let mut scan = Self::new(true);
+        scan.images.mode = HashMode::Host { binary };
+        scan
+    }
     pub fn push(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        self.push_page(bytes, |_, _, _| {})
+    }
+    pub fn push_page(
+        &mut self,
+        bytes: &[u8],
+        emit: impl FnMut(u64, Option<u64>, &[u8]),
+    ) -> Result<(), Error> {
         if self.offset + bytes.len() as u64 > MAX_SAFE {
             return Err(Error::Overflow);
         }
-        self.hash.update(bytes);
+        if !self.images.mode.external() {
+            self.hash.update(bytes);
+        }
         if let Some(reader) = &mut self.reader {
-            self.images.push(bytes, self.offset)?;
+            self.images.push(bytes, self.offset, emit)?;
             reader.push(bytes, |r| self.images.commit(r))
         }
         self.offset += bytes.len() as u64;
         Ok(())
     }
-    pub fn finish(mut self) -> Report {
+    pub fn finish(self) -> Report {
+        self.report(None)
+    }
+    // Candidate order includes invalid JSON lines until row validation commits.
+    pub fn finish_host(
+        mut self,
+        file: String,
+        hashes: Vec<(String, String)>,
+    ) -> Result<Report, Error> {
+        let HashMode::Host { binary } = self.images.mode else {
+            return Err(Error::Limit);
+        };
+        let valid = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
+        if !valid(&file) || hashes.len() != self.images.found.len() {
+            return Err(Error::Limit);
+        }
+        for (image, (raw, decoded)) in self.images.found.iter_mut().zip(hashes) {
+            if !valid(&raw) || (binary && !valid(&decoded)) {
+                return Err(Error::Limit);
+            }
+            image.raw_sha256 = raw;
+            image.binary_sha256 = decoded;
+        }
+        Ok(self.report(Some(file)))
+    }
+    fn report(mut self, file: Option<String>) -> Report {
         if let Some(reader) = self.reader {
             reader.finish(|r| self.images.commit(r));
         }
         self.images.found.retain(|i| i.line != 0);
+        let sha256 = file.unwrap_or_else(|| format!("{:x}", self.hash.finalize()));
+        // The archive builder already deduplicates across files.
+        if matches!(
+            self.images.mode,
+            HashMode::RawOnly | HashMode::Host { binary: false }
+        ) {
+            return Report {
+                bytes: self.offset,
+                sha256,
+                images: self.images.found,
+                ..Default::default()
+            };
+        }
         let mut raw = HashSet::new();
         let mut previous = HashMap::new();
         let mut duplicate_bytes = 0;
@@ -301,7 +411,7 @@ impl Scanner {
             duplicate_bytes,
             snapshot_bytes,
             bytes: self.offset,
-            sha256: format!("{:x}", self.hash.finalize()),
+            sha256,
             images: self.images.found,
         }
     }

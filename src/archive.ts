@@ -6,6 +6,8 @@ import { SessionError, type WasmSource } from './types.js'
 
 interface Options {
   wasm?: WasmSource
+  /** Force portable SHA-256 even on Node. */
+  hash?: 'auto' | 'wasm'
   signal?: AbortSignal
 }
 export interface ImageOccurrence {
@@ -35,16 +37,56 @@ function invalid(): never {
   throw new SessionError('INVALID_ARCHIVE')
 }
 
+async function nativeHash(options: Options) {
+  if (options.hash === 'wasm' || typeof process === 'undefined' || !process.versions?.node) return
+  const name = 'node:crypto'
+  const crypto: typeof import('node:crypto') = await import(name)
+  return () => crypto.createHash('sha256')
+}
+
+// Consume Rust-validated ranges synchronously, before the next page may
+// invalidate either view. An abandoned partial URI never contributes a digest.
+function pageHashes(hash: () => import('node:crypto').Hash, binary: boolean) {
+  const file = hash()
+  const pairs: [string, string][] = []
+  let current: { start: number; raw: ReturnType<typeof hash>; decoded?: ReturnType<typeof hash> } | undefined
+  let offset = 0
+  function push(bytes: Uint8Array, page?: DataView) {
+    file.update(bytes)
+    if (!page) return
+    for (let i = 0; i < page.byteLength;) {
+      const start = page.getFloat64(i, true),
+        end = page.getFloat64(i + 8, true),
+        size = page.getUint32(i + 16, true)
+      i += 20
+      if (current?.start !== start) current = { start, raw: hash(), decoded: binary ? hash() : undefined }
+      current.raw.update(bytes.subarray(Math.max(start - offset, 0), end ? end - offset : undefined))
+      if (size) current.decoded?.update(new Uint8Array(page.buffer, page.byteOffset + i, size))
+      if (end) {
+        pairs.push([current.raw.digest('hex'), current.decoded?.digest('hex') ?? ''])
+        current = undefined
+      }
+      i += size
+    }
+    offset += bytes.length
+  }
+  return { push, pairs, finish: () => file.digest('hex') }
+}
+
 async function scanner(options: Options) {
   const engine = bind(await loadModule(options), {}, 'database')
   const signal = options.signal ?? new AbortController().signal
-  async function scan<T>(blob: Blob, images: boolean): Promise<T> {
+  const native = engine.mediaPage && (await nativeHash(options))
+  async function scan<T>(blob: Blob, mode: 'inspect' | 'archive' | 'verify'): Promise<T> {
+    const images = mode !== 'verify'
     check(signal)
+    const hashes = native && pageHashes(native, mode === 'inspect')
     let first = true
     const scheduler = createScheduler()
     function feed(bytes?: Uint8Array): undefined {
       if (bytes) {
-        engine.media(bytes, first, images)
+        if (hashes) hashes.push(bytes, images ? engine.mediaPage!(bytes, first) : undefined)
+        else engine.media(bytes, first, images)
         first = false
       }
     }
@@ -52,12 +94,18 @@ async function scanner(options: Options) {
       for await (const _ of pump(
         { input: blob, compression: 'none' },
         signal,
-        { capacity: engine.capacity, feed },
+        { capacity: !images && hashes ? 1024 ** 2 : engine.capacity, feed },
         scheduler
       ))
         throw new SessionError('WASM_RUNTIME')
       check(signal)
       if (scheduler.bytesRead !== blob.size) throw new SessionError('INPUT_READ')
+      if (hashes) {
+        const sha256 = hashes.finish()
+        if (!images) return { sha256 } as T
+        if (first) engine.mediaPage!(new Uint8Array(), true)
+        return engine.archive<T>({ digests: [sha256, hashes.pairs] })
+      }
       const result = engine.media<T>(undefined, first, images)
       if (!result) throw new SessionError('WASM_RUNTIME')
       return result
@@ -69,7 +117,7 @@ async function scanner(options: Options) {
   return { scan, archive: engine.archive }
 }
 export async function scanImages(blob: Blob, options: Options = {}) {
-  return (await scanner(options)).scan<Images>(blob, true)
+  return (await scanner(options)).scan<Images>(blob, 'inspect')
 }
 
 type Entry = { id: string; size: number; sha256: string; parts: number[] }
@@ -87,7 +135,7 @@ export async function createArchive(inputs: readonly ArchiveSource[], options: O
   for (const { id, blob } of inputs) {
     if (typeof id !== 'string' || !id.length || id.length > 4096 || /[\uD800-\uDFFF]/u.test(id)) invalid()
     archive({ add: id })
-    const ranges = await scan<[number, number][]>(blob, true)
+    const ranges = await scan<[number, number][]>(blob, 'archive')
     for (const [from, to] of ranges) parts.push(blob.slice(from, to))
   }
   const { prefix, ...stats } = archive<Package>('finish')
@@ -128,7 +176,7 @@ export async function restoreArchive(
   const restored: ArchiveSource[] = []
   for (const file of plan.files) {
     const blob = new Blob(file.parts.map((index) => parts[index]))
-    if ((await scan<ImageReport>(blob, false)).sha256 !== file.sha256) invalid()
+    if ((await scan<Pick<ImageReport, 'sha256'>>(blob, 'verify')).sha256 !== file.sha256) invalid()
     restored.push({ id: file.id, blob })
   }
   return restored

@@ -37,3 +37,21 @@ for (const [label, encode, decode] of [
 const restored = await restoreArchive(archive.blob)
 assert.deepEqual(Buffer.from(await restored[0].blob.arrayBuffer()), raw)
 console.table(sizes)
+
+// Keep construction, restore verification and source generation separate.
+const { scanImages } = await import('../dist/index.js')
+const reports = []
+for (const hash of ['wasm', 'auto']) {
+  const t = performance.now()
+  const scan = await scanImages(input, { hash })
+  const build = performance.now()
+  const pack = await createArchive([{ id: 'one', blob: input }], { hash })
+  const restore = performance.now()
+  const [item] = await restoreArchive(pack.blob, { hash })
+  const end = performance.now()
+  assert.deepEqual(Buffer.from(await item.blob.arrayBuffer()), raw)
+  assert.deepEqual(Buffer.from(await pack.blob.arrayBuffer()), packed)
+  if (reports.length) assert.deepEqual(scan, reports[0])
+  reports.push(scan)
+  console.log(hash, { scanMs: build - t, packMs: restore - build, restoreMs: end - restore })
+}

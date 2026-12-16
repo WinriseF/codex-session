@@ -186,3 +186,39 @@ test('Rust archive planner keeps legacy CSAR1 byte layout and ordered references
     files.map((_, i) => String(i))
   )
 })
+
+test('native and portable digests agree across partial, invalid and abandoned images', async () => {
+  const images = [
+    url,
+    url + '!',
+    'data:image/png;base64,YQ',
+    'data:image/png;base64,////',
+    'data:image/png;base64,YQ=='
+  ]
+  const data = [
+    row(url) + '!',
+    JSON.stringify({ type: 'response_item', payload: { images } }).replaceAll('/', '\\/'),
+    row(url),
+    row(url, 'compacted').slice(0, -30)
+  ].join('\n')
+  const source = new Blob([data])
+  const portable = { hash: 'wasm' }
+  const expected = await scanImages(source, portable)
+  assert.equal(expected.images.length, 5)
+  assert.deepEqual(await scanImages(source), expected)
+  const input = [
+    { id: 'test', blob: source },
+    { id: 'empty', blob: new Blob([]) }
+  ]
+  const a = await createArchive(input),
+    b = await createArchive(input, portable)
+  assert.deepEqual(await a.blob.arrayBuffer(), await b.blob.arrayBuffer())
+  for (const [pack, options] of [
+    [a, portable],
+    [b, {}]
+  ]) {
+    const restored = await restoreArchive(pack.blob, options)
+    assert.equal(await restored[0].blob.text(), data)
+    assert.equal(restored[1].blob.size, 0)
+  }
+})

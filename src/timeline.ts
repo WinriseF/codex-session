@@ -20,7 +20,7 @@ type ToolCall = { name: string; input?: unknown }
 export interface TimelineOptions {
   wasm?: WasmSource
   /** Static analysis only. Never execute source taken from a log. */
-  decodeExec?: (source: string, id: string) => readonly ToolCall[]
+  decodeExec?: false | ((source: string, id: string) => readonly ToolCall[])
   day?: (timestamp: string) => string | undefined
   project?: (cwd?: string | null) => string
 }
@@ -65,6 +65,7 @@ export interface TimelineAnalysis {
   toolDurationMs: number
   observedToolMs: number
   truncatedFields: number
+  execCount: number
   opaqueExecs: number
   sizeBytes: number
 }
@@ -109,6 +110,7 @@ export interface TimelineImport {
   stepCount: number
   turnCount: number
   truncatedFields: number
+  execCount: number
   opaqueExecs: number
   unlinkedResults: number
   unlinkedContinuations: number
@@ -216,7 +218,7 @@ const continuation = (name: string) =>
 function evidence(
   row: Row,
   options: TimelineOptions,
-  stats: { truncatedFields: number; opaqueExecs: number }
+  stats: Pick<TimelineAnalysis, 'truncatedFields' | 'execCount' | 'opaqueExecs'>
 ) {
   const p = object(row.payload)
   const type = text(p.type) ?? ''
@@ -265,8 +267,11 @@ function evidence(
   const input = p.arguments ?? p.input ?? p.params
   let calls: readonly ToolCall[] = [{ name, input }]
   if (type === 'custom_tool_call' && name.toLowerCase() === 'exec') {
+    stats.execCount++
     const nested =
-      typeof input === 'string' ? options.decodeExec?.(input, call ?? String(row.source.sequence)) : undefined
+      typeof input === 'string' && options.decodeExec
+        ? options.decodeExec(input, call ?? String(row.source.sequence))
+        : undefined
     if (nested?.length) calls = nested
     else stats.opaqueExecs++
   }
@@ -415,6 +420,13 @@ function validateFilter(filter: TimelineFilter) {
 /** Keep the index in one Worker. Analysis and cache restoration share the same query path. */
 export async function createTimeline(options: TimelineOptions = {}) {
   const module = await loadModule(options, true)
+  if (options.decodeExec === undefined) {
+    try {
+      options = { ...options, decodeExec: (await import('./exec.js')).decodeExec }
+    } catch {
+      throw new SessionError('WASM_INIT')
+    }
+  }
   const exports = new Set(
     WebAssembly.Module.exports(module)
       .filter((e) => e.kind === 'function')
@@ -441,7 +453,7 @@ export async function createTimeline(options: TimelineOptions = {}) {
       weight = 0
     const controller = new AbortController()
     const events: unknown[] = []
-    const stats = { truncatedFields: 0, opaqueExecs: 0 }
+    const stats = { truncatedFields: 0, execCount: 0, opaqueExecs: 0 }
     let parser: ReturnType<typeof bind> | undefined = bind(module, opts, 'events', (row) => {
       const event = evidence(row as Row, options, stats)
       if (event) {
@@ -518,7 +530,7 @@ export async function createTimeline(options: TimelineOptions = {}) {
             output: s.usage.output
           }))
           const analysis = command<
-            Omit<TimelineAnalysis, 'summary' | 'sizeBytes' | 'truncatedFields' | 'opaqueExecs'>
+            Omit<TimelineAnalysis, 'summary' | 'sizeBytes' | 'truncatedFields' | 'execCount' | 'opaqueExecs'>
           >({ analyze: { events, samples } })
           const answer = { ...analysis, ...stats, summary, sizeBytes: size + scheduler.sourceBytes }
           if (live) {
@@ -577,7 +589,7 @@ export async function createTimeline(options: TimelineOptions = {}) {
           check(signal)
           command<void>({ put: file })
           const { bytesRead, recordCount, invalidRecords, tokenUsage } = a.summary
-          const { truncatedFields, opaqueExecs, unlinkedResults, unlinkedContinuations } = a
+          const { truncatedFields, execCount, opaqueExecs, unlinkedResults, unlinkedContinuations } = a
           reports.push({
             sourceId: id,
             sizeBytes,
@@ -587,6 +599,7 @@ export async function createTimeline(options: TimelineOptions = {}) {
             stepCount: a.requests.length,
             turnCount: a.turns.length,
             truncatedFields,
+            execCount,
             opaqueExecs,
             unlinkedResults,
             unlinkedContinuations,

@@ -367,3 +367,65 @@ test('a stalled follower cannot race a clear or replacement', async () => {
   db.clear()
   db.dispose()
 })
+
+test('built-in static exec decoder sees call sites without evaluating logged statements', async () => {
+  const db = await createTimeline()
+  const program = [
+    'throw new Error("must never execute")',
+    'const ignored = () => tools.hidden()',
+    'const sample = "tools.also_hidden()"',
+    'await Promise.all([1,2].map(n => tools.exec_command({cmd:n})))',
+    'await tools["read_file"]({path:"ignored"})',
+    '// tools.comment()'
+  ].join(';\n')
+  const data = bytes(
+    context(),
+    item(1, 'custom_tool_call', { name: 'exec', input: program, call_id: 'a' }),
+    result(4, 'a', {}),
+    step(5)
+  )
+  const a = await db.analyze(data)
+  assert.equal(a.opaqueExecs, 0)
+  assert.deepEqual(a.executions[0].names, ['exec_command', 'read_file'])
+  assert.equal(a.requests[0].toolExecutionCount, 1)
+  const plain = await createTimeline({ decodeExec: false })
+  assert.equal((await plain.analyze(data)).opaqueExecs, 1)
+  plain.dispose()
+  for (const input of [
+    'tools[dynamicName]()',
+    'const tools={}; tools.fake()',
+    'tools.malformed(',
+    'function unused(){ tools.hidden() }',
+    'items.map(tools=>tools.shadowed())'
+  ]) {
+    const a = await db.analyze(
+      bytes(context(), item(1, 'custom_tool_call', { name: 'exec', input, call_id: 'a' }), step(5))
+    )
+    assert.equal(a.opaqueExecs, 1)
+    assert.deepEqual(a.executions[0].names, ['exec'])
+  }
+  db.dispose()
+})
+
+test('the static decoder binds a literal continuation handle among parallel commands', async () => {
+  const db = await createTimeline()
+  const data = bytes(
+    context(),
+    call(1, 'one'),
+    result(2, 'one', { session_id: 11 }),
+    call(3, 'two'),
+    result(4, 'two', { session_id: 22 }),
+    item(5, 'custom_tool_call', {
+      name: 'exec',
+      input: 'await tools.write_stdin({session_id:11,chars:""})',
+      call_id: 'continue'
+    }),
+    result(8, 'continue', 'Process exited with code 0'),
+    step(10)
+  )
+  const a = await db.analyze(data)
+  assert.equal(a.executions.length, 2)
+  assert.equal(a.executions[0].end, Date.parse(stamp(8)))
+  assert.equal(a.executions[1].end, Date.parse(stamp(4)))
+  db.dispose()
+})

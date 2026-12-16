@@ -28,6 +28,8 @@ try {
     'CHANGELOG.md',
     'README.md',
     'README.zh-CN.md',
+    'dist/acorn.js',
+    'dist/exec.js',
     'dist/zstd.wasm',
     'dist/session.wasm'
   ]) {
@@ -36,7 +38,7 @@ try {
   for (const { path } of pack.files) {
     assert.match(
       path,
-      /^(dist\/(index|types|input|database|compression|timeline|archive|wasm)\.(js|d\.ts)|dist\/(session|zstd)\.wasm|examples\/worker\/(index\.html|worker\.js)|README(\.zh-CN)?\.md|(GOALS|ROADMAP|CONTRIBUTING|CHANGELOG)\.md|docs\/(api|architecture|validation|migration|guide\.en)\.md|package\.json|LICENSE|THIRD_PARTY_NOTICES\.txt)$/
+      /^(dist\/(index|types|input|database|compression|timeline|archive|wasm|exec)\.(js|d\.ts)|dist\/acorn\.js|dist\/(session|zstd)\.wasm|examples\/worker\/(index\.html|worker\.js)|README(\.zh-CN)?\.md|(GOALS|ROADMAP|CONTRIBUTING|CHANGELOG)\.md|docs\/(api|architecture|validation|migration|guide\.en)\.md|package\.json|LICENSE|THIRD_PARTY_NOTICES\.txt)$/
     )
   }
   writeFileSync(join(cwd, 'package.json'), '{"type":"module","private":true}')
@@ -127,6 +129,8 @@ try {
           const trace=await inspectTrace(new Blob([JSON.stringify({type:'event_msg',payload:{type:'user_message',message:'hello'}})]),{query:'HELLO'})
           if(trace.messages[0].source.line!==1) throw Error('trace search')
           const timeline = await createTimeline()
+          const nested=await timeline.analyze(new Blob([JSON.stringify({type:'response_item',payload:{type:'custom_tool_call',name:'exec',input:'await tools.read_file({})'}})]))
+          if(nested.execCount!==1||nested.executions[0].names[0]!=='read_file')throw Error('exec')
           timeline.put(timelineFile('one',await timeline.analyze(file)))
           if(timeline.query().total.total!==150)throw Error('timeline')
           const [report]=await timeline.import([{sourceId:'two',input:file}])

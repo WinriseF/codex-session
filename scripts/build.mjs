@@ -51,3 +51,5 @@ mkdirSync('dist', { recursive: true })
 const release = join(process.env.CARGO_TARGET_DIR || 'target', target, 'release')
 copyFileSync(join(release, 'codex_session_wasm.wasm'), 'dist/session.wasm')
 copyFileSync(join(release, 'codex_session_compression.wasm'), 'dist/zstd.wasm')
+// Only the optional timeline decoder imports this ESM asset.
+copyFileSync('node_modules/acorn/dist/acorn.mjs', 'dist/acorn.js')

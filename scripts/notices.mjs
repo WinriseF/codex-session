@@ -7,9 +7,9 @@ const { packages } = JSON.parse(
 )
 const texts = new Map()
 const lines = [
-  'Third-party notices for the Rust workspace',
+  'Third-party notices for the SDK',
   '',
-  'Includes Cargo build dependencies. Node development tools are excluded from the SDK.',
+  'Includes Cargo build dependencies and the bundled Acorn ESM module.',
   'The Rust standard library is distributed under MIT or Apache-2.0 with exceptions.',
   'See share/doc/rust/COPYRIGHT-library.html in the corresponding Rust toolchain.',
   '',
@@ -39,6 +39,14 @@ for (const pkg of packages.filter((p) => p.source).sort((a, b) => a.name.localeC
   }
 }
 for (const [body, names] of texts) lines.push('', '='.repeat(72), ...names, '', body)
+const { version } = JSON.parse(readFileSync('node_modules/acorn/package.json', 'utf8'))
+lines.push(
+  '',
+  '='.repeat(72),
+  'Acorn ' + version + ' / LICENSE',
+  '',
+  readFileSync('node_modules/acorn/LICENSE', 'utf8').trimEnd()
+)
 const file = 'THIRD_PARTY_NOTICES.txt'
 const content = lines.join('\n') + '\n'
 if (process.argv.includes('--write')) writeFileSync(file, content)

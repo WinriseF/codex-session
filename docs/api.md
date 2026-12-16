@@ -10,6 +10,9 @@
 | --- | --- | --- |
 | `createEngine` | 初始化运行时 | 可传 WASM 字节、模块或宿主指定地址。默认使用包内资源，允许离线运行 |
 | `createSessionDatabase` | 在同一个 WASM 实例内保存多个文件的摘要 | 串行导入，按条件查询，明细分页，支持删除与清空 |
+| `createTimeline` | 单遍生成时间线、常驻查询和文件排行 | 可直接导入，也可从缓存恢复 |
+| `inspectTrace`、`indexedRecords` | 定位消息、文件证据及原始记录 | 前者接收流，后者按需读取解压后的 Blob |
+| `scanImages`、`createArchive`、`restoreArchive` | 统计并共享重复图片原文 | 使用 Blob 切片，恢复前校验 |
 | `createSessionTail` | 对单个只追加来源持续更新摘要 | 保留解析状态，调用方提供连续的增量字节，使用完毕后 dispose |
 | `summarizeMany` | 批量获取独立输入的摘要 | 顶层异步生成器，默认同时处理两个输入，按完成顺序返回原下标和结果 |
 | `engine.summarize` | 分析一个输入 | 返回摘要、用量来源、完整性和诊断。默认不返回正文或媒体 |
@@ -180,13 +183,14 @@ try {
 
 ## 时间线分析与常驻筛选
 
-使用 `createTimeline({ day, project, decodeExec })` 建立独立的时间线索引。默认按运行环境本地日期及规范化工作目录分组。可提供日期、项目回调或静态 exec 语法分析器。禁止执行日志代码。普通 `createSessionDatabase` 保留精确目录匹配和轻量分组索引，日期筛选使用时间线接口。
+使用 `createTimeline({ day, project, decodeExec })` 建立独立的时间线索引。默认按运行环境本地日期及规范化工作目录分组。可提供日期和项目回调。禁止执行日志代码。普通 `createSessionDatabase` 保留精确目录匹配和轻量分组索引，日期筛选使用时间线接口。
 
+- `createTimeline()` 默认动态加载随包提供的 Acorn 解析 exec 源码。传入 `decodeExec: false` 可禁用，传入自定义静态解析函数可覆盖。普通摘要和轻量数据库不会加载 Acorn。execCount 是外层 exec 记录数，opaqueExecs 是无法识别内层调用的记录数，后者只计外层执行。直接的 tools.name、字面量下标、立即调用的函数及 map、flatMap、forEach 内联回调按语法位置统计，不推断分支或循环实际运行次数。每段最多 1024 处，单个名称最多 1024 个 JS 字符。变量别名、运行时计算的成员名及普通函数体可能无法识别。不能从静态命中推断操作成功。
 - `await timeline.import([{sourceId, input, sizeBytes}])` 按顺序打开输入，逐文件原子替换。返回每个文件的物理大小、解压字节数、记录数、步骤数、回合数和诊断计数。complete 仅表示用量对账完整性，工具投影另看 truncatedFields 等字段。sizeBytes 可省略，默认取实际输入字节数。支持输入工厂、取消、进度及样本上限。失败时保留之前已提交的文件和当前文件的旧版。导入期间查询可见已提交的结果，其他写请求返回 ENGINE_BUSY。
 - `timeline.query(filter).storage` 和 `timeline.storageRanking({...filter, offset, limit})` 使用同一组选中文件。统计口径及分页限制与常驻数据库相同，支持日期范围。日期必须有效且起点不能晚于终点。
 - `await timeline.analyze(file)` 单遍分析用量、工具批次、关联来源、步骤窗口和回合。工具结果可先于调用到达，续接任务优先匹配显式标识，未提供标识时只关联同回合唯一运行中的命令。共享批次仅有一份耗时。缺少显式耗时时尝试通过时间戳关联，无法确定则保留 null。超长工具正文字段按 256 KiB 上限跳过，检查 truncatedFields、opaqueExecs 和 unlinkedContinuations 决定是否回退。
 - `timeline.put(timelineFile(id, analysis))` 提交或替换文件，也可用缓存中的 TimelineFile 恢复。单文件关联最多收集 25 万条事件，事件 JSON 字符总量上限为 48 × 1024²。单次命令上限 64 MiB，索引按编码大小限 128 MiB、最多一万个文件。调用 `query({ dateFrom, dateTo, project, model, minBytes, maxBytes })` 按闭区间日期查询，字节上界不含，未分配量只在未指定日期、模型及项目时加入。分位数由命中的原始样本重算。文件按时间跨度入选，每个命中文件只计算一次存储量。
-- `timeline.follow(id)` 为已验证只追加的来源保留一个解析实例。按已解压偏移调用 `append(offset, suffix)`，解析末行快照并原子替换索引。不要让多个写入者共用同一 ID。对账和关联仍基于已收集的全部证据。读取失败后丢弃跟踪器并重建。跟踪器与时间线各自调用 dispose。
+- `timeline.follow(id)` 为已验证只追加的来源保留一个解析实例。按已解压偏移调用 `append(offset, suffix)`，解析末行快照并原子替换索引。不要让多个写入者共用同一 ID。对账和关联仍基于已收集的全部证据。读取失败后丢弃跟踪器并重建。跟踪器与时间线各自调用 dispose。追加期间其他写请求返回 ENGINE_BUSY。若首条无换行记录被后缀破坏且无其他可识别记录，撤销该跟踪器的临时摘要，返回 null。
 - `decodeInput(input, { signal })` 逐块返回独立字节数组，用于需要按解压偏移读取的详情快照。对任意外部归档建议显式设置 maxDecodedBytes。
 
 ## 按需读取与原件归档

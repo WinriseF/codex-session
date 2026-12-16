@@ -8,7 +8,7 @@
 
 ## 三步体验
 
-准备 rustup、Node.js 24 和 npm 11，在仓库根目录运行
+准备 rustup、支持 wasm32 的 Clang、Node.js 24 和 npm 11，在仓库根目录运行
 
 ```sh
 npm ci

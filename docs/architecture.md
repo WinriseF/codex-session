@@ -9,6 +9,8 @@
         │                      │
         └──── TypeScript 输入适配器 ────┘
                       │  有界字节块、进度、取消
+              可选流式解压（平台或 zstd.wasm）
+                      │
               session-wasm 绑定
                       │
               session-core（Rust）
@@ -16,7 +18,7 @@
                 ├─ 元数据与 Token 对账
                 ├─ 记录位置与诊断
                 ├─ 常驻摘要与跨文件聚合
-                └─ 可选分析器（后续）
+                └─ 按需统计文件构成与显式耗时
                       │  汇总结果、分批索引
              调用方的 UI / CLI / 数据库
 ```
@@ -27,7 +29,7 @@
 | --- | --- |
 | `codex-session-core`（`crates/session-core`） | 原生 Rust 库，负责流式读取、元数据、Token 对账和诊断。可独立测试，不依赖浏览器、文件路径、系统时钟或网络 |
 | `codex-session-wasm`（`crates/session-wasm`） | 依赖核心库，编译成 `session.wasm`，负责实例状态、缓冲区、结果编码和错误转换 |
-| `codex-session-compression` | 单独生成 `zstd.wasm`，按完整块解压并在帧尾核对大小和可用校验和 |
+| `codex-session-compression` | 单独生成 `zstd.wasm`，Rust 通过 zstd-safe 调用 libzstd，解压、检查帧边界及校验和。每个实例保留 256 KiB 输入区和 128 KiB 输出区，窗口上限 8 MiB |
 | `@winrisef/codex-session` | 一个 npm 包，包含 WASM、TypeScript 声明和 JS 运行时代码，负责输入适配、资源加载、调度和取消 |
 
 M3 的工具、性能和聚合计算优先放在 `session-core` 内的独立模块，原生 Rust 和 WASM 共享统计规则。需要隔离可选依赖或独立复用时再评估拆分 crate。桌面浏览器建议在独立 Worker 中执行。

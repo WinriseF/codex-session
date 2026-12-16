@@ -117,3 +117,27 @@ test('WASM verifies frame checksums, size and end-of-stream across chunk boundar
   assert.equal((await engine.summarize({ compression: 'none', input: file })).recordCount, 4)
   engine.dispose()
 })
+
+test('WASM drains exact output pages and verifies the last frame before committing', async () => {
+  const { decode } = await import('../dist/compression.js')
+  const zstdWasm = await WebAssembly.compile(readFileSync('dist/zstd.wasm'))
+  const signal = new AbortController().signal
+  async function unpack(bytes, width) {
+    const parts = []
+    const input = splits(bytes, width)
+    for await (const part of decode(input, { input, compression: 'zstd', zstdWasm }, signal))
+      parts.push(Buffer.from(part))
+    return Buffer.concat(parts)
+  }
+  const block = 128 * 1024
+  for (const length of [block - 1, block, block + 1, 8 * block]) {
+    const raw = Buffer.alloc(length, 97)
+    const packed = Buffer.concat([zstd(Buffer.alloc(0)), zstd(raw), zstd(sample)])
+    for (const width of [1, packed.length])
+      assert.deepEqual(await unpack(packed, width), Buffer.concat([raw, sample]))
+    await assert.rejects(unpack(packed.subarray(0, -1), 1), { code: 'DECOMPRESSION_FAILED' })
+  }
+  await assert.rejects(unpack(Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0, 112, 0, 0, 0]), 1), {
+    code: 'RESOURCE_LIMIT'
+  })
+})

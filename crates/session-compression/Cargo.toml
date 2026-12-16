@@ -9,4 +9,4 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-ruzstd = "0.9.1"
+zstd-safe = { version = "8.4", default-features = false }

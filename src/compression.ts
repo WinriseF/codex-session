@@ -50,7 +50,7 @@ async function* zstd(chunks: AsyncIterable<Uint8Array>, signal: AbortSignal, sou
     if (typeof createZstdDecompress === 'function') {
       const { Readable, pipeline }: typeof import('node:stream') = await import(streams)
       const decoder = createZstdDecompress({
-        chunkSize: 256 * 1024,
+        chunkSize: 1024 * 1024,
         params: { [constants.ZSTD_d_windowLogMax]: 23 }
       })
       const src = Readable.from(chunks, { objectMode: false, signal })

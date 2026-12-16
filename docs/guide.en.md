@@ -12,7 +12,7 @@ Only share synthetic fixtures. Even a summary can contain working directories, r
 
 ## Streaming compression
 
-Named Files ending in `.jsonl.gz` or `.jsonl.zst` are detected automatically. Wrap streams and buffers as `{ input: stream, compression: 'zstd', maxDecodedBytes: 1024 ** 3 }` or choose `gzip`. Use `none` to override an already decoded File. The optional byte limit applies to each decoded input. Browser Zstd loads `zstd.wasm` lazily. Node 24 prefers native Zstd. Set `zstdWasm` on the wrapper to supply a trusted decoder URL, module or bytes. Zstd accepts concatenated frames with windows up to 8 MiB and no external dictionaries. Gzip uses DecompressionStream.
+Named Files ending in `.jsonl.gz` or `.jsonl.zst` are detected automatically. Wrap streams and buffers as `{ input: stream, compression: 'zstd', maxDecodedBytes: 1024 ** 3 }` or choose `gzip`. Use `none` to override an already decoded File. The optional byte limit applies to each decoded input. Browser Zstd loads `zstd.wasm` lazily. Node 24 prefers native Zstd. For large local archives, try a read stream with `highWaterMark: 1024 * 1024`. Each active Node decoder uses a 1 MiB output buffer. Set `zstdWasm` on the wrapper to supply a trusted decoder URL, module or bytes. Zstd accepts concatenated frames with windows up to 8 MiB and no external dictionaries. Gzip uses DecompressionStream.
 
 Database storage uses physical input bytes by default. Offsets and progress use decoded bytes. Each append needs a complete compressed stream. Corrupt input can raise `DECOMPRESSION_FAILED` after earlier scan batches have been delivered. Wait for successful completion before committing scan results.
 

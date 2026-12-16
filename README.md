@@ -8,7 +8,7 @@ Read Codex rollout JSONL locally in Node.js or a desktop browser Worker. Reconci
 
 ## Run the demo
 
-From a checkout with rustup, Node.js 24 and npm 11, run
+From a checkout with rustup, Clang with wasm32 support, Node.js 24 and npm 11, run
 
 ```sh
 npm ci

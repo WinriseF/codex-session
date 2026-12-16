@@ -31,6 +31,7 @@ jobs:
         run: |
           rustup show active-toolchain
           rustup component add clippy rustfmt
+          cargo fetch --locked
           npm install --global npm@11.19.1
           npm ci
           ./node_modules/.bin/playwright install --with-deps chromium

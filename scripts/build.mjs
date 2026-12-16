@@ -26,9 +26,26 @@ const flags = [
   '--remap-path-prefix=' + cargoHome + '=cargo',
   '--remap-path-prefix=' + process.cwd() + '=workspace'
 ].filter(Boolean)
+// Apple ar cannot index the WebAssembly objects produced by clang.
+// Use rustup's matching LLVM tools unless a cross-archiver was supplied.
+const rustc = (...args) => execFileSync('rustc', args, { encoding: 'utf8' }).trim()
+const host = rustc('-vV').match(/^host: (.+)$/m)[1]
+const archiver = join(
+  rustc('--print', 'sysroot'),
+  'lib',
+  'rustlib',
+  host,
+  'bin',
+  process.platform === 'win32' ? 'llvm-ar.exe' : 'llvm-ar'
+)
 execFileSync('cargo', args, {
   stdio: 'inherit',
-  env: { ...process.env, CARGO_ENCODED_RUSTFLAGS: flags.join('\x1f') }
+  env: {
+    CC_wasm32_unknown_unknown: 'clang',
+    AR_wasm32_unknown_unknown: archiver,
+    ...process.env,
+    CARGO_ENCODED_RUSTFLAGS: flags.join('\x1f')
+  }
 })
 mkdirSync('dist', { recursive: true })
 const release = join(process.env.CARGO_TARGET_DIR || 'target', target, 'release')

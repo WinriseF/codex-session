@@ -1,13 +1,9 @@
-//! Bounded streaming Zstandard adapter. One decoder per WASM instance.
-//! A call consumes complete blocks and returns at most one output page.
+//! One bounded Zstd stream per decoder. libzstd owns frame and checksum validation.
 #![forbid(unsafe_code)]
+use zstd_safe::{DCtx, DParameter, InBuffer, OutBuffer, is_error_kind, zstd_sys::ZSTD_ErrorCode};
 
-use ruzstd::decoding::{BlockDecodingStrategy, FrameDecoder};
-
-use std::io::Read;
-
-const BLOCK: usize = 128 * 1024;
-const WINDOW: u64 = 8 * 1024 * 1024;
+const PAGE: usize = 128 * 1024;
+const WINDOW_LOG_MAX: u32 = 23; // 8 MiB
 
 #[derive(Debug, PartialEq)]
 pub(super) enum Failure {
@@ -15,162 +11,74 @@ pub(super) enum Failure {
     Limit,
 }
 
-#[derive(Default)]
-struct Frame {
-    checksum: bool,
-    has_size: bool,
-    emitted: u64,
-}
-
 pub(super) struct Decoder {
-    codec: FrameDecoder,
+    codec: DCtx<'static>,
     pub(super) input: Vec<u8>,
     pub(super) output: Vec<u8>,
-    start: usize,
     pub(super) end: usize,
-    frame: Option<Frame>,
-    completed: bool,
-    skip: u32,
+    start: usize,
+    boundary: bool,
 }
 
 impl Default for Decoder {
     fn default() -> Self {
-        let mut codec = FrameDecoder::new();
-        codec.set_max_window_size(WINDOW);
+        let mut codec = DCtx::create();
+        codec
+            .set_parameter(DParameter::WindowLogMax(WINDOW_LOG_MAX))
+            .unwrap();
         Self {
             codec,
-            input: vec![0; 2 * BLOCK],
-            output: vec![0; BLOCK],
-            start: 0,
+            input: vec![0; 2 * PAGE],
+            output: vec![0; PAGE],
             end: 0,
-            frame: None,
-            completed: false,
-            skip: 0,
+            start: 0,
+            boundary: false,
         }
     }
 }
 
 impl Decoder {
-    // RFC 8878, section 3.1.1. Never hand the codec a partial block.
     pub(super) fn advance(&mut self, added: usize, eof: bool) -> Result<usize, Failure> {
-        use Failure::*;
         if added > self.input.len() - self.end {
-            return Err(Invalid);
+            return Err(Failure::Invalid);
         }
         self.end += added;
-        let mut written = 0;
-        while written < BLOCK {
-            let bytes = &self.input[self.start..self.end];
-            if self.skip != 0 {
-                let n = bytes.len().min(self.skip as usize);
-                if n == 0 {
-                    break;
-                }
-                self.start += n;
-                self.skip -= n as u32;
-                continue;
-            }
-            if let Some(frame) = &mut self.frame {
-                if self.codec.can_collect() > 0 {
-                    let n = self
-                        .codec
-                        .read(&mut self.output[written..])
-                        .map_err(|_| Invalid)?;
-                    if n == 0 {
-                        return Err(Invalid);
+        let mut src = InBuffer::around(&self.input[..self.end]);
+        src.pos = self.start;
+        let size = self.output.len();
+        let mut dest = OutBuffer::around(self.output.as_mut_slice());
+        while dest.pos() < size && src.pos < self.end {
+            let before = (src.pos, dest.pos());
+            let remaining = self
+                .codec
+                .decompress_stream(&mut dest, &mut src)
+                .map_err(|code| {
+                    if is_error_kind(
+                        code,
+                        ZSTD_ErrorCode::ZSTD_error_frameParameter_windowTooLarge,
+                    ) {
+                        Failure::Limit
+                    } else {
+                        Failure::Invalid
                     }
-                    written += n;
-                    frame.emitted += n as u64;
-                    continue;
-                }
-                if self.codec.is_finished() {
-                    if (frame.has_size && self.codec.content_size() != frame.emitted)
-                        || (frame.checksum
-                            && self.codec.get_checksum_from_data()
-                                != self.codec.get_calculated_checksum())
-                    {
-                        return Err(Invalid);
-                    }
-                    self.frame = None;
-                    self.completed = true;
-                    continue;
-                }
-                if bytes.len() < 3 {
-                    break;
-                }
-                let header = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], 0]);
-                let size = (header >> 3) as usize;
-                if size > BLOCK {
-                    return Err(Invalid);
-                }
-                let encoded = match (header >> 1) & 3 {
-                    1 => 1,
-                    3 => return Err(Invalid),
-                    _ => size,
-                };
-                let trailer = if header & 1 == 1 && frame.checksum {
-                    4
-                } else {
-                    0
-                };
-                let len = 3 + encoded + trailer;
-                if bytes.len() < len {
-                    break;
-                }
-                self.codec
-                    .decode_blocks(&bytes[..len], BlockDecodingStrategy::UptoBlocks(1))
-                    .map_err(|_| Invalid)?;
-                self.start += len;
-            } else {
-                if bytes.len() < 5 {
-                    break;
-                }
-                let magic = u32::from_le_bytes(bytes[..4].try_into().unwrap());
-                if (0x184d2a50..=0x184d2a5f).contains(&magic) {
-                    if bytes.len() < 8 {
-                        break;
-                    }
-                    self.skip = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
-                    self.start += 8;
-                    continue;
-                }
-                let flags = bytes[4];
-                if magic != 0xfd2fb528 || flags & 8 != 0 {
-                    return Err(Invalid);
-                }
-                let single = flags & 32 != 0;
-                let size_bytes = [usize::from(single), 2, 4, 8][(flags >> 6) as usize];
-                let len =
-                    5 + usize::from(!single) + [0, 1, 2, 4][(flags & 3) as usize] + size_bytes;
-                if bytes.len() < len {
-                    break;
-                }
-                self.codec.reset(&bytes[..len]).map_err(|e| match e {
-                    ruzstd::decoding::errors::FrameDecoderError::WindowSizeTooBig { .. } => Limit,
-                    _ => Invalid,
                 })?;
-                self.start += len;
-                self.frame = Some(Frame {
-                    checksum: flags & 4 != 0,
-                    has_size: size_bytes != 0,
-                    emitted: 0,
-                });
+            // A following partial frame must invalidate an earlier successful end.
+            self.boundary = remaining == 0;
+            if (src.pos, dest.pos()) == before {
+                return Err(Failure::Invalid);
             }
         }
-        if written < BLOCK {
-            if eof
-                && (self.frame.is_some()
-                    || self.start != self.end
-                    || self.skip != 0
-                    || !self.completed)
-            {
-                return Err(Invalid);
-            }
-            self.input.copy_within(self.start..self.end, 0);
-            self.end -= self.start;
+        // Keep unconsumed input in place until the next output page is requested.
+        let consumed = src.pos;
+        self.start = consumed;
+        if consumed == self.end {
             self.start = 0;
+            self.end = 0;
         }
-        Ok(written)
+        if eof && dest.pos() < size && !self.boundary {
+            return Err(Failure::Invalid);
+        }
+        Ok(dest.pos())
     }
 }
 

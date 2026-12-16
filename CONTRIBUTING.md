@@ -2,16 +2,20 @@
 
 Start with [goals](GOALS.md), the [roadmap](ROADMAP.md) and the [acceptance matrix](docs/validation.md). The checkout currently targets Rust 1.99, Node.js 24 and npm 11.19.1. Cargo.lock and package-lock.json pin dependencies. The SDK uses a small direct WebAssembly ABI.
 
+Building from source needs Clang with a wasm32 target. The pinned rustup toolchain supplies llvm-ar. The package contains both prebuilt WASM binaries.
+
 ## Local verification
 
 Run these commands at the repository root. The package check launches an installed desktop Chrome using Playwright. Set CHROME_CHANNEL to select another locally available Playwright channel.
 
 ```sh
+cargo fetch --locked
 npm ci
 npm run verify
 npm run bench
 npm run bench:profile
 npm run bench:append
+npm run bench:compression
 npm run bench:database
 npm run bench:js
 ```

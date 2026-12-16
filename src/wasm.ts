@@ -228,9 +228,9 @@ export function bind(
     new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes)
     return readResult<T>(wasm.database_v1!(bytes.length)) as T
   }
-  function send<T>(entry: Binding['timeline_v1'], message: unknown): T {
+  function send<T>(entry: Binding['timeline_v1'], json: string): T {
     if (!entry) throw new SessionError('WASM_INIT')
-    const bytes = encoder!.encode(JSON.stringify(message))
+    const bytes = encoder!.encode(json)
     if (bytes.length > 64 * 1024 ** 2) throw new SessionError('RESOURCE_LIMIT')
     let length = 0
     for (let i = 0; i < bytes.length; i += capacity) {
@@ -241,7 +241,25 @@ export function bind(
     }
     return readResult<T>(length) as T
   }
-  const timeline = <T>(message: unknown) => send<T>(wasm.timeline_v1, message)
-  const audit = <T>(message: unknown) => send<T>(wasm.audit_v1, message)
-  return { capacity, feed, nextSteps, startFile, startTrace, finishTrace, command, timeline, audit }
+  const timeline = <T>(message: unknown) => send<T>(wasm.timeline_v1, JSON.stringify(message))
+  const audit = <T>(message: unknown) => send<T>(wasm.audit_v1, JSON.stringify(message))
+  // All fragments are JSON.stringify outputs produced by the event adapter.
+  // Preserve the array wire format without retaining and encoding each object twice.
+  const analyzeEvents = <T>(events: string[], samples: unknown[]) =>
+    send<T>(
+      wasm.timeline_v1,
+      '{"analyze":{"events":[' + events.join(',') + '],"samples":' + JSON.stringify(samples) + '}}'
+    )
+  return {
+    capacity,
+    feed,
+    nextSteps,
+    startFile,
+    startTrace,
+    finishTrace,
+    command,
+    timeline,
+    audit,
+    analyzeEvents
+  }
 }

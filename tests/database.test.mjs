@@ -221,3 +221,26 @@ test('resident budget failure preserves prior data and removing a file restores 
   assert.equal(db.sessionDetail(source.sourceId, { limit: 0 }).stepCount, 1000)
   db.dispose()
 })
+
+test('grouped and high-cardinality queries match step filtering after replacement', async () => {
+  const db = await createSessionDatabase()
+  for (const cardinality of [4, 50, 2]) {
+    const rows = Array.from({ length: 300 }, (_, i) => [
+      { type: 'turn_context', payload: { cwd: 'p' + (i % 3), turn_id: 't' + i } },
+      { type: 'token_usage_record', payload: { model: 'm' + (i % cardinality), usage: { total_tokens: i } } }
+    ]).flat()
+    await db.import([{ sourceId: 'a', input: Buffer.from(rows.map((x) => JSON.stringify(x)).join('\n')) }])
+    const { steps } = db.sessionDetail('a', { limit: 500 })
+    for (const project of ['p0', 'p1', undefined])
+      for (const model of ['m0', 'm3', undefined]) {
+        const selected = steps.filter((s) => (!project || s.cwd === project) && (!model || s.model === model))
+        const result = db.query({ project, model })
+        assert.equal(result.stepCount, selected.length)
+        assert.equal(
+          result.stepTotals.total,
+          selected.reduce((sum, s) => sum + s.usage.total, 0)
+        )
+      }
+  }
+  db.dispose()
+})

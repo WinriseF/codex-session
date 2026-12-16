@@ -1,4 +1,5 @@
 //! Resident summaries keyed by the caller's file identity, never by transcript ID.
+mod groups;
 use crate::{Counts, Error, MAX_SAFE, Step, Summary};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -10,6 +11,7 @@ const BUDGET: usize = 128 * 1024 * 1024;
 #[derive(Default)]
 pub struct Database {
     files: BTreeMap<String, Entry>,
+    index_charge: usize,
     charge: usize,
 }
 
@@ -18,6 +20,38 @@ struct Entry {
     charge: usize,
     header: Summary,
     steps: Vec<Step>,
+    groups: Vec<groups::Group>,
+}
+
+impl Entry {
+    fn index_charge(&self) -> usize {
+        self.groups.capacity() * size_of::<groups::Group>()
+    }
+
+    fn any(&self, match_step: impl Fn(&Step) -> bool) -> bool {
+        if self.groups.is_empty() {
+            self.steps.iter().any(match_step)
+        } else {
+            self.groups.iter().any(|g| match_step(&self.steps[g.index]))
+        }
+    }
+
+    fn accumulate(&self, filter: &Filter, metrics: &mut Metrics) -> Result<(), Error> {
+        if self.groups.is_empty() {
+            for step in self.steps.iter().filter(|s| filter.step(self, s)) {
+                metrics.step_totals.add(step.usage)?;
+                metrics.step_count += 1;
+            }
+        } else {
+            for g in &self.groups {
+                if filter.step(self, &self.steps[g.index]) {
+                    metrics.step_totals.add(g.totals)?;
+                    metrics.step_count += g.count;
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 // Logical budget, not an allocator measurement. Count shared strings per step,
@@ -88,11 +122,10 @@ impl Filter {
         self.min_bytes.is_none_or(|min| file.size >= min)
             && self.max_bytes.is_none_or(|max| file.size < max)
             && self.model.as_ref().is_none_or(|m| {
-                meta.models.contains(m) || file.steps.iter().any(|s| s.model.as_deref() == Some(m))
+                meta.models.contains(m) || file.any(|s| s.model.as_deref() == Some(m))
             })
             && self.project.as_deref().is_none_or(|p| {
-                meta.cwd.as_deref() == Some(p)
-                    || file.steps.iter().any(|s| s.cwd.as_deref() == Some(p))
+                meta.cwd.as_deref() == Some(p) || file.any(|s| s.cwd.as_deref() == Some(p))
             })
     }
 }
@@ -172,6 +205,22 @@ impl Database {
         if next > BUDGET {
             return Err(Error::Limit);
         }
+        let mut groups = groups::build(&summary.token_usage.steps)?;
+        let extra = groups.capacity() * size_of::<groups::Group>();
+        // Summaries take priority over optional indexes, even when earlier
+        // files consumed all remaining space with their groups.
+        self.index_charge -= old.map_or(0, Entry::index_charge);
+        if next + self.index_charge > BUDGET {
+            for file in self.files.values_mut() {
+                file.groups = Vec::new();
+            }
+            self.index_charge = 0;
+        }
+        if extra <= BUDGET - next - self.index_charge {
+            self.index_charge += extra;
+        } else {
+            groups = Vec::new();
+        }
         let steps = std::mem::take(&mut summary.token_usage.steps);
         self.files.insert(
             id,
@@ -180,6 +229,7 @@ impl Database {
                 charge: cost,
                 header: summary,
                 steps,
+                groups,
             },
         );
         self.charge = next;
@@ -191,6 +241,7 @@ impl Database {
             return false;
         };
         self.charge -= file.charge;
+        self.index_charge -= file.index_charge();
         true
     }
 
@@ -207,6 +258,9 @@ impl Database {
     }
 
     pub fn ranking(&self, filter: &Filter, offset: usize, limit: usize) -> Vec<RankedFile<'_>> {
+        if limit == 0 || offset >= self.files.len() {
+            return vec![];
+        }
         let mut rows: Vec<_> = self
             .files
             .iter()
@@ -216,25 +270,37 @@ impl Database {
                 size_bytes: e.size,
             })
             .collect();
-        // BTreeMap supplies the tie break in source ID order.
-        rows.sort_by_key(|r| std::cmp::Reverse(r.size_bytes));
-        rows.into_iter().skip(offset).take(limit).collect()
+        if offset >= rows.len() {
+            return vec![];
+        }
+        let key = |a: &RankedFile, b: &RankedFile| {
+            b.size_bytes
+                .cmp(&a.size_bytes)
+                .then_with(|| a.source_id.cmp(b.source_id))
+        };
+        if offset > 0 {
+            rows.select_nth_unstable_by(offset, key);
+            rows.drain(..offset);
+        }
+        if limit < rows.len() {
+            rows.select_nth_unstable_by(limit, key);
+            rows.truncate(limit);
+        }
+        rows.sort_unstable_by(key);
+        rows
     }
 
     pub fn query(&self, filter: &Filter) -> Result<Metrics, Error> {
         let mut result = Metrics::default();
         let mut sizes = Vec::new();
-        let storage = &mut result.storage;
+
         let by_step = filter.model.is_some() || filter.project.is_some();
         for file in self.files.values().filter(|e| filter.file(e)) {
             let usage = &file.header.token_usage;
             result.missing_usage_count += usize::from(usage.total.is_none());
             result.incomplete_count += usize::from(!usage.complete);
             if by_step {
-                for step in file.steps.iter().filter(|s| filter.step(file, s)) {
-                    result.step_totals.add(step.usage)?;
-                    result.step_count += 1;
-                }
+                file.accumulate(filter, &mut result)?;
             } else {
                 result.step_totals.add(usage.step_totals)?;
                 result.step_count += file.steps.len();
@@ -243,6 +309,7 @@ impl Database {
                     usage.unallocated_tokens.unwrap_or(0),
                 )?;
             }
+            let storage = &mut result.storage;
             let size = file.size;
             storage.total_bytes = add(storage.total_bytes, size)?;
             sizes.push(size);
@@ -259,6 +326,7 @@ impl Database {
         if result.step_count > 0 || (!by_step && result.missing_usage_count < n) {
             result.total_tokens = Some(add(result.step_totals.total, result.unallocated_tokens)?);
         }
+        let storage = &mut result.storage;
         if n > 0 {
             sizes.sort_unstable();
             storage.max_bytes = sizes.last().copied();

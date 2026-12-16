@@ -40,18 +40,22 @@ async function measure({ url }) {
     const bytesAfterImport = memory.buffer.byteLength
     const full = db.query()
     if (full.totalTokens !== count * rows || full.fileCount !== count) throw Error('import mismatch')
+    // Batch short queries to exceed the browser clock resolution.
+    const repeats = 32
     const times = []
     for (let i = 0; i < 110; i++) {
       const before = performance.now()
-      const result = db.query({ model: 'm' + (i % 4) })
-      const elapsed = performance.now() - before
-      if (result.stepCount !== (count * rows) / 4 || result.totalTokens !== result.stepCount)
-        throw Error('filter mismatch')
-      if (i >= 10) times.push(elapsed)
+      for (let j = 0; j < repeats; j++) {
+        const result = db.query({ model: 'm' + ((i + j) % 4) })
+        if (result.stepCount !== (count * rows) / 4 || result.totalTokens !== result.stepCount)
+          throw Error('filter mismatch')
+      }
+      if (i >= 10) times.push((performance.now() - before) / repeats)
     }
     times.sort((a, b) => a - b)
     if (reads !== count) throw Error('unexpected source reads')
     return {
+      repeats,
       files: count,
       steps: count * rows,
       reads,

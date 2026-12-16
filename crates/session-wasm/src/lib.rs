@@ -34,55 +34,47 @@ thread_local! {
     });
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn begin(index: bool, samples: u32, diagnostics: u32) -> *const u8 {
-    start(index, samples, diagnostics, false)
+fn start(task: Mode, v2: bool) -> *const u8 {
+    BRIDGE.with_borrow_mut(|b| {
+        b.v2 = v2;
+        b.steps = Default::default();
+        b.task = Some(task);
+        b.input.as_ptr()
+    })
+}
+
+fn mode(index: bool, samples: u32, diagnostics: u32) -> Mode {
+    if index {
+        Mode::Index(Box::new(Reader::index_only()))
+    } else {
+        Mode::Summary(Box::new(Analyzer::new(
+            samples as usize,
+            diagnostics as usize,
+        )))
+    }
 }
 
 // The legacy entry point still returns one JSON document for direct callers.
 #[unsafe(no_mangle)]
+pub extern "C" fn begin(index: bool, samples: u32, diagnostics: u32) -> *const u8 {
+    start(mode(index, samples, diagnostics), false)
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn begin_v2(index: bool, samples: u32, diagnostics: u32) -> *const u8 {
-    start(index, samples, diagnostics, true)
+    start(mode(index, samples, diagnostics), true)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn begin_inspect(diagnostics: u32) -> *const u8 {
-    BRIDGE.with_borrow_mut(|b| {
-        b.steps = Default::default();
-        b.task = Some(Mode::Inspect(Box::new(Inspector::new(
-            diagnostics as usize,
-        ))));
-        b.input.as_ptr()
-    })
+    let inspector = Inspector::new(diagnostics as usize);
+    start(Mode::Inspect(Box::new(inspector)), true)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn begin_combined(samples: u32, diagnostics: u32) -> *const u8 {
-    BRIDGE.with_borrow_mut(|b| {
-        b.v2 = true;
-        b.steps = Default::default();
-        b.task = Some(Mode::Summary(Box::new(Analyzer::with_inspection(
-            samples as usize,
-            diagnostics as usize,
-        ))));
-        b.input.as_ptr()
-    })
-}
-
-fn start(index: bool, samples: u32, diagnostics: u32, v2: bool) -> *const u8 {
-    BRIDGE.with_borrow_mut(|b| {
-        b.v2 = v2;
-        b.steps = Default::default();
-        b.task = Some(if index {
-            Mode::Index(Box::new(Reader::index_only()))
-        } else {
-            Mode::Summary(Box::new(Analyzer::new(
-                samples as usize,
-                diagnostics as usize,
-            )))
-        });
-        b.input.as_ptr()
-    })
+    let analyzer = Analyzer::with_inspection(samples as usize, diagnostics as usize);
+    start(Mode::Summary(Box::new(analyzer)), true)
 }
 
 #[unsafe(no_mangle)]

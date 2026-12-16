@@ -1,5 +1,7 @@
+use serde_json::Value;
+
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Selection {
+pub(crate) enum Selection {
     #[default]
     Summary,
     Index,
@@ -98,8 +100,6 @@ impl Scope {
     }
 }
 
-use serde_json::Value;
-
 // Each scope has a small, fixed vocabulary. Borrow keys from the schema,
 // never from an input chunk. Repeated keys replace their previous value.
 #[derive(Debug, Clone, Default)]
@@ -145,11 +145,13 @@ impl FieldValue {
             _ => None,
         }
     }
-    pub fn as_f64(&self) -> Option<f64> {
-        match self {
-            Self::Scalar(v) => v.as_f64(),
-            _ => None,
-        }
+    // Match nonnegative JS safe integers, including JSON forms like 1.0 and 1e2.
+    pub fn as_counter(&self) -> Option<u64> {
+        let Self::Scalar(value) = self else {
+            return None;
+        };
+        let n = value.as_f64()?;
+        ((0.0..=crate::MAX_SAFE as f64).contains(&n) && n.fract() == 0.0).then_some(n as u64)
     }
     pub fn is_object(&self) -> bool {
         matches!(self, Self::Object(_))

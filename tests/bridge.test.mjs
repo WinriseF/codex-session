@@ -103,3 +103,15 @@ test('index-only projection still validates selected fields and recovers', async
     s.diagnostics.samples.map((d) => d.code)
   )
 })
+
+test('starting a new mode discards unread step pages on the same instance', async () => {
+  const api = new WebAssembly.Instance(module).exports
+  const bytes = await readFile('tests/fixtures/usage.jsonl')
+  for (const start of [() => api.begin_inspect(32), () => api.begin(0, 100, 32)]) {
+    const ptr = api.begin_combined(100, 32)
+    new Uint8Array(api.memory.buffer, ptr, bytes.length).set(bytes)
+    assert.ok(api.feed(bytes.length, 1) > 0)
+    start()
+    assert.equal(api.next_steps(), 0)
+  }
+})

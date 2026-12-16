@@ -29,3 +29,9 @@ impl Error {
         }
     }
 }
+
+fn checked_sum(a: u64, b: u64) -> Result<u64, Error> {
+    a.checked_add(b)
+        .filter(|&n| n <= MAX_SAFE)
+        .ok_or(Error::Overflow)
+}

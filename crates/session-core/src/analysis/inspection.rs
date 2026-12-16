@@ -1,6 +1,6 @@
 //! Optional per-file measurements. Count physical events, not inferred calls.
 use super::{Diagnostics, Metadata};
-use crate::{Error, MAX_SAFE, Record, reader::FieldValue};
+use crate::{Error, Record, reader::FieldValue};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -77,21 +77,16 @@ struct Times {
     duration: Option<u64>,
 }
 
-fn millis(value: &FieldValue) -> Option<u64> {
-    let n = value.as_f64()?;
-    (n >= 0.0 && n <= MAX_SAFE as f64 && n.fract() == 0.0).then_some(n as u64)
-}
-
 #[derive(Default, Clone)]
 pub(super) struct Measurements {
-    pub inventory: Inventory,
+    inventory: Inventory,
     turns: BTreeMap<String, Times>,
     id_bytes: usize,
     missing_turn_id: u64,
 }
 
 impl Measurements {
-    pub fn observe(&mut self, row: &Record) -> Result<(), Error> {
+    pub(super) fn observe(&mut self, row: &Record) -> Result<(), Error> {
         let Some(kind) = row.kind.as_deref() else {
             return Ok(());
         };
@@ -111,28 +106,37 @@ impl Measurements {
                     tally(&mut self.inventory.completed_items, item, bytes)?;
                 }
                 if matches!(sub, "task_complete" | "turn_aborted") {
-                    let Some(id) = payload["turn_id"].as_str().filter(|id| !id.is_empty()) else {
-                        self.missing_turn_id += 1;
-                        return Ok(());
-                    };
-                    let times = if let Some(times) = self.turns.get_mut(id) {
-                        times
-                    } else {
-                        self.id_bytes += id.len();
-                        if self.turns.len() >= 100_000 || self.id_bytes > 8 * 1024 * 1024 {
-                            return Err(Error::Limit);
-                        }
-                        self.turns.entry(id.to_owned()).or_default()
-                    };
-                    times.first = millis(&payload["time_to_first_token_ms"]).or(times.first);
-                    times.duration = millis(&payload["duration_ms"]).or(times.duration);
+                    self.record_timing(payload)?;
                 }
             }
             _ => {}
         }
         Ok(())
     }
-    pub fn finish(self) -> (Inventory, RecordedTiming) {
+
+    fn record_timing(&mut self, payload: &FieldValue) -> Result<(), Error> {
+        let Some(id) = payload["turn_id"].as_str().filter(|id| !id.is_empty()) else {
+            self.missing_turn_id += 1;
+            return Ok(());
+        };
+        let times = if let Some(times) = self.turns.get_mut(id) {
+            times
+        } else {
+            self.id_bytes += id.len();
+            if self.turns.len() >= 100_000 || self.id_bytes > 8 * 1024 * 1024 {
+                return Err(Error::Limit);
+            }
+            self.turns.entry(id.to_owned()).or_default()
+        };
+        // Repeated terminal records can supply just one of the two fields.
+        times.first = payload["time_to_first_token_ms"]
+            .as_counter()
+            .or(times.first);
+        times.duration = payload["duration_ms"].as_counter().or(times.duration);
+        Ok(())
+    }
+
+    pub(super) fn finish(self) -> Breakdown {
         let timing = RecordedTiming {
             terminal_turns: self.turns.len(),
             missing_turn_id: self.missing_turn_id,
@@ -143,7 +147,10 @@ impl Measurements {
                 self.turns.values().filter_map(|t| t.duration).collect(),
             ),
         };
-        (self.inventory, timing)
+        Breakdown {
+            inventory: self.inventory,
+            recorded_timing: timing,
+        }
     }
 }
 

@@ -1,9 +1,8 @@
 //! Incremental JSON projection. A skipped subtree still participates in syntax
 //! validation, but never becomes an owned string or array in the result.
-use super::selection::Selection;
 use super::{
     ascii::ascii_prefix,
-    selection::{FieldValue, Fields, Scope},
+    selection::{FieldValue, Fields, Scope, Selection},
 };
 use serde_json::Value;
 

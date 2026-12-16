@@ -3,7 +3,7 @@ mod project;
 mod selection;
 use memchr::memchr_iter;
 use project::{Invalid, Projection};
-pub(crate) use selection::FieldValue;
+pub(crate) use selection::{FieldValue, Selection};
 use serde::Serialize;
 use serde_json::Value;
 use std::sync::OnceLock;
@@ -64,18 +64,12 @@ pub struct Reader {
 impl Reader {
     /// Validate all fields but omit the projected payload when only indexing.
     pub fn index_only() -> Self {
-        let mut reader = Self::default();
-        reader.projection.selection = selection::Selection::Index;
-        reader
+        Self::with_selection(Selection::Index)
     }
 
-    pub(crate) fn inspect(combined: bool) -> Self {
+    pub(crate) fn with_selection(selection: Selection) -> Self {
         let mut reader = Self::default();
-        reader.projection.selection = if combined {
-            selection::Selection::Combined
-        } else {
-            selection::Selection::Inspect
-        };
+        reader.projection.selection = selection;
         reader
     }
 

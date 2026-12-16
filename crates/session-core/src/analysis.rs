@@ -1,12 +1,14 @@
 mod inspection;
-use inspection::Measurements;
-pub use inspection::{Breakdown, Bucket, Distribution, Inspection, Inventory, RecordedTiming};
 mod metadata;
 mod usage;
-use crate::{Error, Location, MAX_SAFE, Reader, Record};
-pub use metadata::Metadata;
+
+use crate::{Error, Location, MAX_SAFE, Reader, Record, reader::Selection};
+use inspection::Measurements;
 use metadata::MetadataCollector;
 use serde::Serialize;
+
+pub use inspection::{Breakdown, Bucket, Distribution, Inspection, Inventory, RecordedTiming};
+pub use metadata::Metadata;
 pub use usage::{Counts, Step, TokenUsage};
 
 #[derive(Clone, Debug, Serialize)]
@@ -61,7 +63,7 @@ pub struct Summary {
     pub inspection: Option<Box<Breakdown>>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct State<A> {
     metadata: MetadataCollector,
     recognized: u64,
@@ -70,40 +72,50 @@ struct State<A> {
     diagnostics: Diagnostics,
     analysis: A,
     error: Option<Error>,
-    max_samples: usize,
 }
 
 trait Analysis {
-    fn accept(
-        &mut self,
-        row: &Record,
-        diagnostics: &mut Diagnostics,
-        max_samples: usize,
-    ) -> Result<(), Error>;
+    fn accept(&mut self, row: &Record, diagnostics: &mut Diagnostics) -> Result<(), Error>;
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct SummaryAnalysis {
+    max_samples: usize,
     ledger: usage::Ledger,
     measurements: Option<Box<Measurements>>,
 }
 
 impl Analysis for SummaryAnalysis {
-    fn accept(&mut self, row: &Record, d: &mut Diagnostics, limit: usize) -> Result<(), Error> {
+    fn accept(&mut self, row: &Record, diagnostics: &mut Diagnostics) -> Result<(), Error> {
         if let Some(m) = &mut self.measurements {
             m.observe(row)?;
         }
-        self.ledger.observe(row, d, limit)
+        self.ledger.observe(row, diagnostics, self.max_samples)
     }
 }
 
 impl Analysis for Measurements {
-    fn accept(&mut self, row: &Record, _: &mut Diagnostics, _: usize) -> Result<(), Error> {
+    fn accept(&mut self, row: &Record, _: &mut Diagnostics) -> Result<(), Error> {
         self.observe(row)
     }
 }
 
 impl<A: Analysis> State<A> {
+    fn new(analysis: A, max_diagnostics: usize) -> Self {
+        Self {
+            analysis,
+            diagnostics: Diagnostics {
+                limit: max_diagnostics,
+                ..Default::default()
+            },
+            metadata: MetadataCollector::default(),
+            recognized: 0,
+            invalid: 0,
+            rows: 0,
+            error: None,
+        }
+    }
+
     fn observe(&mut self, row: Record) {
         if self.error.is_none() {
             self.error = self.accept(row).err();
@@ -118,8 +130,7 @@ impl<A: Analysis> State<A> {
             return Ok(());
         }
         self.recognized += u64::from(self.metadata.observe(&row)?);
-        self.analysis
-            .accept(&row, &mut self.diagnostics, self.max_samples)
+        self.analysis.accept(&row, &mut self.diagnostics)
     }
 
     fn push(&mut self, reader: &mut Reader, bytes: &[u8]) -> Result<(), Error> {
@@ -151,24 +162,23 @@ pub struct Inspector {
 impl Inspector {
     pub fn new(max_diagnostics: usize) -> Self {
         Self {
-            reader: Reader::inspect(false),
-            state: State {
-                diagnostics: Diagnostics {
-                    limit: max_diagnostics,
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
+            reader: Reader::with_selection(Selection::Inspect),
+            state: State::new(Measurements::default(), max_diagnostics),
         }
     }
+
     pub fn push(&mut self, bytes: &[u8]) -> Result<(), Error> {
         self.state.push(&mut self.reader, bytes)
     }
+
     pub fn finish(self) -> Result<Inspection, Error> {
         let Self { reader, mut state } = self;
         let bytes_read = reader.bytes_read();
         let line_count = state.end(reader)?;
-        let (inventory, recorded_timing) = state.analysis.finish();
+        let Breakdown {
+            inventory,
+            recorded_timing,
+        } = state.analysis.finish();
         Ok(Inspection {
             bytes_read,
             line_count,
@@ -197,28 +207,29 @@ impl Default for Analyzer {
 
 impl Analyzer {
     pub fn new(max_samples: usize, max_diagnostics: usize) -> Self {
-        Self {
-            reader: Reader::default(),
-            state: State {
-                max_samples,
-                diagnostics: Diagnostics {
-                    limit: max_diagnostics,
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-        }
+        Self::build(Selection::Summary, max_samples, max_diagnostics)
     }
+
     pub fn with_inspection(max_samples: usize, max_diagnostics: usize) -> Self {
-        let mut analyzer = Self::new(max_samples, max_diagnostics);
-        analyzer.reader = Reader::inspect(true);
-        analyzer.state.analysis.measurements = Some(Box::default());
-        analyzer
+        Self::build(Selection::Combined, max_samples, max_diagnostics)
+    }
+
+    fn build(selection: Selection, max_samples: usize, max_diagnostics: usize) -> Self {
+        let analysis = SummaryAnalysis {
+            max_samples,
+            ledger: usage::Ledger::default(),
+            measurements: (selection == Selection::Combined).then(Box::default),
+        };
+        Self {
+            reader: Reader::with_selection(selection),
+            state: State::new(analysis, max_diagnostics),
+        }
     }
 
     pub fn push(&mut self, bytes: &[u8]) -> Result<(), Error> {
         self.state.push(&mut self.reader, bytes)
     }
+
     /// Summarize the current prefix without committing a partial final line or
     /// consuming the unpaired observations needed by future responses.
     pub fn snapshot(&self) -> Result<Summary, Error> {
@@ -243,13 +254,7 @@ impl Analyzer {
             invalid_records: state.invalid,
             diagnostics: state.diagnostics,
             token_usage: state.analysis.ledger.finish(inherited, state.invalid > 0)?,
-            inspection: state.analysis.measurements.map(|measurements| {
-                let (inventory, recorded_timing) = measurements.finish();
-                Box::new(Breakdown {
-                    inventory,
-                    recorded_timing,
-                })
-            }),
+            inspection: state.analysis.measurements.map(|m| Box::new(m.finish())),
             meta,
         })
     }

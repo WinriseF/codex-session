@@ -43,6 +43,7 @@ test('inspection counts physical rows without interpreting compaction history', 
     assert.deepEqual(await engine.inspect(input), s)
   engine.dispose()
 })
+
 test('timing deduplicates terminal turns and excludes missing or invalid values', async () => {
   const engine = await createEngine()
   const rows = [
@@ -50,6 +51,7 @@ test('timing deduplicates terminal turns and excludes missing or invalid values'
     ['t2', 0, 200],
     ['t3', -1, null],
     ['t1', 80, undefined],
+    ['t1', 0.5, Number.MAX_SAFE_INTEGER + 1],
     [null, 200, 500]
   ]
   const input = Buffer.from(
@@ -74,9 +76,10 @@ test('timing deduplicates terminal turns and excludes missing or invalid values'
     firstResponse: { count: 2, averageMs: 40, p50Ms: 0, p95Ms: 80 },
     duration: { count: 2, averageMs: 150, p50Ms: 100, p95Ms: 200 }
   })
-  assert.equal((await engine.summarize(input)).inventory, undefined)
+  assert.equal((await engine.summarize(input)).inspection, undefined)
   engine.dispose()
 })
+
 test('inventory labels have a bounded cardinality and failure leaves the engine reusable', async () => {
   const engine = await createEngine()
   const input = Buffer.from(

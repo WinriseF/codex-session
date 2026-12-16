@@ -1,6 +1,6 @@
 //! Resident summaries keyed by the caller's file identity, never by transcript ID.
 mod groups;
-use crate::{Counts, Error, MAX_SAFE, Step, Summary};
+use crate::{Counts, Error, MAX_SAFE, Step, Summary, checked_sum};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -179,12 +179,6 @@ pub struct Detail<'a> {
     pub steps: &'a [Step],
 }
 
-fn add(a: u64, b: u64) -> Result<u64, Error> {
-    a.checked_add(b)
-        .filter(|&n| n <= MAX_SAFE)
-        .ok_or(Error::Overflow)
-}
-
 impl Database {
     /// Commit only after parsing and resource checks succeed.
     pub fn insert(
@@ -305,14 +299,14 @@ impl Database {
             } else {
                 result.step_totals.add(usage.step_totals)?;
                 result.step_count += file.steps.len();
-                result.unallocated_tokens = add(
+                result.unallocated_tokens = checked_sum(
                     result.unallocated_tokens,
                     usage.unallocated_tokens.unwrap_or(0),
                 )?;
             }
             let storage = &mut result.storage;
             let size = file.size;
-            storage.total_bytes = add(storage.total_bytes, size)?;
+            storage.total_bytes = checked_sum(storage.total_bytes, size)?;
             sizes.push(size);
             let idx = [1, 10, 50, 100, 500, 1024].partition_point(|&upper| size >= upper * MIB);
             storage.buckets[idx].count += 1;
@@ -325,7 +319,10 @@ impl Database {
         let n = sizes.len();
         result.file_count = n;
         if result.step_count > 0 || (!by_step && result.missing_usage_count < n) {
-            result.total_tokens = Some(add(result.step_totals.total, result.unallocated_tokens)?);
+            result.total_tokens = Some(checked_sum(
+                result.step_totals.total,
+                result.unallocated_tokens,
+            )?);
         }
         let storage = &mut result.storage;
         if n > 0 {

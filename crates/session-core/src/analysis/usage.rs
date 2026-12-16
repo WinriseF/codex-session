@@ -1,5 +1,5 @@
 use crate::reader::FieldValue;
-use crate::{Diagnostics, Error, Location, MAX_SAFE, Record};
+use crate::{Diagnostics, Error, Location, Record, checked_sum};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -32,15 +32,9 @@ pub struct Counts {
     pub visible_output: u64,
 }
 
-fn counter(v: &FieldValue) -> Option<u64> {
-    // JSON may spell an integer as 1.0 or 1e2. Match Number.isSafeInteger.
-    let n = v.as_f64()?;
-    ((0.0..=MAX_SAFE as f64).contains(&n) && n.fract() == 0.0).then_some(n as u64)
-}
-
 impl Counts {
     fn read(v: &FieldValue) -> Option<Self> {
-        let optional = |key: &str| v.get(key).map_or(Some(0), counter);
+        let optional = |key: &str| v.get(key).map_or(Some(0), FieldValue::as_counter);
         let input = optional("input_tokens")?;
         let output = optional("output_tokens")?;
         let cached_input = optional("cached_input_tokens")?;
@@ -50,7 +44,7 @@ impl Counts {
             output,
             cached_input,
             reasoning_output,
-            total: counter(&v["total_tokens"])?,
+            total: v["total_tokens"].as_counter()?,
             cache_write_input: optional("cache_write_input_tokens")?,
             fresh_input: input.saturating_sub(cached_input),
             visible_output: output.saturating_sub(reasoning_output),
@@ -58,17 +52,14 @@ impl Counts {
     }
 
     pub(crate) fn add(&mut self, rhs: Self) -> Result<(), Error> {
-        fn sum(a: u64, b: u64) -> Result<u64, Error> {
-            (a + b <= MAX_SAFE).then_some(a + b).ok_or(Error::Overflow)
-        }
-        self.input = sum(self.input, rhs.input)?;
-        self.cached_input = sum(self.cached_input, rhs.cached_input)?;
-        self.cache_write_input = sum(self.cache_write_input, rhs.cache_write_input)?;
-        self.output = sum(self.output, rhs.output)?;
-        self.reasoning_output = sum(self.reasoning_output, rhs.reasoning_output)?;
-        self.fresh_input = sum(self.fresh_input, rhs.fresh_input)?;
-        self.visible_output = sum(self.visible_output, rhs.visible_output)?;
-        self.total = sum(self.total, rhs.total)?;
+        self.input = checked_sum(self.input, rhs.input)?;
+        self.cached_input = checked_sum(self.cached_input, rhs.cached_input)?;
+        self.cache_write_input = checked_sum(self.cache_write_input, rhs.cache_write_input)?;
+        self.output = checked_sum(self.output, rhs.output)?;
+        self.reasoning_output = checked_sum(self.reasoning_output, rhs.reasoning_output)?;
+        self.fresh_input = checked_sum(self.fresh_input, rhs.fresh_input)?;
+        self.visible_output = checked_sum(self.visible_output, rhs.visible_output)?;
+        self.total = checked_sum(self.total, rhs.total)?;
         Ok(())
     }
 }
@@ -227,7 +218,7 @@ impl Ledger {
         if !info.is_object() {
             return None;
         }
-        self.context = counter(&info["model_context_window"]).or(self.context);
+        self.context = info["model_context_window"].as_counter().or(self.context);
         let Some(total) = Counts::read(&info["total_token_usage"]) else {
             self.incomplete = true;
             diagnostics.add("TOKEN_USAGE_MALFORMED", loc);

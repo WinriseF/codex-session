@@ -54,12 +54,7 @@ lines.push(
   '',
   readFileSync('vendor/blog.LICENSE', 'utf8').trimEnd()
 )
-for (const name of [
-  'web-tree-sitter',
-  'tree-sitter-bash',
-  'tree-sitter-batch',
-  'tree-sitter-pwsh'
-]) {
+for (const name of ['web-tree-sitter', 'tree-sitter-bash', 'tree-sitter-batch', 'tree-sitter-pwsh']) {
   const pkg = JSON.parse(readFileSync('node_modules/' + name + '/package.json', 'utf8'))
   if (pkg.license !== 'MIT') throw Error('Review ' + name + ' license')
   lines.push(

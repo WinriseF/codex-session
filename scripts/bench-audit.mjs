@@ -1,6 +1,6 @@
 // Synthetic workload. Never read a directory or run logged commands.
 import assert from 'node:assert/strict'
-import { analyzeDetail } from '../dist/audit/index.js'
+import { analyzeDetail, createTraceIndex, searchTrace } from '../dist/audit/index.js'
 import { zstdCompressSync } from 'node:zlib'
 
 const turns = 1000
@@ -60,5 +60,44 @@ console.log(
     turns,
     medianMs: +times.sort((a, b) => a - b)[2].toFixed(2),
     peakRssMiB: Math.round(process.resourceUsage().maxRSS / 1024)
+  })
+)
+
+// Check identical full result sets before reporting repeated-query timings.
+// Measure construction separately and include it in the end-to-end total.
+const file = new File([raw], 'audit.jsonl')
+const queries = ['inspect', 'fixture.ts', 'GIT STATUS', 'no such message', 'done']
+const timed = async (fn) => {
+  const start = performance.now()
+  const value = await fn()
+  return [value, performance.now() - start]
+}
+const warm = await createTraceIndex(file)
+warm.search(queries[0])
+warm.dispose()
+await searchTrace(file, queries[0])
+const [index, buildMs] = await timed(() => createTraceIndex(file))
+let onceMs = 0,
+  queryMs = 0
+try {
+  for (const query of queries) {
+    const [expected, read] = await timed(() => searchTrace(file, query))
+    const [result, search] = await timed(() => index.search(query, { limit: 10000 }))
+    assert.deepEqual(result, { total: expected.length, lines: expected })
+    onceMs += read
+    queryMs += search
+  }
+} finally {
+  index.dispose()
+}
+console.log(
+  'Search',
+  JSON.stringify({
+    records: lines.length,
+    queries: queries.length,
+    oneShotMs: +onceMs.toFixed(2),
+    buildMs: +buildMs.toFixed(2),
+    residentQueriesMs: +queryMs.toFixed(2),
+    includingBuildMs: +(buildMs + queryMs).toFixed(2)
   })
 )

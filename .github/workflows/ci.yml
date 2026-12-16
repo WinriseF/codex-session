@@ -1,0 +1,44 @@
+name: SDK checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        simd: ['1', '0']
+    env:
+      CODEX_SESSION_SIMD: ${{ matrix.simd }}
+      CHROME_CHANNEL: chromium
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Install toolchain and locked dependencies
+        run: |
+          rustup show active-toolchain
+          rustup component add clippy rustfmt
+          npm install --global npm@11.19.1
+          npm ci
+          ./node_modules/.bin/playwright install --with-deps chromium
+      - name: Check source and release profile
+        run: |
+          cargo fmt --all --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo test --workspace --release --locked
+          ./node_modules/.bin/prettier --check src scripts examples tests/*.mjs
+      - name: Verify WASM, streams, documentation and installed package
+        run: npm run verify

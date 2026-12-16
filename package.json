@@ -20,7 +20,9 @@
     "GOALS.md",
     "ROADMAP.md",
     "CONTRIBUTING.md",
-    "docs/*.md"
+    "docs/*.md",
+    "THIRD_PARTY_NOTICES.txt",
+    "CHANGELOG.md"
   ],
   "scripts": {
     "demo": "node scripts/demo.mjs",
@@ -29,16 +31,34 @@
     "test:large": "node scripts/check-large.mjs",
     "test:package": "node scripts/check-package.mjs",
     "bench": "node scripts/benchmark.mjs",
-    "verify": "npm test && npm run test:large && npm run test:package",
+    "verify": "npm test && npm run test:large && npm run test:package && node scripts/notices.mjs",
     "bench:js": "node scripts/compare-js.mjs",
     "bench:profile": "node scripts/profile.mjs",
     "bench:database": "node scripts/bench-database.mjs",
-    "bench:append": "node scripts/bench-append.mjs"
+    "bench:append": "node scripts/bench-append.mjs",
+    "notices": "node scripts/notices.mjs --write"
   },
   "devDependencies": {
     "@types/node": "24.10.1",
     "playwright": "1.63.0",
     "prettier": "3.10.1",
     "typescript": "5.9.3"
-  }
+  },
+  "license": "MIT",
+  "author": "WinriseF",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/WinriseF/codex-session.git"
+  },
+  "homepage": "https://github.com/WinriseF/codex-session#readme",
+  "bugs": {
+    "url": "https://github.com/WinriseF/codex-session/issues"
+  },
+  "keywords": [
+    "codex",
+    "jsonl",
+    "wasm",
+    "token-usage",
+    "web-worker"
+  ]
 }

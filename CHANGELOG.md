@@ -1,0 +1,14 @@
+# Changelog
+
+## 0.1.0-alpha.0 · Unreleased
+
+This local preview supports Node.js and desktop module Workers. The package is private. No registry release has been made.
+
+- Stream uncompressed Codex JSONL through Rust and WASM. Inspect byte ranges across chunk boundaries and recover after invalid lines.
+- Reconcile response and legacy token samples, report inherited usage and expose the unallocated balance.
+- Batch independent summaries, follow one append-only stream or keep multiple summaries in one WASM instance for repeated queries.
+- Filter by working directory, model and file size. Page through model steps and storage rankings.
+- Use the browser example to check local imports, filtering, cancellation and recovery after failed imports.
+- Added optional `meta.turnModelIndices`, `diagnostics.warningCount` and sample `severity` for compatibility with existing dashboards. Earlier custom WASM binaries may omit them.
+
+For self-hosted upgrades, replace the complete JS and WASM set together. Older copies without `database_v1` cannot serve resident queries. See the [roadmap](ROADMAP.md) for outstanding work.

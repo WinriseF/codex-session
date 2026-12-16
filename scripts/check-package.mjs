@@ -19,10 +19,21 @@ try {
   const [pack] = JSON.parse(
     execFileSync('npm', ['pack', '--ignore-scripts', '--json', '--pack-destination', cwd])
   )
+  const paths = new Set(pack.files.map((f) => f.path))
+  for (const required of [
+    'LICENSE',
+    'THIRD_PARTY_NOTICES.txt',
+    'CHANGELOG.md',
+    'README.md',
+    'README.zh-CN.md',
+    'dist/session.wasm'
+  ]) {
+    assert.ok(paths.has(required), 'missing package file ' + required)
+  }
   for (const { path } of pack.files) {
     assert.match(
       path,
-      /^(dist\/(index|types|input|database|wasm)\.(js|d\.ts)|dist\/session\.wasm|examples\/worker\/(index\.html|worker\.js)|README(\.zh-CN)?\.md|(GOALS|ROADMAP|CONTRIBUTING)\.md|docs\/(api|architecture|validation|migration)\.md|package\.json|LICENSE.*)$/
+      /^(dist\/(index|types|input|database|wasm)\.(js|d\.ts)|dist\/session\.wasm|examples\/worker\/(index\.html|worker\.js)|README(\.zh-CN)?\.md|(GOALS|ROADMAP|CONTRIBUTING|CHANGELOG)\.md|docs\/(api|architecture|validation|migration)\.md|package\.json|LICENSE|THIRD_PARTY_NOTICES\.txt)$/
     )
   }
   writeFileSync(join(cwd, 'package.json'), '{"type":"module","private":true}')

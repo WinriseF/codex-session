@@ -2,6 +2,7 @@
 name = "codex-session-wasm"
 version = "0.1.0-alpha.0"
 edition = "2024"
+license = "MIT"
 publish = false
 
 [lib]

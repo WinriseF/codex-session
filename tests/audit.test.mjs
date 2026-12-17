@@ -835,3 +835,35 @@ test('discarded shared previews stay inspectable and process outputs keep their 
   const group = r.trajectory.find((e) => e.tool?.callId === 'many')
   assert.equal((await inspectTrace(snapshot, group)).output, marker)
 })
+
+test('image ranges validate across pages and reset after invalid lines', async () => {
+  const prefix = 'data:image/png;base64,'
+  const good = prefix + 'A'.repeat(210000)
+  const history = [
+    { image_url: good },
+    ...[95, 96, 65535, 65536, 131074, good.length - 1].map((i) => ({
+      image_url: good.slice(0, i) + '!' + good.slice(i + 1)
+    })),
+    { other: good },
+    { image_url: good }
+  ]
+  const record = line('compacted', { replacement_history: history })
+  const valid = JSON.stringify(record).replaceAll('"image_url":', '"image_url" \t: ')
+  const input = Buffer.from('!\r\n' + valid + '\n' + valid.slice(0, -1) + '!\n' + valid)
+  const file = new File([input], 'ranges.jsonl')
+  file.stream = () =>
+    new ReadableStream({
+      start(c) {
+        for (let i = 0; i < input.length; i += 32771) c.enqueue(input.subarray(i, i + 32771))
+        c.close()
+      }
+    })
+  const scan = await scanSessionCompression(file)
+  const expected = processRecord(record)
+  assert.equal(scan.invalidRecords, 2)
+  for (const i of [1, 3]) assert.deepEqual(scan.rows[i].media, expected.media)
+  assert.equal(
+    scan.rules.find((r) => r.id === 'compaction-history').candidateBytes,
+    2 * Buffer.byteLength(JSON.stringify(history))
+  )
+})

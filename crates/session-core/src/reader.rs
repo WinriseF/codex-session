@@ -32,6 +32,10 @@ pub struct Record {
     /// Absolute half-open range inside replacement_history array brackets.
     #[serde(skip)]
     pub history: Option<(u64, u64)>,
+    /// Long strings with a Base64-only suffix after the first 96 bytes.
+    /// Compaction candidates only. Offsets exclude both quotes.
+    #[serde(skip)]
+    pub media_ranges: Vec<(u64, u64)>,
     #[serde(skip)]
     fields: FieldValue,
     #[serde(skip)]
@@ -175,6 +179,7 @@ impl Reader {
         // Commit the line only after validating its tail, including skipped fields.
         let field_limit = self.projection.field_limit;
         let history = self.projection.history;
+        let media_ranges = std::mem::take(&mut self.projection.media_ranges);
         let fields = invalid.map_or_else(|| self.projection.finish(), Err);
         self.projection.reset();
         match fields {
@@ -183,6 +188,7 @@ impl Reader {
                 kind: Some(kind),
                 timestamp,
                 history,
+                media_ranges,
                 fields: payload,
                 payload: OnceLock::new(),
                 diagnostic: field_limit.then_some("JSON_FIELD_LIMIT"),
@@ -198,6 +204,7 @@ impl Reader {
                     kind: None,
                     timestamp: None,
                     history: None,
+                    media_ranges: Vec::new(),
                     fields: FieldValue::default(),
                     payload: OnceLock::new(),
                     diagnostic: Some(code),

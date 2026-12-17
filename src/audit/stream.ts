@@ -15,6 +15,7 @@ export type Header = IndexRecord & {
   payloadType: string | null
   role?: string | null
   history?: [number, number]
+  mediaRanges?: number[]
 }
 function needsBody(r: Pick<Header, 'type' | 'payloadType'>) {
   return (
@@ -88,7 +89,7 @@ export function recordSink(
         const view = direct ? (bytes as Uint8Array<ArrayBuffer>) : fixed(bytes)
         e.record =
           mode === 'scan'
-            ? parseScan(view, decoder, e, type, payloadType)
+            ? parseScan(view, decoder, e, type, payloadType, row.mediaRanges)
             : parseBody(view, decoder, type, payloadType)
       }
       visit(e)

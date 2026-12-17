@@ -73,6 +73,10 @@ pub struct Projection {
     pub(super) preserve_headers: bool,
     pub(super) field_limit: bool,
     pub(super) history: Option<(u64, u64)>,
+    // Compaction only. The host checks the key and first 96 bytes (MIME header).
+    // The remaining bytes must be literal Base64 characters, without escapes.
+    pub(super) media_ranges: Vec<(u64, u64)>,
+    media_start: Option<u64>,
     stack: Vec<Frame>,
     done: bool,
     kind: FieldValue,
@@ -93,6 +97,15 @@ impl Projection {
     // No LF, CR, escape, quote or UTF-8 continuation can occur in this run.
     // The reader can advance over it without a separate search for newlines.
     pub fn skipped_prefix(&self, bytes: &[u8]) -> usize {
+        // A full Base64 page is legal string content. On a partial page let
+        // the ordinary parser locate the closing quote and validate the tail.
+        if self.media_start.is_some() {
+            return if self.at_char_boundary() && crate::audit::archive::media_text(bytes) {
+                bytes.len()
+            } else {
+                0
+            };
+        }
         if matches!(self.token, Token::String { keep: false, .. }) && self.at_char_boundary() {
             ascii_prefix(bytes)
         } else {
@@ -354,6 +367,21 @@ impl Projection {
             match self.token {
                 Token::String { key, keep } => {
                     let n = self.string(input, key, keep)?;
+                    if let Some(start) = self.media_start {
+                        let closed = matches!(self.token, Token::Idle);
+                        let pos = end - input.len() as u64;
+                        let size = n - usize::from(closed);
+                        let skip = (start + 96).saturating_sub(pos) as usize;
+                        if skip < size && !crate::audit::archive::media_text(&input[skip..size]) {
+                            self.media_start = None;
+                        } else if closed {
+                            let stop = pos + size as u64;
+                            if stop - start >= 4096 && self.media_ranges.len() < 131072 {
+                                self.media_ranges.push((start, stop));
+                            }
+                            self.media_start = None;
+                        }
+                    }
                     input = &input[n..];
                     continue;
                 }
@@ -435,6 +463,9 @@ impl Projection {
                                         && matches!(f.key, Some("output" | "result"))))
                         }
                     });
+                    if self.selection == Selection::Compaction && !key && !keep {
+                        self.media_start = Some(end - input.len() as u64);
+                    }
                     self.bytes.clear();
                     self.bytes.push(ch);
                     self.token = Token::String { key, keep };
@@ -503,6 +534,8 @@ impl Projection {
         self.done = false;
         self.field_limit = false;
         self.history = None;
+        self.media_start = None;
+        self.media_ranges.clear();
         self.kind = FieldValue::default();
         self.timestamp = None;
         self.payload = FieldValue::default();

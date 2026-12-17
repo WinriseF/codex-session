@@ -16,6 +16,7 @@ export function withoutInlineMedia(text: string) {
 }
 const secrets =
   /(?:\b(?:sk-(?:proj-)?[\w-]{20,}|gh[pousr]_[\w]{20,}|github_pat_[\w]{20,}|AKIA[A-Z0-9]{16})\b|\bBearer\s+[\w.~-]{16,})/gi
+const hasSecret = new RegExp(secrets.source, 'i')
 const sensitiveKey = /^(?:api[_-]?key|access[_-]?token|password|secret|authorization)$/i
 const outputFields = new Set([
   'text',
@@ -135,9 +136,16 @@ function transform(
       const mime = rawImageMime(parent, key, value)
       if (mime) return attachment(value, mime)
       function redact(part: string) {
-        const safe = sensitiveKey.test(key) && part ? '[已隐藏]' : part.replace(secrets, '[已隐藏]')
+        const keyed = !!part && sensitiveKey.test(key)
+        if (!rules.includes('redact')) {
+          // Only the existence of a change matters during a scan. Once found,
+          // avoid searching subsequent strings or constructing redacted copies.
+          sensitive ||= keyed ? part !== '[已隐藏]' : part.length >= 20 && hasSecret.test(part)
+          return part
+        }
+        const safe = keyed ? '[已隐藏]' : part.replace(secrets, '[已隐藏]')
         if (safe !== part) sensitive = true
-        return rules.includes('redact') ? safe : part
+        return safe
       }
       // Never mask or truncate bytes inside an attachment, even in a mixed text field.
       let cursor = 0,

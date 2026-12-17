@@ -13,9 +13,22 @@ function matches(bytes: Uint8Array, start: number, pattern: Uint8Array) {
 // contents in the JSON string. Only shorten the unambiguous common form.
 // Escapes, mixed content and other MIME syntax still use the full transform.
 const imageHeader = /^data:(image\/[\w.+-]{1,64});base64,$/
-function compactImages(bytes: Uint8Array, decoder: TextDecoder, images?: ScanImages) {
-  let begin = 0,
-    text = ''
+// A scan already knows string boundaries from Rust. Verify the key
+// backwards from the opening quote without searching across the image.
+function* imageRanges(bytes: Uint8Array, ranges?: number[]) {
+  if (ranges) {
+    for (let i = 0; i < ranges.length; i += 2) {
+      const p = ranges[i]
+      if (!matches(bytes, p, dataPrefix)) continue
+      let k = p - 2
+      while (bytes[k] <= 32) k--
+      if (bytes[k--] !== 58) continue
+      while (bytes[k] <= 32) k--
+      const key = k + 1 - imageKey.length
+      if (bytes[key - 1] !== 92 && matches(bytes, key, imageKey)) yield [p, ranges[i + 1]]
+    }
+    return
+  }
   for (let i = bytes.indexOf(34); i >= 0; i = bytes.indexOf(34, i + 1)) {
     if (bytes[i + 1] !== 105 || bytes[i - 1] === 92 || !matches(bytes, i, imageKey)) continue
     let p = i + imageKey.length
@@ -25,24 +38,26 @@ function compactImages(bytes: Uint8Array, decoder: TextDecoder, images?: ScanIma
     if (bytes[p++] !== 34 || !matches(bytes, p, dataPrefix)) continue
     const end = bytes.indexOf(34, p)
     if (end < 0 || bytes[end - 1] === 92) continue
-    if (end - p >= 4096) {
-      if (images) {
-        const comma = bytes.subarray(p, p + 96).indexOf(44)
-        const match = comma < 0 ? null : imageHeader.exec(decoder.decode(bytes.subarray(p, p + comma + 1)))
-        if (!match || !mediaText(bytes.subarray(p + comma + 1, end))) {
-          i = end
-          continue
-        }
-        // A valid JSON string can contain NUL only via this escape. Fall
-        // back on any possible collision, including in later fragments.
-        const prefix = decoder.decode(bytes.subarray(begin, p))
-        if (prefix.includes('\\u0000')) return
-        text += prefix + '\\u0000' + images.size
-        images.set('\0' + images.size, { type: match[1], start: p, bytes: end - p })
-      } else text += decoder.decode(bytes.subarray(begin, p))
-      begin = end
-    }
+    if (end - p >= 4096) yield [p, end]
     i = end
+  }
+}
+function compactImages(bytes: Uint8Array, decoder: TextDecoder, images?: ScanImages, ranges?: number[]) {
+  let begin = 0,
+    text = ''
+  for (const [p, end] of imageRanges(bytes, ranges)) {
+    if (images) {
+      const comma = bytes.subarray(p, p + 96).indexOf(44)
+      const match = comma < 0 ? null : imageHeader.exec(decoder.decode(bytes.subarray(p, p + comma + 1)))
+      if (!match || !mediaText(bytes.subarray(p + comma + 1, ranges ? p + 96 : end))) continue
+      // A valid JSON string can contain NUL only via this escape. Fall
+      // back on any possible collision, including in later fragments.
+      const prefix = decoder.decode(bytes.subarray(begin, p))
+      if (prefix.includes('\\u0000')) return
+      text += prefix + '\\u0000' + images.size
+      images.set('\0' + images.size, { type: match[1], start: p, bytes: end - p })
+    } else text += decoder.decode(bytes.subarray(begin, p))
+    begin = end
   }
   if (!begin) return
   const tail = decoder.decode(bytes.subarray(begin))
@@ -51,9 +66,9 @@ function compactImages(bytes: Uint8Array, decoder: TextDecoder, images?: ScanIma
 }
 
 /** @internal Each image has its own reference, including duplicate JSON keys. */
-export function projectImages(bytes: Uint8Array<ArrayBuffer>, decoder: TextDecoder) {
+export function projectImages(bytes: Uint8Array<ArrayBuffer>, decoder: TextDecoder, ranges?: number[]) {
   const images: ScanImages = new Map()
-  const small = compactImages(bytes, decoder, images)
+  const small = compactImages(bytes, decoder, images, ranges)
   if (small !== undefined) return { record: JSON.parse(small) as CodexRecord, images }
 }
 
@@ -78,13 +93,15 @@ export function parseScan(
   decoder: TextDecoder,
   row: RecordEnvelope,
   kind: string,
-  sub: string | null
+  sub: string | null,
+  ranges?: number[]
 ) {
   if (
+    ranges &&
     bytes.length >= 65536 &&
     (kind === 'compacted' || (kind === 'response_item' && (sub === 'message' || sub?.endsWith('_output'))))
   ) {
-    const projected = projectImages(bytes, decoder)
+    const projected = projectImages(bytes, decoder, ranges)
     if (projected) {
       const { record, images } = projected
       const p = recordPayload(record)

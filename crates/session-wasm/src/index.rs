@@ -92,10 +92,18 @@ pub(super) fn headers(
                 out.extend_from_slice(s.as_bytes());
             }
         }
-        out.push(row.history.is_some() as u8);
+        let flags = u8::from(row.history.is_some()) | (u8::from(!row.media_ranges.is_empty()) << 1);
+        out.push(flags);
         if let Some((start, end)) = row.history {
             out.extend_from_slice(&(start as f64).to_le_bytes());
             out.extend_from_slice(&(end as f64).to_le_bytes());
+        }
+        if !row.media_ranges.is_empty() {
+            out.extend_from_slice(&(row.media_ranges.len() as u32).to_le_bytes());
+            for (start, stop) in row.media_ranges {
+                out.extend_from_slice(&(start as f64).to_le_bytes());
+                out.extend_from_slice(&(stop as f64).to_le_bytes());
+            }
         }
     })
 }

@@ -89,7 +89,7 @@ pub extern "C" fn begin_trace(len: usize, max: usize) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn begin_headers_v2(compaction: bool) -> *const u8 {
+pub extern "C" fn begin_headers_v3(compaction: bool) -> *const u8 {
     let reader = if compaction {
         Reader::compaction_headers()
     } else {

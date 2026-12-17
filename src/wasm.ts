@@ -27,7 +27,7 @@ interface Binding {
   audit_v1?: PageWriter
   timeline_v1?: PageWriter
   begin_trace?(len: number, max: number): number
-  begin_headers_v2?(compaction: number): number
+  begin_headers_v3?(compaction: number): number
   begin_detail?(samples: number, diagnostics: number): number
   begin_events?(samples: number, diagnostics: number): number
   begin_combined?(samples: number, diagnostics: number): number
@@ -102,13 +102,23 @@ function decodeIndex(data: DataView, decoder: TextDecoder, sequence: number, hea
         payloadType: string | null
         role: string | null
         history?: [number, number]
+        mediaRanges?: number[]
       }
       row.timestamp = string()
       row.payloadType = string()
       row.role = string()
-      if (data.getUint8(pos++)) {
+      const flags = data.getUint8(pos++)
+      if (flags & 1) {
         row.history = [data.getFloat64(pos, true), data.getFloat64(pos + 8, true)]
         pos += 16
+      }
+      if (flags & 2) {
+        const n = data.getUint32(pos, true)
+        pos += 4
+        if (n > 131072 || pos + n * 16 > data.byteLength) throw new SessionError('WASM_RUNTIME')
+        const ranges: number[] = []
+        for (let i = 0; i < n * 2; i++, pos += 8) ranges.push(data.getFloat64(pos, true) - byteStart)
+        row.mediaRanges = ranges
       }
     }
   }
@@ -201,8 +211,8 @@ export function bind(
   if (mode === 'database' && typeof wasm.database_v1 !== 'function') throw new SessionError('WASM_INIT')
   function begin() {
     if (mode === 'headers' || mode === 'compaction') {
-      if (!wasm.begin_headers_v2) throw new SessionError('WASM_INIT')
-      return wasm.begin_headers_v2(+(mode === 'compaction'))
+      if (!wasm.begin_headers_v3) throw new SessionError('WASM_INIT')
+      return wasm.begin_headers_v3(+(mode === 'compaction'))
     }
     if (mode === 'events') {
       if (!wasm.begin_events || !wasm.begin_v2) throw new SessionError('WASM_INIT')

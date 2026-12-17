@@ -4,6 +4,9 @@
 
 This local preview supports Node.js and desktop module Workers. The package is private. No registry release has been made.
 
+- Keep turns with an unknown model in overall response statistics only when no model filter is active. Rebuild cached timeline files from source to apply the correction.
+- Use the same tool timing evidence for timelines and detailed audits. Ignore unrelated metadata and retain explicit zero durations.
+- Check the source fingerprint before editing a scanned file. Rescan older compaction caches once. Preserve numeric literals during JSONL edits and duplicate detection. Deploy the matching JS and WASM files together.
 - Reject short or overlong Blob streams with `INPUT_READ` before replacing existing session statistics. Validate physical input length independently of decoded size and storage overrides.
 - Process trajectory rows in binary pages and reuse the detail reader for the tool graph. Stage one-shot events and tool facts in Rust while preserving append-only replay.
 - Reuse BYOB buffers for large uncompressed Blobs, validate long media ranges during compaction scans and reuse successful short shell analyses within one import. Update hosted JS and WASM assets together.

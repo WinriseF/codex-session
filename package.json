@@ -12,6 +12,11 @@
     },
     "./zstd.wasm": "./dist/zstd.wasm",
     "./session.wasm": "./dist/session.wasm",
+    "./images.wasm": "./dist/images.wasm",
+    "./images": {
+      "types": "./dist/images.d.ts",
+      "default": "./dist/images.js"
+    },
     "./audit": {
       "types": "./dist/audit/index.d.ts",
       "default": "./dist/audit/index.js"

@@ -14,7 +14,9 @@ const args = [
   '-p',
   'codex-session-wasm',
   '-p',
-  'codex-session-compression'
+  'codex-session-compression',
+  '-p',
+  'codex-session-images'
 ]
 // Rust panic locations survive symbol stripping. Keep machine-specific paths
 // out of the shipped binary, including Cargo's dependency cache.
@@ -52,6 +54,7 @@ mkdirSync('dist', { recursive: true })
 const release = join(process.env.CARGO_TARGET_DIR || 'target', target, 'release')
 copyFileSync(join(release, 'codex_session_wasm.wasm'), 'dist/session.wasm')
 copyFileSync(join(release, 'codex_session_compression.wasm'), 'dist/zstd.wasm')
+copyFileSync(join(release, 'codex_session_images.wasm'), 'dist/images.wasm')
 // Only the optional timeline decoder imports this ESM asset.
 copyFileSync('node_modules/acorn/dist/acorn.mjs', 'dist/acorn.js')
 

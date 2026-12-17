@@ -13,6 +13,8 @@ export async function serveSdk(root, worker, html) {
   for (const file of [
     ...auditAssets,
     'index.js',
+    'images.js',
+    'images.wasm',
     'input.js',
     'database.js',
     'timeline.js',
@@ -26,7 +28,11 @@ export async function serveSdk(root, worker, html) {
     'session.wasm'
   ]) {
     routes.set('/sdk/' + file, [
-      file.endsWith('.wasm') ? 'application/wasm' : 'text/javascript',
+      file.endsWith('.gz')
+        ? 'application/gzip'
+        : file.endsWith('.wasm')
+          ? 'application/wasm'
+          : 'text/javascript',
       readFileSync(join(root, file))
     ])
   }

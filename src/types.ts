@@ -129,6 +129,7 @@ export type ErrorCode =
   | 'WASM_RUNTIME'
   | 'INPUT_READ'
   | 'INVALID_ARCHIVE'
+  | 'INVALID_IMAGE'
   | 'DECOMPRESSION_FAILED'
   | 'OFFSET_MISMATCH'
   | 'ABORTED'

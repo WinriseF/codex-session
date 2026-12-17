@@ -32,6 +32,9 @@ try {
     ...auditPackage,
     'dist/acorn.js',
     'dist/exec.js',
+    'dist/images.js',
+    'dist/images.wasm',
+    'dist/images.d.ts',
     'dist/zstd.wasm',
     'dist/session.wasm'
   ]) {
@@ -41,7 +44,7 @@ try {
     if (auditPackage.has(path)) continue
     assert.match(
       path,
-      /^(dist\/(index|types|input|database|compression|timeline|archive|wasm|exec)\.(js|d\.ts)|dist\/acorn\.js|dist\/(session|zstd)\.wasm|examples\/worker\/(index\.html|worker\.js)|README(\.zh-CN)?\.md|(GOALS|ROADMAP|CONTRIBUTING|CHANGELOG)\.md|docs\/(api|architecture|validation|migration|guide\.en)\.md|package\.json|LICENSE|THIRD_PARTY_NOTICES\.txt)$/
+      /^(dist\/(index|types|input|database|compression|timeline|archive|wasm|images|exec)\.(js|d\.ts)|dist\/acorn\.js|dist\/(session|images|zstd)\.wasm|examples\/worker\/(index\.html|worker\.js)|README(\.zh-CN)?\.md|(GOALS|ROADMAP|CONTRIBUTING|CHANGELOG)\.md|docs\/(api|architecture|validation|migration|guide\.en)\.md|package\.json|LICENSE|THIRD_PARTY_NOTICES\.txt)$/
     )
   }
   writeFileSync(join(cwd, 'package.json'), '{"type":"module","private":true}')
@@ -51,6 +54,9 @@ try {
     `
     import { createEngine, createTimeline, type Summary } from '@winrisef/codex-session'
     import { analyzeDetail, type SessionParseResult } from '@winrisef/codex-session/audit'
+    import { analyzeImage } from '@winrisef/codex-session/images'
+    const original = { width:1, height:1, rgba: Uint8Array.of(1,2,3,0) }
+    if (!(await analyzeImage(original, {webp:true})).webp) throw Error('images')
     const timeline = await createTimeline()
     import { readFile } from 'node:fs/promises'
     const bytes = await readFile('sample.jsonl')
@@ -130,7 +136,9 @@ try {
   const root = join(cwd, 'node_modules', pack.name, 'dist')
   checkDocs(join(cwd, 'node_modules', pack.name), cwd, paths, fixture)
   // The file whitelist cannot catch absolute build paths in panic strings.
-  const wasm = Buffer.concat(['session.wasm', 'zstd.wasm'].map((name) => readFileSync(join(root, name))))
+  const wasm = Buffer.concat(
+    ['session.wasm', 'zstd.wasm', 'images.wasm'].map((name) => readFileSync(join(root, name)))
+  )
   for (const path of [homedir(), process.cwd(), process.env.CARGO_HOME].filter(Boolean)) {
     if (path === resolve(path) && path.length > 3)
       assert.ok(!wasm.includes(path), 'local build path embedded in installed WASM')
@@ -145,6 +153,9 @@ try {
           const trace=await inspectTrace(new Blob([JSON.stringify({type:'event_msg',payload:{type:'user_message',message:'hello'}})]),{query:'HELLO'})
           if(trace.messages[0].source.line!==1) throw Error('trace search')
           const audit=await import('./sdk/audit/index.js')
+          const {analyzeImage}=await import('./sdk/images.js')
+          const copy=await analyzeImage({width:1,height:1,rgba:Uint8Array.of(1,2,3,255)},{webp:true})
+          if((await analyzeImage(copy.webp)).hash!==copy.hash)throw Error('image round trip')
           const jobs=['powershell','cmd','bash'].map((shellHint,i)=>({shellHint,command:'git status',id:String(i)}))
           await audit.analyzeShellProcesses(jobs)
           if(jobs.some(job=>job.analysis.commands[0]?.normalizedName!=='git'||job.analysis.notes.some(n=>n.includes('AST'))))throw Error('shell grammars')

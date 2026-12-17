@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/session-core", "crates/session-wasm", "crates/session-compression"]
+members = ["crates/session-core", "crates/session-wasm", "crates/session-compression", "crates/session-images"]
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive", "rc"] }

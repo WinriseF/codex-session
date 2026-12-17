@@ -794,3 +794,41 @@ test('resident trigram pruning preserves exact hits and pages with a tight budge
   }
   expected.dispose()
 })
+
+test('discarded shared previews stay inspectable and process outputs keep their original ownership', async () => {
+  const exec = (call_id, input) => item('custom_tool_call', { name: 'exec', call_id, input })
+  const out = (call_id, output) => item('custom_tool_call_output', { call_id, output })
+  const command = "await tools.exec_command({cmd:'echo one'})"
+  const read = "await tools.read_file({path:'a'})"
+  assert.deepEqual(processRecord(item('message', { text: 'hello' })).next, { type: 'message', text: 'hello' })
+  const marker = 'visible only by range ' + 'x'.repeat(20000)
+  const f = new File(
+    [
+      bytes(
+        context,
+        exec('many', command + ';' + read),
+        out('many', marker),
+        exec('one', command),
+        out('one', 'kept'),
+        out('early', 'before'),
+        exec('early', command),
+        call('exec_command', 'dup', { cmd: 'echo original' }),
+        exec('dup', read),
+        out('dup', 'first wins'),
+        exec('nested', command + ';' + read),
+        out('nested:0', 'child only'),
+        step
+      )
+    ],
+    'ownership.jsonl'
+  )
+  const { result: r, snapshot } = await parseDetail(f, { shell: false })
+  const outputs = new Map(r.processes.map((p) => [p.callId, p.output]))
+  assert.equal(outputs.get('many:0'), undefined)
+  assert.equal(outputs.get('one:0'), 'kept')
+  assert.equal(outputs.get('early:0'), 'before')
+  assert.equal(outputs.get('dup'), 'first wins')
+  assert.equal(outputs.get('nested:0'), 'child only')
+  const group = r.trajectory.find((e) => e.tool?.callId === 'many')
+  assert.equal((await inspectTrace(snapshot, group)).output, marker)
+})

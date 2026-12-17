@@ -2,7 +2,6 @@ import { limit, type DetailPage } from '../wasm.js'
 import { SessionError, type IndexRecord } from '../types.js'
 import type { RecordEnvelope } from './record-utils.js'
 import { parseBody, parseScan } from './images.js'
-import { projectDetailRecord } from './projection.js'
 
 // Browser Web IDL may reject resizable views in TextDecoder and Blob.
 // Copy only a requested record in that case, never a skipped history.
@@ -32,7 +31,7 @@ export function recordSink(
   visit: (row: RecordEnvelope) => void,
   maxRecordBytes: number,
   wanted: (header: Header) => boolean,
-  mode: 'detail' | 'search' | 'scan'
+  mode: 'search' | 'scan'
 ) {
   const max = limit(maxRecordBytes, 512 * 1024 ** 2)
   const decoder = new TextDecoder('utf-8', { fatal: true })
@@ -87,11 +86,10 @@ export function recordSink(
           bytes = tail.subarray(start, start + byteEnd - byteStart)
         }
         const view = direct ? (bytes as Uint8Array<ArrayBuffer>) : fixed(bytes)
-        const record =
+        e.record =
           mode === 'scan'
             ? parseScan(view, decoder, e, type, payloadType)
             : parseBody(view, decoder, type, payloadType)
-        e.record = mode === 'detail' ? projectDetailRecord(record, bytes.length) : record
       }
       visit(e)
     }
@@ -120,8 +118,12 @@ export function recordSink(
 }
 
 /** @internal Consume private detail pages before the next WASM call. */
-export function detailSink(records: RecordEnvelope[], maxRecordBytes = 64 * 1024 ** 2, snapshot?: Blob[]) {
-  const sink = recordSink((row) => records.push(row), maxRecordBytes, needsBody, 'detail')
+export function detailSink(
+  visit: (row: RecordEnvelope) => void,
+  maxRecordBytes = 64 * 1024 ** 2,
+  snapshot?: Blob[]
+) {
+  const sink = recordSink(visit, maxRecordBytes, needsBody, 'search')
   const consume: DetailPage = (page, rows) => {
     if (snapshot && page) snapshot.push(new Blob([fixed(page)]))
     if (!rows.length) sink.consume(page)

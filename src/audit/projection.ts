@@ -1,10 +1,15 @@
 // Adapted from the MIT reference. See vendor/README.md.
+import { decodeExecSource, type ExecDecodeResult } from '../exec.js'
 import { hasTraceText, projectMessage } from './trajectory.js'
 
 import { eventStatus, recordedDurationMs } from './activity-analysis.js'
-import { asObject, asString, recordPayload, type CodexRecord } from './record-utils.js'
+import { asObject, asString, recordPayload, type CodexRecord, type RecordEnvelope } from './record-utils.js'
 
 import {
+  isCommandTool,
+  toolCallId,
+  toolCallInput,
+  toolLeafName,
   isResponseToolCallType,
   isResponseToolOutputType,
   parseToolResult,
@@ -66,8 +71,54 @@ function auditPayload(record: CodexRecord) {
   return { type, role: asString(payload.role) }
 }
 
-export function projectDetailRecord(record: CodexRecord, bytes: number): CodexRecord {
-  // Detach projected strings from the backing JSON line, including large snapshots.
-  const row = { type: record.type, timestamp: record.timestamp, payload: auditPayload(record) }
-  return bytes > 16384 ? structuredClone(row) : row
+// Only renderProcess consumes the projected output string. The graph uses
+// status, timing and handles, and inspection reads the original byte range.
+// Rust links to the first direct call. An outer exec with several children
+// shares evidence but never assigns its combined output to a single run.
+export function detailCollector(records: RecordEnvelope[]) {
+  const memo = new Map<string, { source: string; batch: ExecDecodeResult }>()
+  const omit = new Map<string, boolean>()
+  function decodeExec(source: string, id: string) {
+    const hit = memo.get(id)
+    if (hit?.source === source) return hit.batch.calls
+    const batch = decodeExecSource(source, id)
+    memo.set(id, { source, batch })
+    return batch.calls
+  }
+  function trimResult(p: Record<string, unknown>, sequence: number) {
+    const type = asString(p.type)
+    if (!isResponseToolOutputType(type) && !isResponseToolCallType(type)) return
+    const id = toolCallId(p, sequence)
+    // Nested identifiers end in :ordinal. Keep ambiguous and out-of-order results.
+    if (!id || id.includes(':')) return
+    if (isResponseToolOutputType(type)) {
+      if (omit.get(id)) (p.parsed as ReturnType<typeof parseToolResult>).output = ''
+    } else if (!omit.has(id)) {
+      let discard = false
+      if (type === 'custom_tool_call' && asString(p.name)?.toLowerCase() === 'exec') {
+        const input = toolCallInput(p, type)
+        if (typeof input === 'string') {
+          const calls = decodeExec(input, id)
+          const single = calls.length === 1 ? calls[0].name : undefined
+          discard =
+            !single ||
+            (!single.includes('__') &&
+              !isCommandTool(single) &&
+              !['wait', 'write_stdin', 'poll'].includes(toolLeafName(single)))
+        }
+      }
+      omit.set(id, discard)
+    }
+  }
+  function visit(row: RecordEnvelope) {
+    const { record, sourceRef } = row
+    if (record) {
+      const projected = { type: record.type, timestamp: record.timestamp, payload: auditPayload(record) }
+      if (projected.type === 'response_item' && projected.payload) trimResult(projected.payload, row.sequence)
+      // Detach strings from their large input line after trimming unused output.
+      row.record = sourceRef.byteEnd - sourceRef.byteStart > 16384 ? structuredClone(projected) : projected
+    }
+    records.push(row)
+  }
+  return { memo, decodeExec, visit }
 }

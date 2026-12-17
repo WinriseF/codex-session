@@ -189,7 +189,7 @@ function transform(
   const tool =
     (record.type === 'response_item' && type.endsWith('_output')) ||
     (record.type === 'event_msg' && ['exec_command_end', 'mcp_tool_call_end'].includes(type))
-  const next: Record<string, unknown> = Object.create(null)
+  const next: Record<string, unknown> = countHistory ? Object.create(null) : { ...payload }
   for (const [key, value] of Object.entries(payload)) {
     history = record.type === 'compacted' && key === 'replacement_history'
     const before = media.length

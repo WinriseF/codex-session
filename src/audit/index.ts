@@ -8,6 +8,7 @@ import { openTimeline } from '../timeline.js'
 import { SessionError, type Options, type Input, type TimelineAnalysis } from '../index.js'
 import { describe } from '../compression.js'
 import { limit } from '../wasm.js'
+import { detailCollector } from './projection.js'
 import { detailSink } from './stream.js'
 import type { RecordEnvelope } from './record-utils.js'
 import { parseCodexSession } from './parser.js'
@@ -77,20 +78,9 @@ async function readDetail(input: Input, options: StreamOptions, parts?: Blob[]) 
     limit(options.maxDecodedBytes ?? Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER),
     limit(source.maxDecodedBytes ?? Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER)
   )
-  const sink = detailSink(records, options.maxRecordBytes, parts)
-  // Each import has its own cache. Do not reuse a decode for a repeated
-  // call ID unless the source also matches byte-for-byte.
-  const memo = new Map<string, { source: string; batch: ReturnType<typeof decodeExecSource> }>()
-  const db = await openTimeline(
-    {
-      decodeExec(source, id) {
-        const batch = decodeExecSource(source, id)
-        memo.set(id, { source, batch })
-        return batch.calls
-      }
-    },
-    sink.consume
-  )
+  const { visit, memo, decodeExec } = detailCollector(records)
+  const sink = detailSink(visit, options.maxRecordBytes, parts)
+  const db = await openTimeline({ decodeExec }, sink.consume)
   const analysis = await db
     .analyze({ ...source, maxDecodedBytes }, { signal, onProgress, maxDiagnostics: 1024 })
     .finally(() => {

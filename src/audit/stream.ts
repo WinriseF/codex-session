@@ -113,6 +113,7 @@ export function recordSink(
   }
 }
 
+/** @internal Consume private detail pages before the next WASM call. */
 export function detailSink(records: RecordEnvelope[], maxRecordBytes = 64 * 1024 ** 2, snapshot?: Blob[]) {
   const sink = recordSink((row) => records.push(row), maxRecordBytes, needsBody, 'detail')
   const consume: DetailPage = (page, rows) => {

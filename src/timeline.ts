@@ -404,7 +404,7 @@ export async function createTimeline(options: TimelineOptions = {}) {
   return openTimeline(options)
 }
 
-// Internal path used by /audit. The public timeline never retains detail headers.
+/** @internal The audit entry consumes detail headers during timeline analysis. */
 export async function openTimeline(options: TimelineOptions, detail?: DetailPage) {
   const module = await loadModule(options, true)
   if (options.decodeExec === undefined) {

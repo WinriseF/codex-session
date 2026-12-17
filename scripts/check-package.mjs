@@ -49,7 +49,14 @@ try {
   writeFileSync(
     join(cwd, 'app.ts'),
     `
-    import { createEngine, type Summary } from '@winrisef/codex-session'
+    import { createEngine, createTimeline, type Summary } from '@winrisef/codex-session'
+    import { analyzeDetail, type SessionParseResult } from '@winrisef/codex-session/audit'
+    const timeline = await createTimeline()
+    import { readFile } from 'node:fs/promises'
+    const bytes = await readFile('sample.jsonl')
+    const detail: SessionParseResult = (await analyzeDetail(bytes, { shell: false })).result
+    if (detail.source.recordCount !== (await timeline.analyze(bytes)).summary.recordCount) throw Error('detail')
+    timeline.dispose()
     const {createReadStream} = await import('node:fs')
     const engine = await createEngine()
     const s: Summary = await engine.summarize(createReadStream('sample.jsonl'))

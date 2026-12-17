@@ -5,6 +5,7 @@
     "moduleResolution": "NodeNext",
     "strict": true,
     "declaration": true,
+    "stripInternal": true,
     "lib": ["ES2023", "ES2024.ArrayBuffer", "DOM"],
     "outDir": "dist",
     "rootDir": "src",

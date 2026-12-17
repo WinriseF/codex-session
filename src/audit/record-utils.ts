@@ -113,6 +113,7 @@ function compactImages(bytes: Uint8Array, decoder: TextDecoder) {
   return begin ? text + decoder.decode(bytes.subarray(begin)) : undefined
 }
 
+/** @internal Decode a Rust-validated row for a display projection. */
 export function parseBody(
   bytes: Uint8Array<ArrayBuffer>,
   decoder: TextDecoder,

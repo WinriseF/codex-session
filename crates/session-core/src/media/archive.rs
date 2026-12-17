@@ -104,9 +104,9 @@ impl Builder {
             return Err(Error::Limit);
         }
         let prefix = format!(
-            "CSAR1\n{:08x}{:x}{raw}",
+            "CSAR1\n{:08x}{}{raw}",
             raw.len(),
-            Sha256::digest(raw.as_bytes())
+            super::hex(Sha256::digest(raw.as_bytes()))
         );
         Ok(Package {
             prefix,
@@ -118,7 +118,7 @@ impl Builder {
 }
 
 pub fn restore(raw: &str, hash: &str, body: u64, max: u64) -> Result<Manifest, Error> {
-    if raw.len() > MAX_MANIFEST || format!("{:x}", Sha256::digest(raw.as_bytes())) != hash {
+    if raw.len() > MAX_MANIFEST || super::hex(Sha256::digest(raw.as_bytes())) != hash {
         return Err(InvalidArchive);
     }
     let plan: Manifest = serde_json::from_str(raw).map_err(|_| InvalidArchive)?;

@@ -11,6 +11,16 @@ use std::collections::{HashMap, HashSet};
 pub mod archive;
 use sha2::{Digest, Sha256};
 
+fn hex(bytes: impl AsRef<[u8]>) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(64);
+    for &b in bytes.as_ref() {
+        out.push(DIGITS[(b >> 4) as usize] as char);
+        out.push(DIGITS[(b & 15) as usize] as char);
+    }
+    out
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Image {
@@ -137,10 +147,10 @@ impl Candidate {
             raw_sha256: if self.mode.external() {
                 String::new()
             } else {
-                format!("{:x}", self.raw.finalize())
+                hex(self.raw.finalize())
             },
             binary_sha256: if matches!(self.mode, HashMode::Both) {
-                format!("{:x}", self.binary.finalize())
+                hex(self.binary.finalize())
             } else {
                 String::new()
             },
@@ -376,7 +386,7 @@ impl Scanner {
             reader.finish(|r| self.images.commit(r));
         }
         self.images.found.retain(|i| i.line != 0);
-        let sha256 = file.unwrap_or_else(|| format!("{:x}", self.hash.finalize()));
+        let sha256 = file.unwrap_or_else(|| hex(self.hash.finalize()));
         // The archive builder already deduplicates across files.
         if matches!(
             self.images.mode,

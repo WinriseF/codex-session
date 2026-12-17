@@ -1,7 +1,15 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import { createEngine, SessionError } from '../dist/index.js'
+import { gzipSync, zstdCompressSync } from 'node:zlib'
+import {
+  createEngine,
+  createSessionDatabase,
+  createTimeline,
+  decodeInput,
+  indexedRecords,
+  SessionError
+} from '../dist/index.js'
 
 const file = await readFile('tests/fixtures/usage.jsonl')
 const cases = JSON.parse(await readFile('tests/fixtures/reader.json', 'utf8'))
@@ -277,4 +285,39 @@ test('large Blob reads reuse byte buffers, ordinary streams and cancellation rem
   await assert.rejects(engine.summarize(source, { signal: controller.signal }), { code: 'ABORTED' })
   assert.ok(cancelled)
   engine.dispose()
+})
+
+test('physical Blob length mismatches fail before an existing session can be replaced', async () => {
+  const engine = await createEngine()
+  const db = await createSessionDatabase()
+  const timeline = await createTimeline()
+  const sourceId = 'same'
+  const invalid = { code: 'INPUT_READ' }
+  try {
+    for (const store of [db, timeline]) await store.import([{ sourceId, input: file }])
+    const expected = [db.query(), timeline.query()]
+    for (const input of [new Blob([file, 'missing']), new Blob([file.subarray(1)])]) {
+      input.stream = () => new Blob([file]).stream()
+      await assert.rejects(engine.summarize(input), invalid)
+      await assert.rejects(Array.fromAsync(indexedRecords(input)), invalid)
+      await assert.rejects(Array.fromAsync(decodeInput(input)), invalid)
+      for (const store of [db, timeline])
+        await assert.rejects(store.import([{ sourceId, input, sizeBytes: 20 }]), invalid)
+      assert.deepEqual([db.query(), timeline.query()], expected)
+    }
+    for (const [ext, data] of [
+      ['gz', gzipSync(file)],
+      ['zst', zstdCompressSync(file)]
+    ]) {
+      const ok = new File([data], 'valid.jsonl.' + ext)
+      assert.equal((await engine.summarize(ok)).bytesRead, file.byteLength)
+      const short = new File([data, 'missing'], ok.name)
+      short.stream = () => ok.stream()
+      await assert.rejects(engine.summarize(short), invalid)
+    }
+  } finally {
+    engine.dispose()
+    db.dispose()
+    timeline.dispose()
+  }
 })

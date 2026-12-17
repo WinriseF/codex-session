@@ -32,9 +32,12 @@ async function* chunks(input: RawInput, signal: AbortSignal, reuse = false): Asy
     yield input
     return
   }
+  // Check the physical bytes at their source, before any decompression.
+  // A truncated stream can still end on a perfectly valid JSONL boundary.
+  let remaining = input instanceof Blob ? input.size : undefined
   const source = input instanceof Blob ? input.stream() : input
   const byob =
-    reuse && input instanceof Blob && input.size >= 1024 ** 2 && 'getReader' in source
+    reuse && remaining !== undefined && remaining >= 1024 ** 2 && 'getReader' in source
       ? byteReader(source)
       : undefined
   const reader = !byob && 'getReader' in source ? source.getReader() : undefined
@@ -51,9 +54,14 @@ async function* chunks(input: RawInput, signal: AbortSignal, reuse = false): Asy
       )
       if (part.done) {
         complete = true
+        if (remaining !== undefined && remaining !== 0) throw new SessionError('INPUT_READ')
         return
       }
       if (!(part.value instanceof Uint8Array)) throw new SessionError('INPUT_READ')
+      if (remaining !== undefined) {
+        remaining -= part.value.byteLength
+        if (remaining < 0) throw new SessionError('INPUT_READ')
+      }
       yield part.value
       if (byob) buffer = new Uint8Array(part.value.buffer as ArrayBuffer)
     }

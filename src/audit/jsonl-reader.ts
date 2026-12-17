@@ -40,7 +40,6 @@ export async function visitJsonlFile(
       notify
     ))
       throw new SessionError('WASM_RUNTIME')
-    if (scheduler.bytesRead !== file.size) throw new SessionError('INPUT_READ')
     feed()
     notify(scheduler.bytesRead)
     return { diagnosticCount }

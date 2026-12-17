@@ -4,6 +4,7 @@
 
 This local preview supports Node.js and desktop module Workers. The package is private. No registry release has been made.
 
+- Reject short or overlong Blob streams with `INPUT_READ` before replacing existing session statistics. Validate physical input length independently of decoded size and storage overrides.
 - Process trajectory rows in binary pages and reuse the detail reader for the tool graph. Stage one-shot events and tool facts in Rust while preserving append-only replay.
 - Reuse BYOB buffers for large uncompressed Blobs, validate long media ranges during compaction scans and reuse successful short shell analyses within one import. Update hosted JS and WASM assets together.
 - Add an optional `/images` entry for static image signatures and pixel-verified lossless WebP copies. Keep CSAR1 byte-exact.

@@ -12,7 +12,7 @@
 
 | 编号与参考 JS | Rust / WASM 计算 | SDK 的 TS 或平台职责 | 回归测试 |
 | --- | --- | --- | --- |
-| 01 输入 · jsonl-reader | reader 分块校验、定位、恢复。浏览器 zstd.wasm 解码 | 流、取消、Gzip 和 Node 原生 Zstd | sdk、compression |
+| 01 输入 · jsonl-reader | reader 分块校验、定位、恢复。浏览器 zstd.wasm 解码 | 流、取消、Blob 原始长度校验、Gzip 和 Node 原生 Zstd | sdk、compression |
 | 02 元数据 · session-metadata / summary-parser | analysis 提取身份、模型、项目目录、继承关系和记录构成 | 输入身份与错误提示 | inspection、sdk |
 | 03 用量 · token-usage | analysis/usage 对账、累计回退、可见输出与未分配差额 | 将步骤映射到旧字段 | differential、sdk |
 | 04 响应性能 · performance | timeline/activity 和 timeline 关联回合、首响应、分位数、端到端速率 | 日期解析和显示 | timeline、inspection |

@@ -99,7 +99,6 @@ async function scanner(options: Options) {
       ))
         throw new SessionError('WASM_RUNTIME')
       check(signal)
-      if (scheduler.bytesRead !== blob.size) throw new SessionError('INPUT_READ')
       if (hashes) {
         const sha256 = hashes.finish()
         if (!images) return { sha256 } as T

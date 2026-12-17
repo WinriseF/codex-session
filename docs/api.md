@@ -23,6 +23,10 @@
 
 输入支持 `Uint8Array`、`Blob` / `File`、`ReadableStream<Uint8Array>` 和 `AsyncIterable<Uint8Array>`。不接受会自动打开的路径、目录或远程 URL。调用方负责把 Node.js 文件和网络数据变成字节流。
 
+读取 `Blob` 或 `File` 时，SDK 在解压前按 `size` 核对实际输入字节数。发现短读或多读时返回 `INPUT_READ`，同一来源已保存的统计保持不变。流式接口可能已输出部分结果，请等迭代成功结束再保存。外部传入的 `sizeBytes` 仅用于存储统计。
+
+在 Node.js 上读取超大文件时，优先使用 `createReadStream`。若需要随机访问，用 `stat` 核对文件长度与 `Blob.size`，尤其是超过 4 GiB 的文件。若两者不符，换用能提供完整长度的数据源。SDK 无法从截短且长度声明同样错误的输入推断原文件大小。
+
 一项任务可提供 `sourceId`、`signal`、`onProgress(bytesRead)`、`maxSamples` 和 `maxDiagnostics`。相同引擎首版按顺序运行，重入请求返回忙状态。取消后仍可开始新任务。一次性流不保证能重读。
 
 ## 文件构成与显式耗时
@@ -259,7 +263,7 @@ console.log(report.messages[0].source.line)
 
 ## 单会话审计
 
-从 `@winrisef/codex-session/audit` 导入。该 ESM 入口使用顶层 await 编译本地 session.wasm，适用于 Node 24 和桌面浏览器模块 Worker。主入口不会主动导入详情模块。静态部署使用 `./sdk/audit/index.js`。大文件优先在 Worker 中调用流式入口。提供可随机读取的文件前，请确认其 size 与实际字节数一致。流式读取和声明大小不符时，详情和精简扫描会返回 INPUT_READ。
+从 `@winrisef/codex-session/audit` 导入。该 ESM 入口使用顶层 await 编译本地 session.wasm，适用于 Node 24 和桌面浏览器模块 Worker。主入口不会主动导入详情模块。静态部署使用 `./sdk/audit/index.js`。大文件优先在 Worker 中调用流式入口。
 
 ```js
 import { createReadStream } from 'node:fs'

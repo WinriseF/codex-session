@@ -90,7 +90,6 @@ async function readDetail(input: Input, options: StreamOptions, parts?: Blob[]) 
     })
   const size = analysis.sizeBytes
   const file = source.input instanceof File ? source.input : undefined
-  if (file && size !== file.size) throw new SessionError('INPUT_READ')
   if (!job.completed) throw new SessionError('WASM_RUNTIME')
   return finishDetail(records, analysis, options, memo, job.completed, {
     name: options.name ?? file?.name ?? '',

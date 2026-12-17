@@ -2,7 +2,7 @@
 
 Start with [goals](GOALS.md), the [roadmap](ROADMAP.md) and the [acceptance matrix](docs/validation.md). The checkout currently targets Rust 1.99, Node.js 24 and npm 11.19.1. Cargo.lock and package-lock.json pin dependencies. The SDK uses a small direct WebAssembly ABI.
 
-Building from source needs Clang with a wasm32 target. The pinned rustup toolchain supplies llvm-ar and rust-lld. The build compiles all three shell grammars from the pinned npm sources. The package includes the two core binaries, the Tree-sitter runtime and all three grammars.
+Building from source needs Clang with a wasm32 target. The pinned rustup toolchain supplies llvm-ar and rust-lld. The build compiles all three shell grammars from the pinned npm sources. The package includes `session.wasm`, `zstd.wasm`, `images.wasm`, the Tree-sitter runtime and three compressed grammar modules.
 
 ## Local verification
 

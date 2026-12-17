@@ -210,6 +210,13 @@ pub struct Analysis {
     observed_tool_ms: f64,
 }
 
+impl Analysis {
+    /// Detail builds its own tool graph. Keep metrics and linkage counters.
+    pub fn omit_executions(&mut self) {
+        self.executions.clear();
+    }
+}
+
 fn union(mut intervals: Vec<(f64, f64)>, start: Option<f64>, end: Option<f64>) -> f64 {
     intervals.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
     let mut cursor = start.unwrap_or(f64::NEG_INFINITY);

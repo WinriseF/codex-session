@@ -527,7 +527,7 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailPage
           if (!store) throw new SessionError('DISPOSED')
           const analysis = store.analyzeEvents<
             Omit<TimelineAnalysis, 'summary' | 'sizeBytes' | 'truncatedFields' | 'execCount' | 'opaqueExecs'>
-          >(events, samples)
+          >(events, samples, !!detail)
           const answer = { ...analysis, ...stats, summary, sizeBytes: size + scheduler.sourceBytes }
           if (live) {
             events.length = count

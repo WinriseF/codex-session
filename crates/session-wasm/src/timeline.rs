@@ -15,6 +15,8 @@ enum Command {
     Analyze {
         events: Vec<Event>,
         samples: Vec<Sample>,
+        #[serde(default)]
+        detail: bool,
     },
     Put(File),
     Query(Filter),
@@ -49,7 +51,17 @@ pub extern "C" fn timeline_v1(len: usize, first: bool, last: bool) -> i32 {
             };
             let out = &mut bridge.output;
             match cmd {
-                Command::Analyze { events, samples } => write_json(out, &analyze(events, samples)?),
+                Command::Analyze {
+                    events,
+                    samples,
+                    detail,
+                } => {
+                    let mut result = analyze(events, samples)?;
+                    if detail {
+                        result.omit_executions();
+                    }
+                    write_json(out, &result)
+                }
                 Command::Put(file) => state.store.insert(file, size)?,
                 Command::Query(filter) => write_json(out, &state.store.query(&filter)?),
                 Command::Ranking {

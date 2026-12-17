@@ -185,3 +185,23 @@ test('compaction checks every byte class in SIMD lanes, scalar tails and full pa
   assert.equal(api.media_text_v1(page.length), 0)
   assert.equal(api.media_text_v1(page.length + 1), 0)
 })
+
+test('header pages distinguish absent, empty and UTF-8 strings after opaque fields', async () => {
+  const { indexedRecords } = await import('../dist/index.js')
+  const input = [
+    { type: '其他', timestamp: '', payload: { role: '', type: '🌲' } },
+    { type: 'event_msg', payload: {} },
+    { type: 'response_item', timestamp: '时间', payload: { role: '用户', type: '\uFEFFtext' } }
+  ]
+  const rows = await Array.fromAsync(
+    indexedRecords(new Blob([input.map((v) => JSON.stringify(v)).join('\n')]))
+  )
+  assert.deepEqual(
+    rows.map((r) => [r.type, r.timestamp, r.payloadType, r.role]),
+    [
+      ['其他', '', '🌲', ''],
+      ['event_msg', null, null, null],
+      ['response_item', '时间', '\uFEFFtext', '用户']
+    ]
+  )
+})

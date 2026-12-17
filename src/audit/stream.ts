@@ -52,7 +52,10 @@ export function recordSink(
     const size = used + bytes.length
     if (size <= max + 4) {
       if (size > tail.length) {
-        const target = Math.min(max + 4, Math.max(size, tail.length * 2, 4096))
+        const target =
+          scratch.resizable && size > 1024 ** 2
+            ? Math.min(max + 4, Math.ceil(size / 1024 ** 2) * 1024 ** 2)
+            : Math.min(max + 4, Math.max(size, tail.length * 2, 4096))
         if (scratch.resizable) scratch.resize(target)
         else {
           const next = new Uint8Array(target)
@@ -121,16 +124,18 @@ export function detailSink(records: RecordEnvelope[], maxRecordBytes = 64 * 1024
   const sink = recordSink((row) => records.push(row), maxRecordBytes, needsBody, 'detail')
   const consume: DetailPage = (page, rows) => {
     if (snapshot && page) snapshot.push(new Blob([fixed(page)]))
-    sink.consume(
-      page,
-      rows.map(({ source, kind, timestamp, diagnostic, payload, sub }) => ({
-        ...source,
-        type: kind,
-        timestamp: timestamp ?? null,
-        diagnostic,
-        payloadType: payload?.type ?? sub ?? null
-      }))
-    )
+    if (!rows.length) sink.consume(page)
+    else
+      sink.consume(
+        page,
+        rows.map(({ source, kind, timestamp, diagnostic, payload, sub }) => ({
+          ...source,
+          type: kind,
+          timestamp: timestamp ?? null,
+          diagnostic,
+          payloadType: payload?.type ?? sub ?? null
+        }))
+      )
     if (!page) sink.release()
   }
   return { consume, release: sink.release }

@@ -5,7 +5,7 @@ use codex_session_core::{Error, MAX_SAFE, Reader, Record};
 // V2 index: three exact JS numbers, terminator width, then a type tag.
 // Known kinds have no string payload. Other tags below 0x8000 are UTF-8
 // lengths (the projected field limit is 16 KiB). See decodeIndex in src/wasm.ts.
-fn encode_index(row: Record, output: &mut Vec<u8>) {
+fn encode_index(row: &Record, output: &mut Vec<u8>) {
     let loc = row.location;
     let mut tail = "";
     let tag: u16 = match row.kind.as_deref() {
@@ -62,7 +62,7 @@ pub(super) fn batch(
     output: &mut Vec<u8>,
 ) -> Result<Option<Box<Reader>>, Error> {
     if v2 {
-        return read_rows(reader, bytes, last, |row| encode_index(row, output));
+        return read_rows(reader, bytes, last, |row| encode_index(&row, output));
     }
     let next = read_rows(reader, bytes, last, |row| {
         output.push(if output.is_empty() { b'[' } else { b',' });
@@ -81,33 +81,21 @@ pub(super) fn headers(
     last: bool,
     out: &mut Vec<u8>,
 ) -> Result<Option<Box<Reader>>, Error> {
-    #[derive(serde::Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Header<'a> {
-        #[serde(flatten)]
-        row: &'a Record,
-        timestamp: Option<&'a str>,
-        payload_type: Option<&'a str>,
-        role: Option<&'a str>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        history: Option<(u64, u64)>,
-    }
-    let next = read_rows(reader, bytes, last, |row| {
-        out.push(if out.is_empty() { b'[' } else { b',' });
-        let payload = row.payload();
-        write_json(
-            out,
-            &Header {
-                row: &row,
-                history: row.history,
-                timestamp: row.timestamp(),
-                payload_type: payload["type"].as_str(),
-                role: payload["role"].as_str(),
-            },
-        );
-    })?;
-    if !out.is_empty() {
-        out.push(b']')
-    }
-    Ok(next)
+    // Append three optional, length-prefixed strings to the usual binary
+    // index. Projected values are capped at 16 KiB. Keep empty distinct from null.
+    read_rows(reader, bytes, last, |row| {
+        encode_index(&row, out);
+        for value in [row.timestamp(), row.payload_type(), row.role()] {
+            let len = value.map_or(u16::MAX, |s| s.len() as u16);
+            out.extend_from_slice(&len.to_le_bytes());
+            if let Some(s) = value {
+                out.extend_from_slice(s.as_bytes());
+            }
+        }
+        out.push(row.history.is_some() as u8);
+        if let Some((start, end)) = row.history {
+            out.extend_from_slice(&(start as f64).to_le_bytes());
+            out.extend_from_slice(&(end as f64).to_le_bytes());
+        }
+    })
 }

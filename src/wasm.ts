@@ -26,7 +26,7 @@ interface Binding {
   audit_v1?: PageWriter
   timeline_v1?: PageWriter
   begin_trace?(len: number, max: number): number
-  begin_headers?(compaction: number): number
+  begin_headers_v2?(compaction: number): number
   begin_detail?(samples: number, diagnostics: number): number
   begin_events?(samples: number, diagnostics: number): number
   begin_combined?(samples: number, diagnostics: number): number
@@ -53,9 +53,19 @@ const recordKinds = [
 ]
 const diagnostics = ['JSONL_LINE_INVALID', 'JSON_DEPTH_LIMIT', 'JSON_FIELD_LIMIT'] as const
 
-function decodeIndex(data: DataView, decoder: TextDecoder, sequence: number) {
+function decodeIndex(data: DataView, decoder: TextDecoder, sequence: number, headers: boolean) {
   const rows: IndexRecord[] = []
-  for (let pos = 0; pos < data.byteLength;) {
+  let pos = 0
+  function string() {
+    const size = data.getUint16(pos, true)
+    pos += 2
+    if (size === 0xffff) return null
+    if (pos + size > data.byteLength) throw new SessionError('WASM_RUNTIME')
+    const start = pos
+    pos += size
+    return decoder.decode(new Uint8Array(data.buffer, data.byteOffset + start, size))
+  }
+  while (pos < data.byteLength) {
     if (pos + 28 > data.byteLength) throw new SessionError('WASM_RUNTIME')
     const line = data.getFloat64(pos, true)
     const byteStart = data.getFloat64(pos + 8, true)
@@ -84,6 +94,21 @@ function decodeIndex(data: DataView, decoder: TextDecoder, sequence: number) {
         pos += tag
       } else if (type === undefined) throw new SessionError('WASM_RUNTIME')
       rows.push({ line, sequence, byteStart, byteEnd, lineEnd, type })
+    }
+    if (headers) {
+      const row = rows[rows.length - 1] as IndexRecord & {
+        timestamp: string | null
+        payloadType: string | null
+        role: string | null
+        history?: [number, number]
+      }
+      row.timestamp = string()
+      row.payloadType = string()
+      row.role = string()
+      if (data.getUint8(pos++)) {
+        row.history = [data.getFloat64(pos, true), data.getFloat64(pos + 8, true)]
+        pos += 16
+      }
     }
   }
   return rows
@@ -172,8 +197,8 @@ export function bind(
   if (mode === 'database' && typeof wasm.database_v1 !== 'function') throw new SessionError('WASM_INIT')
   function begin() {
     if (mode === 'headers' || mode === 'compaction') {
-      if (!wasm.begin_headers) throw new SessionError('WASM_INIT')
-      return wasm.begin_headers(+(mode === 'compaction'))
+      if (!wasm.begin_headers_v2) throw new SessionError('WASM_INIT')
+      return wasm.begin_headers_v2(+(mode === 'compaction'))
     }
     if (mode === 'events') {
       if (!wasm.begin_events || !wasm.begin_v2) throw new SessionError('WASM_INIT')
@@ -212,8 +237,14 @@ export function bind(
     if (data) new Uint8Array(wasm.memory.buffer, ptr, data.length).set(data)
     const length =
       !data && (mode === 'tail' || snapshot) ? wasm.snapshot!() : wasm.feed(data?.length ?? 0, Number(!data))
-    if (length > 0 && mode === 'index' && wasm.begin_v2) {
-      const rows = decodeIndex(new DataView(wasm.memory.buffer, wasm.output(), length), decoder, sequence)
+    const headers = mode === 'headers' || mode === 'compaction'
+    if (length > 0 && (headers || (mode === 'index' && wasm.begin_v2))) {
+      const rows = decodeIndex(
+        new DataView(wasm.memory.buffer, wasm.output(), length),
+        decoder,
+        sequence,
+        headers
+      )
       sequence += rows.length
       return rows
     }
@@ -309,10 +340,16 @@ export function bind(
   const audit = <T>(message: unknown) => send<T>(wasm.audit_v1, JSON.stringify(message))
   // All fragments are JSON.stringify outputs produced by the event adapter.
   // Preserve the array wire format without retaining and encoding each object twice.
-  const analyzeEvents = <T>(events: string[], samples: unknown[]) =>
+  const analyzeEvents = <T>(events: string[], samples: unknown[], detail = false) =>
     send<T>(
       wasm.timeline_v1,
-      '{"analyze":{"events":[' + events.join(',') + '],"samples":' + JSON.stringify(samples) + '}}'
+      '{"analyze":{"detail":' +
+        detail +
+        ',"events":[' +
+        events.join(',') +
+        '],"samples":' +
+        JSON.stringify(samples) +
+        '}}'
     )
   return {
     capacity,

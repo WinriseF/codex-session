@@ -368,6 +368,10 @@ export function parseCodexSession(
     const d = descriptor(graph.tools[link.tool])
     return renderProcess(link, tools, rows, results, d.command!, d.cwd)
   })
+  // Release intermediate associations before allocating the trajectory.
+  descriptions.clear()
+  results.clear()
+  graph.tools.length = graph.requests.length = graph.processes.length = graph.segments.length = 0
   return {
     source: { ...source, recordCount: rows.length },
     meta,

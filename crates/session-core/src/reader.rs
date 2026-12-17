@@ -39,6 +39,14 @@ pub struct Record {
 }
 
 impl Record {
+    /// Borrow selected scalar strings without materializing a JSON payload.
+    pub fn payload_type(&self) -> Option<&str> {
+        self.fields["type"].as_str()
+    }
+    pub fn role(&self) -> Option<&str> {
+        self.fields["role"].as_str()
+    }
+
     pub fn timestamp(&self) -> Option<&str> {
         self.timestamp.as_deref()
     }

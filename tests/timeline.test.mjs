@@ -543,3 +543,24 @@ test('single session metrics and project attribution are computed by the same Ru
   assert.equal(db.query({ model: 'missing' }).outputPerStep, null)
   db.dispose()
 })
+
+test('paged timeline commands preserve empty arrays and multibyte event and sample boundaries', async () => {
+  const timeline = await createTimeline()
+  try {
+    const count = 2051
+    const events = Array.from({ length: count }, (_, i) => call(i, '工具😀' + i))
+    const samples = Array.from({ length: count }, (_, i) => step(i, '回合' + i, '模型😀' + (i % 3)))
+    const calls = await timeline.analyze(bytes(...events))
+    assert.equal(calls.executions.length, count)
+    assert.equal(calls.requests.length, 0)
+    const usage = await timeline.analyze(bytes(...samples))
+    assert.equal(usage.requests.length, count)
+    assert.equal(usage.executions.length, 0)
+    const combined = await timeline.analyze(bytes(...events, ...samples))
+    assert.equal(combined.executions.length, count)
+    assert.equal(combined.requests.length, count)
+    assert.equal(combined.summary.tokenUsage.steps[1024].model, '模型😀1')
+  } finally {
+    timeline.dispose()
+  }
+})

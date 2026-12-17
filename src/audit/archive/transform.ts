@@ -157,10 +157,16 @@ function transform(
       }
       return text
     }
-    if (Array.isArray(value)) return value.map((item) => walk(item, key, parent, output))
+    // Only replacement_history needs a second tree for exact JSON sizing.
+    const countOnly = countHistory && !history
+    if (Array.isArray(value)) {
+      if (!countOnly) return value.map((item) => walk(item, key, parent, output))
+      for (const item of value) walk(item, key, parent, output)
+      return
+    }
     const obj = asObject(value)
     if (!obj) return value
-    const copy: Record<string, unknown> = Object.create(null)
+    const copy: Record<string, unknown> | undefined = countOnly ? undefined : Object.create(null)
     for (const [name, item] of Object.entries(obj)) {
       const isOutput =
         output &&
@@ -174,7 +180,8 @@ function transform(
           'metadata',
           'replacement_history'
         ].includes(name)
-      copy[name] = walk(item, name, obj, isOutput)
+      const child = walk(item, name, obj, isOutput)
+      if (copy) copy[name] = child
     }
     return copy
   }
@@ -182,11 +189,12 @@ function transform(
   const tool =
     (record.type === 'response_item' && type.endsWith('_output')) ||
     (record.type === 'event_msg' && ['exec_command_end', 'mcp_tool_call_end'].includes(type))
-  const next = { ...payload }
+  const next: Record<string, unknown> = Object.create(null)
   for (const [key, value] of Object.entries(payload)) {
     history = record.type === 'compacted' && key === 'replacement_history'
     const before = media.length
-    next[key] = walk(value, key, payload, tool && outputFields.has(key))
+    const child = walk(value, key, payload, tool && outputFields.has(key))
+    if (!countHistory || history) next[key] = child
     if (key === 'internal_chat_message_metadata_passthrough') metadataHasMedia = media.length > before
   }
   return { next, media, mediaBytes, longest, sensitive, preview, metadataHasMedia }

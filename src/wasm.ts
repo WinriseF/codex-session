@@ -293,7 +293,7 @@ export function bind(
   }
   // Reacquire the view after every call because WASM may grow memory.
   // Even an empty search field needs a final page to mark its boundary.
-  function writePages(text: string, entry: PageWriter) {
+  function writePages(text: string, entry: PageWriter, start = true, end = true) {
     let pos = 0
     for (;;) {
       const page = new Uint8Array(wasm.memory.buffer, ptr, capacity)
@@ -301,7 +301,7 @@ export function bind(
       if (!read && pos < text.length) throw new SessionError('WASM_INIT')
       const first = pos === 0
       pos += read
-      const length = entry(written, Number(first), Number(pos === text.length))
+      const length = entry(written, Number(start && first), Number(end && pos === text.length))
       if (length < 0 || pos === text.length) return length
     }
   }
@@ -341,19 +341,27 @@ export function bind(
   }
   const timeline = <T>(message: unknown) => send<T>(wasm.timeline_v1, JSON.stringify(message))
   const audit = <T>(message: unknown) => send<T>(wasm.audit_v1, JSON.stringify(message))
-  // All fragments are JSON.stringify outputs produced by the event adapter.
-  // Preserve the array wire format without retaining and encoding each object twice.
-  const analyzeEvents = <T>(events: string[], samples: unknown[], detail = false) =>
-    send<T>(
-      wasm.timeline_v1,
-      '{"analyze":{"detail":' +
-        detail +
-        ',"events":[' +
-        events.join(',') +
-        '],"samples":' +
-        JSON.stringify(samples) +
-        '}}'
-    )
+  // Send complete JSON tokens so mixed Unicode doesn't widen a whole session
+  // into one UTF-16 string. Only the final page may commit the command.
+  function analyzeEvents<T>(events: string[], samples: unknown[], detail = false) {
+    const entry = wasm.timeline_v1
+    if (!entry) throw new SessionError('WASM_INIT')
+    const prefix = '{"analyze":{"detail":' + detail + ',"events":['
+    const batch = 1024
+    if (events.length <= batch && samples.length <= batch)
+      return send<T>(entry, prefix + events.join(',') + '],"samples":' + JSON.stringify(samples) + '}}')
+    const fragment = (text: string, first = false) => {
+      const result = writePages(text, entry, first, false)
+      if (result < 0) readResult(result)
+    }
+    fragment(prefix, true)
+    for (let i = 0; i < events.length; i += batch)
+      fragment((i ? ',' : '') + events.slice(i, i + batch).join(','))
+    fragment('],"samples":[')
+    for (let i = 0; i < samples.length; i += batch)
+      fragment((i ? ',' : '') + JSON.stringify(samples.slice(i, i + batch)).slice(1, -1))
+    return readResult<T>(writePages(']}}', entry, false, true)) as T
+  }
   return {
     capacity,
     feed,

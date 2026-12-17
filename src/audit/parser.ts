@@ -70,6 +70,9 @@ export function parseCodexSession(
   memo: Map<string, { source: string; batch: ExecDecodeResult }>
 ): SessionParseResult {
   const { meta, tokenUsage, performance, warnings } = adapt(analysis, rows)
+  // The private detail path owns this analysis. The public result contains
+  // the adapted turns and requests, so release their source arrays promptly.
+  analysis.turns.length = 0
   const diagnostics: ParseDiagnostic[] = []
   const files = new FileEvidenceCollector()
   const decoded = new Map<string, ExecDecodeResult>()
@@ -352,6 +355,7 @@ export function parseCodexSession(
       sourceRef: sample.sourceRef
     }
   })
+  analysis.requests.length = analysis.summary.tokenUsage.steps.length = 0
   const activity = {
     requests,
     tools,

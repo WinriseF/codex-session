@@ -911,3 +911,29 @@ test('recovered command trees count every missing and erroneous node', async () 
   assert.equal(job.analysis.status, 'partial')
   assert.equal(job.analysis.errorCount, 3)
 })
+
+test('timeline and audit use the same bounded tool timing evidence', async () => {
+  const db = await createTimeline()
+  try {
+    for (const [output, ms, source] of [
+      [{ metadata: { wall_time_seconds: 7 }, exit_code: 0 }, 1000, 'correlated'],
+      [{ data: { data: { wall_time_seconds: 7 } } }, 1000, 'correlated'],
+      [{ metadata: { wall_time_seconds: 7 }, data: { wallTimeSeconds: 0.125 } }, 125, 'recorded'],
+      [{ wall_time_seconds: 0 }, 0, 'recorded'],
+      [[{ text: 'Wall time 0.25 seconds' }], 250, 'recorded'],
+      ['Wall time 7 seconds', 7000, 'recorded']
+    ]) {
+      const input = bytes(context, call('exec_command', 'c', { cmd: 'pwd' }), result('c', output), step)
+      const analysis = await db.analyze(input)
+      const { result: r } = await analyzeDetail(input, { shell: false })
+      for (const e of [analysis.executions[0], r.activity.tools[0]]) {
+        assert.equal(e.durationMs, ms)
+        assert.equal(e.durationSource, source)
+      }
+      assert.equal(r.activity.requests[0].toolDurationMs, analysis.requests[0].toolDurationMs)
+      if (ms === 7000) assert.equal(r.activity.requests[0].toolDurationMs, 2000)
+    }
+  } finally {
+    db.dispose()
+  }
+})

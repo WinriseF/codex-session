@@ -2,7 +2,7 @@
 import { decodeExecSource, type ExecDecodeResult } from '../exec.js'
 import { hasTraceText, projectMessage } from './trajectory.js'
 
-import { eventStatus, recordedDurationMs } from './activity-analysis.js'
+import { eventStatus } from './activity-analysis.js'
 import { asObject, asString, recordPayload, type CodexRecord, type RecordEnvelope } from './record-utils.js'
 
 import {
@@ -44,14 +44,12 @@ function auditPayload(record: CodexRecord) {
       type === 'patch_apply_end'
     ) {
       const invocation = asObject(payload.invocation)
-      const duration = asObject(payload.duration)
       return {
         type,
         turn_id: payload.turn_id,
         call_id: payload.call_id,
         status: eventStatus(payload),
         ...(type === 'patch_apply_end' && { changes: payload.changes, success: payload.success }),
-        duration: duration && { secs: duration.secs, nanos: duration.nanos },
         invocation: invocation && { server: invocation.server, tool: invocation.tool }
       }
     }
@@ -62,9 +60,8 @@ function auditPayload(record: CodexRecord) {
   if (isResponseToolOutputType(type) || type === 'tool_search_output') {
     const value = toolResultValue(payload)
     const parsed = parseToolResult(value)
-    const duration = recordedDurationMs(value, parsed.output)
     parsed.output = processOutputPreview(parsed.output)
-    return { type, call_id: payload.call_id, id: payload.id, parsed, duration }
+    return { type, call_id: payload.call_id, id: payload.id, parsed }
   }
   if (type === 'web_search_call')
     return { type, action: payload.action, status: parseToolResult(payload).status }

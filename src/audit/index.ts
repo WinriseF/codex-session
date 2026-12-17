@@ -80,7 +80,12 @@ async function readDetail(input: Input, options: StreamOptions, parts?: Blob[]) 
   )
   const { visit, memo, decodeExec } = detailCollector(records)
   const sink = detailSink(visit, options.maxRecordBytes, parts)
-  const job: DetailJob = { consume: sink.consume }
+  const job: DetailJob = {
+    consume: sink.consume,
+    recordTiming(sequence, ms) {
+      records[sequence - 1].toolDurationMs = ms
+    }
+  }
   const db = await openTimeline({ decodeExec }, job)
   const analysis = await db
     .analyze({ ...source, maxDecodedBytes }, { signal, onProgress, maxDiagnostics: 1024 })

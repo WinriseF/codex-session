@@ -2,7 +2,7 @@
 // command arguments and output previews never cross the graph ABI.
 import { buildTrajectory } from './trajectory.js'
 import { decodeExecSource, type ExecDecodeResult } from '../exec.js'
-import { durationObjectMs, eventStatus } from './activity-analysis.js'
+import { eventStatus } from './activity-analysis.js'
 import { FileEvidenceCollector } from './file-evidence.js'
 import type { TimelineAnalysis } from '../timeline.js'
 import { adapt } from './adapt.js'
@@ -124,7 +124,7 @@ export function parseCodexSession(
       command: isCommandTool(name) ? commandInput(input) : undefined
     }
   }
-  for (const { record, sourceRef, sequence: seq, parseError } of rows) {
+  for (const { record, sourceRef, sequence: seq, parseError, toolDurationMs } of rows) {
     if (facts.length + markers.length >= 1024) {
       task({ toolPage: [facts, markers] })
       facts.length = markers.length = 0
@@ -186,7 +186,7 @@ export function parseCodexSession(
           at,
           call: { id: intern(toolCallId(p, seq)), handle: handle(parsed) },
           status: parsed.status,
-          duration: p.duration,
+          duration: toolDurationMs,
           synthetic: type === 'tool_search_output'
         })
       } else if (type === 'web_search_call') {
@@ -241,10 +241,7 @@ export function parseCodexSession(
         turn: intern(turn),
         call: { id: intern(callId), name },
         status: eventStatus(p),
-        duration:
-          type === 'mcp_tool_call_end' || type === 'exec_command_end'
-            ? durationObjectMs(p.duration)
-            : undefined
+        duration: toolDurationMs
       })
     }
     const sample = tokenUsage.samples[turns.length]

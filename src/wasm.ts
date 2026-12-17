@@ -199,7 +199,11 @@ type DetailRow = {
   sub?: string | null
 }
 
-export type DetailJob = { consume: DetailPage; completed?: ReturnType<typeof bind> }
+export type DetailJob = {
+  consume: DetailPage
+  recordTiming(sequence: number, milliseconds: number): void
+  completed?: ReturnType<typeof bind>
+}
 export type DetailPage = (data: Uint8Array | undefined, rows: DetailRow[]) => void
 export function bind(
   module: WebAssembly.Module,
@@ -268,6 +272,7 @@ export function bind(
     }
     if (mode === 'events' && length >= 0) {
       function emit(rows: DetailRow[]) {
+        // Register physical rows before the event adapter attaches timing by sequence.
         detail?.(data, rows)
         for (const row of rows) if (!detail || Object.hasOwn(row, 'payload')) onEvent!(row)
       }

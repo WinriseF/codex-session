@@ -454,6 +454,15 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
       (row) => {
         const event = evidence(row as Row, options, stats)
         if (event) {
+          // Reuse evidence from the bounded Rust projection. Arbitrary nested
+          // metadata in a tool response may describe a different operation.
+          if (
+            detail &&
+            (event.kind === 'toolEnd' || event.kind === 'result') &&
+            'duration' in event &&
+            event.duration !== undefined
+          )
+            detail.recordTiming(event.source.sequence, event.duration)
           const encoded = JSON.stringify(event)
           weight += encoded.length
           if (weight > 48 * 1024 ** 2) throw new SessionError('RESOURCE_LIMIT')

@@ -6,6 +6,7 @@ export type UnknownRecord = Record<string, unknown>
 export type ScanImages = Map<string, { type: string; start: number; bytes: number }>
 
 export type RecordEnvelope = {
+  toolDurationMs?: number
   history?: [number, number]
   scanImages?: ScanImages
   lineEnd?: number

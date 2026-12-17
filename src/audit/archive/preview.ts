@@ -1,5 +1,6 @@
 // Adapted from the MIT reference. See vendor/README.md.
 import {
+  isRawNumber,
   asNumber,
   asObject,
   asString,
@@ -49,6 +50,7 @@ function valuePreview(value: unknown, images?: ScanImages, depth = 0): string {
     )
   const object = asObject(value)
   if (!object) return ''
+  if (isRawNumber(object)) return object.rawJSON
   for (const key of ['text', 'message', 'content', 'output', 'cmd', 'command', 'query', 'path']) {
     const text = valuePreview(object[key], images, depth + 1)
     if (text) return text

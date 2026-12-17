@@ -957,3 +957,61 @@ test('prepare rejects stale scans before applying offsets, including same-size r
   clone.rows[1].ref.byteEnd = original.size + 1
   await assert.rejects(prepare(original, clone, edits), { code: 'SOURCE_MISMATCH' })
 })
+
+test('compaction changes only selected values and retains exact JSON numeric literals', async () => {
+  const exact = '[9007199254740993,-9007199254740993,0.1234567890123456789,1.00e+99,-0]'
+  const meta = { internal_chat_message_metadata_passthrough: { discard: true } }
+  const record = item('message', {
+    role: 'user',
+    content: [{ type: 'input_text', text: 'visible' }],
+    nested: { numbers: 'REPLACE' },
+    ...meta
+  })
+  const source = new File(
+    [bytes(context, record, step).toString().replace('"REPLACE"', exact)],
+    'precision.jsonl'
+  )
+  const report = await verifyCompaction(source, { shell: false })
+  assert.equal(report.equal, true)
+  assert.equal(report.report.rewrittenRecords, 1)
+  const output = await report.blob.text()
+  assert.ok(output.includes(exact))
+  assert.ok(!output.includes('internal_chat_message_metadata_passthrough'))
+  const media = 'data:image/png;base64,' + 'A'.repeat(100000)
+  const file = new File(
+    [
+      JSON.stringify(
+        result('r', [{ image_url: media }, { numbers: 'REPLACE', password: 'example' }])
+      ).replace('"REPLACE"', exact)
+    ],
+    'media.jsonl'
+  )
+  const scan = await scanSessionCompression(file)
+  for (const actions of [['redact'], ['redact', 'inline-media']]) {
+    const edited = await prepare(file, scan, {
+      plan: new Map([[1, actions]]),
+      options: defaults,
+      keep: new Map()
+    })
+    const raw = await edited.blob.text()
+    assert.ok(raw.includes(exact))
+    assert.ok(!raw.includes('example'))
+    assert.equal(raw.includes(media), actions.length === 1)
+  }
+})
+test('adjacent distinct large IDs are not duplicate developer records', async () => {
+  const make = (id) =>
+    JSON.stringify(item('message', { role: 'developer', content: 'context', sequence_id: 'id' })).replace(
+      '"id"',
+      id
+    )
+  const file = new File(
+    [[make('9007199254740992'), make('9007199254740993'), make('9007199254740993')].join('\n')],
+    'ids.jsonl'
+  )
+  const scan = await scanSessionCompression(file)
+  assert.deepEqual(
+    scan.rows.map((r) => r.actions.includes('duplicate-records')),
+    [false, false, true]
+  )
+})

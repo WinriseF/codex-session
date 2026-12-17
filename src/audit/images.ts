@@ -1,5 +1,11 @@
 import { mediaText } from './core.js'
-import { recordPayload, type CodexRecord, type RecordEnvelope, type ScanImages } from './record-utils.js'
+import {
+  parseCompactionRecord,
+  recordPayload,
+  type CodexRecord,
+  type RecordEnvelope,
+  type ScanImages
+} from './record-utils.js'
 
 // All offsets are local to one source row. Display projections can drop
 // hidden images. Editing and rule accounting must preserve their ranges.
@@ -69,7 +75,7 @@ function compactImages(bytes: Uint8Array, decoder: TextDecoder, images?: ScanIma
 export function projectImages(bytes: Uint8Array<ArrayBuffer>, decoder: TextDecoder, ranges?: number[]) {
   const images: ScanImages = new Map()
   const small = compactImages(bytes, decoder, images, ranges)
-  if (small !== undefined) return { record: JSON.parse(small) as CodexRecord, images }
+  if (small !== undefined) return { record: parseCompactionRecord(small), images }
 }
 
 // Only complete unescaped ASCII URLs are projected. JSON.stringify leaves
@@ -112,7 +118,7 @@ export function parseScan(
       }
     }
   }
-  return JSON.parse(decoder.decode(bytes)) as CodexRecord
+  return parseCompactionRecord(decoder.decode(bytes))
 }
 
 /** @internal Decode a Rust-validated row for a display projection. */

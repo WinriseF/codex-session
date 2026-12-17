@@ -1,5 +1,12 @@
 // Adapted from the MIT reference. See vendor/README.md.
-import { asObject, asString, recordPayload, type CodexRecord, type ScanImages } from '../record-utils.js'
+import {
+  isRawNumber,
+  asObject,
+  asString,
+  recordPayload,
+  type CodexRecord,
+  type ScanImages
+} from '../record-utils.js'
 import type {
   SessionCompressionRecord as Entry,
   SessionCompressionRuleId as Rule,
@@ -173,7 +180,7 @@ function transform(
       return
     }
     const obj = asObject(value)
-    if (!obj) return value
+    if (!obj || isRawNumber(obj)) return value
     const copy: Record<string, unknown> | undefined = countOnly ? undefined : Object.create(null)
     for (const [name, item] of Object.entries(obj)) {
       const isOutput =

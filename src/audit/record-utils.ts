@@ -1,9 +1,37 @@
 // Adapted from the MIT reference. See vendor/README.md.
+import { SessionError } from '../types.js'
 import type { SourceRef } from './types.js'
 export type CodexRecord = { type: string; timestamp?: string; payload?: unknown; [key: string]: unknown }
 export type UnknownRecord = Record<string, unknown>
 
 export type ScanImages = Map<string, { type: string; start: number; bytes: number }>
+
+// The SDK targets Node 24 and desktop Workers. Older runtimes must not
+// silently round a numeric token while editing an unrelated field.
+const numericJSON = JSON as JSON & {
+  rawJSON?: (source: string) => unknown
+  isRawJSON?: (value: unknown) => boolean
+}
+
+// Only ordinary integers up to 15 digits always survive a JSON round trip.
+// This is a fast negative check, never used to tokenize or modify a string.
+const needsSource = /[:,\[]\s*(?:-0|-?\d{16}|-?\d+[.eE])/
+
+export function parseCompactionRecord(text: string): CodexRecord {
+  if (!needsSource.test(text)) return JSON.parse(text)
+  return JSON.parse(text, (_key: string, value: unknown, context?: { source?: string }) => {
+    if (typeof value !== 'number') return value
+    const literal = context?.source
+    if (literal === String(value)) return value
+    if (literal === undefined || !numericJSON.rawJSON || !numericJSON.isRawJSON)
+      throw new SessionError('UNSAFE_INTEGER')
+    return numericJSON.rawJSON(literal)
+  })
+}
+
+export function isRawNumber(value: object): value is { rawJSON: string } {
+  return Object.hasOwn(value, 'rawJSON') && numericJSON.isRawJSON?.(value) === true
+}
 
 export type RecordEnvelope = {
   toolDurationMs?: number

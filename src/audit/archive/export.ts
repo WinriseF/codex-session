@@ -2,7 +2,7 @@
 import { SessionError } from '../../types.js'
 import { assertSource } from '../jsonl-reader.js'
 import { projectImages, withImages } from '../images.js'
-import { recordPayload, type CodexRecord } from '../record-utils.js'
+import { parseCompactionRecord, recordPayload, type CodexRecord } from '../record-utils.js'
 import type {
   SessionCompressionScan,
   SessionCompressionRecord as Entry,
@@ -42,7 +42,7 @@ async function editedBody(
   signal?.throwIfAborted()
   const projected = row.mediaBytes >= 65536 ? projectImages(bytes, decoder) : undefined
   const images = projected?.images
-  const original: CodexRecord = projected?.record ?? JSON.parse(decoder.decode(bytes))
+  const original: CodexRecord = projected?.record ?? parseCompactionRecord(decoder.decode(bytes))
   const edited = rewriteRecord(original, row, selected, options, keep, images)
   const after = JSON.stringify(edited)
   // Field deletion always changes the object. Avoid a second serialization.

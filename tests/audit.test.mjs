@@ -885,3 +885,29 @@ test('paged joins handle a result before its call across a marker-only page', as
     [2053, 2]
   )
 })
+
+test('repeated shell scripts have separate output, parent IDs and dialects', async () => {
+  const command = "bash -c 'git status'"
+  const jobs = ['p1', 'longer-id', 'third'].map((id, i) => ({
+    id,
+    command,
+    shellHint: i === 2 ? 'powershell' : 'bash'
+  }))
+  await analyzeShellProcesses(jobs)
+  assert.equal(jobs[2].analysis.dialect, 'powershell')
+  const [a, b] = jobs.map((p) => p.analysis)
+  assert.ok(b.commands.length >= 2)
+  assert.equal(b.commands[1].parentId, b.commands[0].id)
+  assert.ok(b.commands.every((c) => c.id.startsWith('longer-id:')))
+  b.commands[0].name = 'changed'
+  b.notes.push('changed')
+  assert.equal(a.commands[0].name, 'bash')
+  assert.deepEqual(a.notes, [])
+})
+
+test('recovered command trees count every missing and erroneous node', async () => {
+  const job = { id: 'malformed', shellHint: 'cmd', command: 'git status > > &&' }
+  await analyzeShellProcesses([job])
+  assert.equal(job.analysis.status, 'partial')
+  assert.equal(job.analysis.errorCount, 3)
+})

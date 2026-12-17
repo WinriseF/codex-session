@@ -182,8 +182,16 @@ function processDialect(
 }
 
 function countErrors(node: SyntaxNode): number {
-  let count = node.isError || node.isMissing ? 1 : 0
-  for (const child of node.children) count += countErrors(child)
+  // Skip only clean roots. Inside a recovered tree the flags on intermediate
+  // nodes can omit missing descendants, so count every node iteratively.
+  if (!node.hasError) return 0
+  let count = 0
+  const stack = [node]
+  while (stack.length) {
+    const current = stack.pop()!
+    if (current.isError || current.isMissing) count++
+    for (const child of current.children) stack.push(child)
+  }
   return count
 }
 
@@ -718,6 +726,8 @@ export async function analyzeShellProcesses(
   signal?: AbortSignal
 ) {
   const preferred = sessionDialect(processes)
+  // Only successful, short shell scripts are reusable within this one job.
+  const cache = new Map<string, { id: string; analysis: ShellAnalysis }>()
   const parsers = new Map<ParserDialect, Parser>()
   try {
     for (const process of processes) {
@@ -727,6 +737,24 @@ export async function analyzeShellProcesses(
         continue
       }
       const dialect = processDialect(process, preferred)
+      const key =
+        process.command.length <= 4096
+          ? dialect.parser + ':' + dialect.label + ':' + process.command
+          : undefined
+      const cached = key && cache.get(key)
+      if (cached) {
+        const rebase = (id: string) => process.id + id.slice(cached.id.length)
+        process.analysis = {
+          ...cached.analysis,
+          notes: [...cached.analysis.notes],
+          commands: cached.analysis.commands.map((c) => ({
+            ...c,
+            id: rebase(c.id),
+            parentId: c.parentId && rebase(c.parentId)
+          }))
+        }
+        continue
+      }
       try {
         const result = await extractScript({
           source: process.command,
@@ -745,6 +773,10 @@ export async function analyzeShellProcesses(
           errorCount: result.errorCount,
           structuralIssue: result.structuralIssue,
           notes: [...new Set(result.notes)]
+        }
+        if (key && !result.errorCount && result.commands.length <= 32) {
+          if (cache.size === 512) cache.clear()
+          cache.set(key, { id: process.id, analysis: process.analysis })
         }
       } catch (error) {
         if (signal?.aborted) throw error

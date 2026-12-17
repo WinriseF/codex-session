@@ -226,3 +226,55 @@ test('turn model order and warning counts survive sample truncation', async () =
   )
   engine.dispose()
 })
+
+test('large Blob reads reuse byte buffers, ordinary streams and cancellation remain supported', async () => {
+  const engine = await createEngine()
+  const data = Buffer.concat([Buffer.alloc(1024 ** 2, 10), file])
+  const expected = await engine.summarize(data)
+  assert.deepEqual(await engine.summarize(new File([data], 'large.jsonl')), expected)
+  const source = new Blob([data])
+  let offset = 0,
+    reads = 0
+  source.stream = () =>
+    new ReadableStream({
+      type: 'bytes',
+      pull(controller) {
+        const request = controller.byobRequest
+        if (offset === data.length) {
+          controller.close()
+          request.respond(0)
+          return
+        }
+        const length = Math.min(131071, data.length - offset)
+        request.view.set(data.subarray(offset, offset + length))
+        offset += length
+        reads++
+        request.respond(length)
+      }
+    })
+  assert.deepEqual(await engine.summarize(source), expected)
+  assert.ok(reads > 1)
+  source.stream = () =>
+    new ReadableStream({
+      start(c) {
+        c.enqueue(data)
+        c.close()
+      }
+    })
+  assert.deepEqual(await engine.summarize(source), expected)
+  const controller = new AbortController()
+  let cancelled = false
+  source.stream = () =>
+    new ReadableStream({
+      type: 'bytes',
+      pull() {
+        controller.abort()
+      },
+      cancel() {
+        cancelled = true
+      }
+    })
+  await assert.rejects(engine.summarize(source, { signal: controller.signal }), { code: 'ABORTED' })
+  assert.ok(cancelled)
+  engine.dispose()
+})

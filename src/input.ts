@@ -16,20 +16,37 @@ function next<T>(read: () => Promise<T>, signal: AbortSignal): Promise<T> {
   })
 }
 
-async function* chunks(input: RawInput, signal: AbortSignal): AsyncGenerator<Uint8Array> {
+// Only the synchronous feed path can return a borrowed buffer for the next
+// read. Decoders and public iterators may hold on to earlier chunks.
+function byteReader(source: ReadableStream<Uint8Array>) {
+  try {
+    return source.getReader({ mode: 'byob' })
+  } catch {
+    // Some Blob providers expose ordinary streams without a byte controller.
+    return undefined
+  }
+}
+
+async function* chunks(input: RawInput, signal: AbortSignal, reuse = false): AsyncGenerator<Uint8Array> {
   if (input instanceof Uint8Array) {
     yield input
     return
   }
   const source = input instanceof Blob ? input.stream() : input
-  const reader = 'getReader' in source ? source.getReader() : undefined
-  const iterator = !reader && Symbol.asyncIterator in source ? source[Symbol.asyncIterator]() : undefined
-  if (!reader && !iterator) throw new SessionError('INPUT_READ')
+  const byob =
+    reuse && input instanceof Blob && input.size >= 1024 ** 2 && 'getReader' in source
+      ? byteReader(source)
+      : undefined
+  const reader = !byob && 'getReader' in source ? source.getReader() : undefined
+  const iterator =
+    !byob && !reader && Symbol.asyncIterator in source ? source[Symbol.asyncIterator]() : undefined
+  if (!byob && !reader && !iterator) throw new SessionError('INPUT_READ')
+  let buffer = byob ? new Uint8Array(1024 ** 2) : undefined
   let complete = false
   try {
     while (true) {
       const part = await next<IteratorResult<Uint8Array>>(
-        () => (reader ? reader.read() : iterator!.next()),
+        () => (byob ? byob.read(buffer!) : reader ? reader.read() : iterator!.next()),
         signal
       )
       if (part.done) {
@@ -38,16 +55,18 @@ async function* chunks(input: RawInput, signal: AbortSignal): AsyncGenerator<Uin
       }
       if (!(part.value instanceof Uint8Array)) throw new SessionError('INPUT_READ')
       yield part.value
+      if (byob) buffer = new Uint8Array(part.value.buffer as ArrayBuffer)
     }
   } finally {
     if (!complete) {
-      void reader?.cancel().catch(() => {})
+      void (reader ?? byob)?.cancel().catch(() => {})
       if (iterator)
         void Promise.resolve()
           .then(() => iterator.return?.())
           .catch(() => {})
     }
-    reader?.releaseLock()
+    if (byob) byob.releaseLock()
+    else reader?.releaseLock()
   }
 }
 
@@ -110,7 +129,7 @@ export async function* pump(
       throw new SessionError('INPUT_READ')
     }
   }
-  const stream = compressed ? decode(counted(), source, signal) : chunks(source.input, signal)
+  const stream = compressed ? decode(counted(), source, signal) : chunks(source.input, signal, true)
   try {
     for await (const chunk of stream) {
       if (scheduler.bytesRead - initial + chunk.length > max) throw new SessionError('RESOURCE_LIMIT')

@@ -564,3 +564,35 @@ test('paged timeline commands preserve empty arrays and multibyte event and samp
     timeline.dispose()
   }
 })
+
+test('model filtering never assigns an unknown turn to the last model, including cache replay', async () => {
+  const db = await createTimeline()
+  try {
+    const input = bytes(
+      event(0, 'task_started', { turn_id: 'unknown' }),
+      event(1000, 'task_complete', { turn_id: 'unknown', duration_ms: 1000, time_to_first_token_ms: 999 }),
+      context(2000, 'a', 'one'),
+      step(2010, 'a', 'one'),
+      event(2020, 'task_complete', { turn_id: 'a', duration_ms: 20, time_to_first_token_ms: 5 }),
+      context(3000, 'b', 'two'),
+      step(3020, 'b', 'two'),
+      event(3030, 'task_complete', { turn_id: 'b', duration_ms: 30, time_to_first_token_ms: 15 })
+    )
+    const check = () => {
+      assert.equal(db.query().performance.turnCount, 3)
+      const { performance: p } = db.query({ model: 'two' })
+      assert.equal(p.turnCount, 1)
+      assert.equal(p.firstResponseAverageMs, 15)
+      assert.equal(p.firstResponseP95Ms, 15)
+      assert.equal(p.averageTurnDurationMs, 30)
+    }
+    await db.import([{ sourceId: 'file', input }])
+    check()
+    const cache = timelineFile('file', await db.analyze(input))
+    db.clear()
+    db.put(structuredClone(cache))
+    check()
+  } finally {
+    db.dispose()
+  }
+})

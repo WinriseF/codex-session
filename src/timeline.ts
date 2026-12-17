@@ -326,7 +326,8 @@ function prepare(file: TimelineFile, options: TimelineOptions) {
   const turns = file.turns.map((t) => ({
     project: project(t.cwd ?? file.cwd),
     day: day(t.startedAt ?? t.endedAt),
-    model: t.model ?? file.model,
+    // The file-level model is a display hint, not evidence for an individual turn.
+    model: t.model,
     firstResponseLatencyMs: t.firstResponseLatencyMs,
     durationMs: t.durationMs,
     requestCount: t.requestCount,

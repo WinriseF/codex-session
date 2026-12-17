@@ -2,7 +2,7 @@
 
 [![SDK checks](https://github.com/WinriseF/codex-session/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/WinriseF/codex-session/actions/workflows/ci.yml) · [English](README.md) · [接口](docs/api.md) · [架构](docs/architecture.md) · [更新记录](CHANGELOG.md) · [MIT](LICENSE)
 
-在 Node.js 或桌面浏览器 Worker 中本地分析 Codex 会话。按字节定位记录，核对新旧格式的 Token 用量，导入一次后反复筛选多份会话。Rust 负责核心计算。一个 ESM 包提供两个核心 WASM 文件、TypeScript 声明、Acorn 和四个按需加载的 Shell 分析 WASM 文件，无需另装运行时依赖。
+在 Node.js 或桌面浏览器 Worker 中本地分析 Codex 会话。按字节定位记录，核对新旧格式的 Token 用量，导入一次后反复筛选多份会话。Rust 负责核心计算。一个 ESM 包提供会话引擎、TypeScript 声明、Acorn，以及按需加载的 Zstandard、Shell 与图片分析 WASM，无需另装运行时依赖。
 
 **当前为本地预览版 0.1.0-alpha.0，尚未发布到 npm。** 调用方传入 UTF-8 JSONL，File 的 `.jsonl.gz` 和 `.jsonl.zst` 后缀会自动触发流式解压。字节流可传 `{ input: stream, compression: 'zstd' }`。默认摘要跳过图片正文，不执行日志内命令，也不上传输入。摘要可能包含私有路径。本项目由社区独立维护，与 OpenAI 无隶属关系。
 
@@ -36,6 +36,7 @@ npm run demo
 | 验证精简后的 JSONL 副本 | 详情入口的 `verifyCompaction` | 解压文件和对照结果 |
 | 读取指定消息 | `indexedRecords(blob)` | 按需解码原始 JSONL 字节区间 |
 | 识别图片重复、打包和还原 | `scanImages`、`createArchive`、`restoreArchive` | 图片位置、哈希及 Blob 切片 |
+| 比较截图、生成逐像素校验的 WebP 副本 | [`/images`](docs/api.md#可选图片分析) | 仅解码选定的单张图片，独立于原件归档 |
 | 跟踪只追加的单个文件 | [`createSessionTail()`](docs/api.md#只追加的活跃会话) | 保留解析状态，宿主保证前缀不变 |
 
 ## 在其他项目安装

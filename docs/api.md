@@ -42,6 +42,8 @@
 
 ## 桌面部署
 
+自托管时同步替换 JS 与 WASM。Shell 的三套语法文件保留 `.wasm.gz` 文件名，运行时仍使用 `web-tree-sitter.wasm`。浏览器或服务器已解压时，加载器直接使用解压后的字节。
+
 从已安装本地包的应用根目录运行以下 Bash 或 Zsh 命令。示例页面、Worker 与 SDK 放入同一静态目录，部署时保留相对位置。
 
 ```sh
@@ -229,6 +231,17 @@ try {
 
 `scanImages`、`createArchive` 和 `restoreArchive` 的第二个参数可传 `{ hash: 'wasm' }`，默认 `'auto'`。Node 默认流式使用原生 SHA-256，浏览器和强制 WASM 模式使用 Rust SHA-256。Rust 仍负责图片识别、Base64 校验及解码、位置、去重和 CSAR1 清单。打包只按原文字节共享资源，省去二进制哈希。扫描仍计算双哈希，恢复仍校验整文件。两种路径可互相还原。
 
+## 可选图片分析
+
+从 `@winrisef/codex-session/images` 导入，首次分析时加载 `images.wasm`。建议先用根入口 `scanImages(blob)` 获取图片位置，按 `binarySha256` 分组，每组只解码一次。不要按相似度删除原图。
+
+- `await analyzeInlineImage(blob, occurrence, options)` 读取同一份不可变 JSONL 中的指定区间，支持转义斜杠。位置来自上述扫描，长度检查无法验证来源身份。
+- `await analyzeImage(source, options)` 接受静态 PNG、JPEG、WebP 字节或 `{width, height, rgba}`。RGBA 为 8 位非预乘通道。返回宽高、64 位差值哈希的十六进制字符串、白底合成后的平均 RGB 和平均透明度。
+- 传入 `{webp: true}` 会额外返回 `webp` 字节，编码后重新解码，逐个比对 RGBA 通道。仅当 `savedBytes > 0` 时副本更小，差额按输入二进制长度计算。副本不保存 EXIF 方向、颜色配置或其他元数据。JPEG 比对的是本解码器输出。原件与 CSAR1 均保持不变。
+- `compareImageSignatures(a, b)` 返回汉明距离 `distance`、平均通道最大差 `colorDelta` 和宽高比相对差 `aspectDelta`。三者分别不超过 6、12、2% 时标记 `similar`。这些阈值仅用于提示人工复核，小字变化可能被漏掉。
+
+编码输入上限 32 MiB，RGBA 上限 64 MiB，每边最多 16,383 像素，总计最多 16,777,216 像素。超限可能返回 `RESOURCE_LIMIT`，不支持的格式、动画、16 位 PNG 或无效内容返回 `INVALID_IMAGE`。可传 `wasm` 和 `signal`。建议在桌面 Worker 内逐张处理，取消在读取或初始化边界检查，无法中断同步编解码。
+
 ## 消息定位与文件证据
 
 `await inspectTrace(input, { query, maxMatches, signal, onProgress, wasm })` 在 Rust 中单遍扫描。支持与摘要相同的流、Gzip 和 Zstd 输入。按 Unicode 小写后的字面子串搜索 user、assistant 消息及 user_message、agent_message 事件。query 为空时匹配所有非空可见消息。按物理记录返回位置，镜像事件分别保留。跳过推理密文、图片和历史替换快照。query 最多 4096 个 UTF-8 字节。matchingMessages 为命中行数，messages 默认最多返回 1000 条，可设为 0 到 100000。
@@ -278,7 +291,7 @@ try {
 }
 ```
 
-索引只读取一次，WASM 常驻小写字段和位置，每次查询线性扫描字段。默认预算 96 MiB，按实际字段分配，可用 maxBytes 调低或提高到 512 MiB，按内容与字段表的逻辑字节数计。该预算不限制进程峰值。超过预算报 RESOURCE_LIMIT，适合改用单次搜索。offset 从零开始，limit 默认 100，最多 10,000，传 0 只返回总数。释放后查询报 DISPOSED。快照变化需重新建索引。
+索引只读取一次，WASM 常驻小写字段和位置，默认 `strategy: 'trigram'`。字段内容达到 256 KiB 且有剩余预算时，额外按三字节片段筛选候选组，再逐字段精确匹配。查询不足三个 UTF-8 字节、没有足够索引空间或显式选择 `strategy: 'linear'` 时顺序扫描。默认预算 96 MiB，按实际字段分配，可用 maxBytes 调低或提高到 512 MiB，按内容、字段表和可选索引的逻辑字节数计。该预算不限制进程峰值。超过预算报 RESOURCE_LIMIT，适合改用单次搜索。offset 从零开始，limit 默认 100，最多 10,000，传 0 只返回总数。释放后查询报 DISPOSED。快照变化需重新建索引。
 
 ### 详情资源限制
 

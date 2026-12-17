@@ -101,3 +101,49 @@ console.log(
     includingBuildMs: +(buildMs + queryMs).toFixed(2)
   })
 )
+
+// Selective and common queries exercise the same paging path. Build and
+// query costs are reported separately. No host files are needed.
+const corpus = new File(
+  [
+    Array.from({ length: 4096 }, (_, i) =>
+      JSON.stringify({
+        type: 'event_msg',
+        payload: {
+          type: 'user_message',
+          message: 'fixed text '.repeat(128) + (i % 97 === 0 ? '中文 marker' : 'common')
+        }
+      })
+    ).join('\n')
+  ],
+  'queries.jsonl'
+)
+const terms = ['中文', 'absent', 'MARKER', 'common', 'a', '文 m']
+const repeats = 15
+const pages = []
+for (const strategy of ['linear', 'trigram']) {
+  const [index, build] = await timed(() => createTraceIndex(corpus, { strategy }))
+  try {
+    const search = (term) => index.search(term, { offset: 1, limit: 20 })
+    for (const [i, term] of terms.entries()) {
+      const page = search(term)
+      if (strategy === 'linear') pages.push(page)
+      else assert.deepEqual(page, pages[i])
+    }
+    const start = performance.now()
+    for (let i = 0; i < repeats; i++) for (const term of terms) search(term)
+    const ms = performance.now() - start
+    console.log(
+      'Resident',
+      JSON.stringify({
+        strategy,
+        bytes: corpus.size,
+        queries: terms.length * repeats,
+        buildMs: +build.toFixed(2),
+        queryMs: +ms.toFixed(2)
+      })
+    )
+  } finally {
+    index.dispose()
+  }
+}

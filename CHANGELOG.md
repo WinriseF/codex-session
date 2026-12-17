@@ -4,6 +4,10 @@
 
 This local preview supports Node.js and desktop module Workers. The package is private. No registry release has been made.
 
+- Add an optional `/images` entry for static image signatures and pixel-verified lossless WebP copies. Keep CSAR1 byte-exact.
+- Transfer search and compaction headers in binary, page large timeline commands and release temporary detail data earlier.
+- Filter resident search candidates with a budgeted trigram index. Pass `strategy: 'linear'` for sequential matching.
+- Update the portable SHA-256 implementation and load three compressed Shell grammar files on demand. Self-hosted copies must include the new `.wasm.gz` files.
 - Count large inline history images from byte ranges during compaction scans. Keep raw bytes for preview and export. Check the installed root and audit APIs in a Node-only TypeScript project.
 - Share one Rust scan between detail headers and timeline events. Consume search and compaction rows directly from input pages and avoid reserializing whole media strings for history size estimates.
 - Store resident search data per field. Raise the default logical search budget from 64 to 96 MiB. Explicit limits still apply.

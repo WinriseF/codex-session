@@ -4,7 +4,15 @@
 
 在 Node.js 或桌面浏览器 Worker 中本地分析 Codex 会话。按字节定位记录，核对新旧格式的 Token 用量，导入一次后反复筛选多份会话。Rust 负责核心计算。一个 ESM 包提供会话引擎、TypeScript 声明、Acorn，以及按需加载的 Zstandard、Shell 与图片分析 WASM，无需另装运行时依赖。
 
-**当前为本地预览版 0.1.0-alpha.0，尚未发布到 npm。** 调用方传入 UTF-8 JSONL，File 的 `.jsonl.gz` 和 `.jsonl.zst` 后缀会自动触发流式解压。字节流可传 `{ input: stream, compression: 'zstd' }`。默认摘要跳过图片正文，不执行日志内命令，也不上传输入。摘要可能包含私有路径。本项目由社区独立维护，与 OpenAI 无隶属关系。
+## 安装
+
+```sh
+npm install @winrisef/codex-session
+```
+
+[npm 包](https://www.npmjs.com/package/@winrisef/codex-session) 已包含预编译 WASM 和 TypeScript 类型声明，使用者无需安装 Rust。
+
+调用方传入 UTF-8 JSONL，File 的 `.jsonl.gz` 和 `.jsonl.zst` 后缀会自动触发流式解压。字节流可传 `{ input: stream, compression: 'zstd' }`。默认摘要跳过图片正文，不执行日志内命令，也不上传输入。摘要可能包含私有路径。本项目由社区独立维护，与 OpenAI 无隶属关系。
 
 多会话筛选使用包根入口。单会话深度分析使用 [`/audit`](docs/api.md#单会话审计)。Rust 负责工具和进程关联、消息配对、路径归并、补丁统计、计价及归档规则。TypeScript 对接文件流、Acorn 和 Tree-sitter，并按需还原详情对象。
 
@@ -39,15 +47,9 @@ npm run demo
 | 比较截图、生成逐像素校验的 WebP 副本 | [`/images`](docs/api.md#可选图片分析) | 仅解码选定的单张图片，独立于原件归档 |
 | 跟踪只追加的单个文件 | [`createSessionTail()`](docs/api.md#只追加的活跃会话) | 保留解析状态，宿主保证前缀不变 |
 
-## 在其他项目安装
+## Node.js 示例
 
-构建完成后，在仓库根目录生成本地安装包。
-
-```sh
-npm pack
-```
-
-在目标项目中执行 `npm install /实际目录/winrisef-codex-session-0.1.0-alpha.0.tgz`。使用安装包无需 Rust。下面的 ESM 示例使用仓库内置合成样本，可在已构建的仓库根目录直接运行。
+可在构建后的仓库根目录运行此 ESM 示例，或将样本路径替换为自己的 JSONL 文件。
 
 ```js
 import { createReadStream } from 'node:fs'

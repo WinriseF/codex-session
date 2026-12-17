@@ -41,13 +41,15 @@ The SDK checks workflow runs on main pushes, pull requests and manual dispatch. 
 
 解析行为变化应配套一个能复现差异的测试。修改字段含义时同步更新[接口约定](docs/api.md)和[迁移对照表](docs/migration.md)。优化提交应附数据规模、对照版本、测量口径、正确性结果与可能的回退路径。
 
-## 首次公开发布前
+## npm 发布检查
+
+发布前运行 `npm whoami` 核实维护者身份和作用域权限。更新版本与变更记录，运行 `npm run verify`，再用 `npm publish --dry-run --access public` 核对包内容。
 
 - [x] 记录包名、仓库地址和作者，采用 MIT，署名 WinriseF。打包锁定的 Cargo 依赖声明。
-- [ ] 发布前核实 npm 作用域权限和维护者身份。
 - [x] 固定工具链和依赖，验证从干净检出可重建 WASM、ESM 和 TypeScript 声明。
 - [x] 本地验证 Node 24.22.1、Chrome 158 页面与模块 Worker，以及[两种生产静态目录部署](docs/api.md#桌面部署)。
 - [x] 检查本地 npm tarball 的内容白名单，排除私有样本、凭据、调试路径和未使用的大资源。
 - [x] 在空白应用中安装本地 tarball，验证默认及自定义 WASM 位置、离线加载、取消、释放与初始化失败。
 - [x] 完成首版用量对账和超大流验收，更新中英文 README、实际安装方法、示例和变更记录。
-- [ ] 验收后由维护者明确决定发布版本、渠道和时间。当前保留 `private: true`。本地打包、远程推送和 npm 发布分别操作。
+
+由维护者决定版本、渠道和发布时间。发布后核对 npm 完整性摘要、安装结果和对应的 Git 标签。

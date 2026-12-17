@@ -1,8 +1,8 @@
-# SDK 接口 · 0.1.0-alpha.0
+# SDK 接口 · 0.1.0
 
 [English guide](guide.en.md) · [架构](architecture.md) · [迁移](migration.md) · [验收](validation.md)
 
-当前为本地 ESM 预览包，包含类型声明和预编译 WASM。可在桌面浏览器模块 Worker 内直接导入根入口。原生 Rust 的内部结构不直接成为 npm 公共接口。
+ESM 包 `@winrisef/codex-session` 包含类型声明和预编译 WASM。可在桌面浏览器模块 Worker 内直接导入根入口。原生 Rust 的内部结构不直接成为 npm 公共接口。
 
 ## 调用模型
 

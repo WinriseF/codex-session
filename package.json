@@ -1,8 +1,11 @@
 {
   "name": "@winrisef/codex-session",
-  "version": "0.1.0-alpha.0",
+  "version": "0.1.0",
   "description": "Local streaming Codex rollout analysis for browsers, Web Workers and Node.js, powered by Rust and WebAssembly",
-  "private": true,
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
   "type": "module",
   "packageManager": "npm@11.19.1",
   "exports": {

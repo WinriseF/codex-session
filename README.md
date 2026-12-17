@@ -4,7 +4,15 @@
 
 Read Codex rollout JSONL locally in Node.js or a desktop browser Worker. Reconcile token counters, locate records by byte range and query many sessions without reopening files. Rust handles the core calculations. One ESM package includes the session engine, TypeScript declarations, Acorn and on-demand WASM for Zstandard, shell grammars and image analysis. No separate runtime packages are needed.
 
-**Local alpha · 0.1.0-alpha.0** is unpublished. Supply UTF-8 JSONL, gzip or Zstandard. Files ending in `.jsonl.gz` or `.jsonl.zst` are decoded automatically. For byte streams, pass `{ input: stream, compression: 'zstd' }`. Default summaries skip image bodies. The SDK never runs logged commands or uploads input. Results can contain private paths. This community project is independent of OpenAI.
+## Installation
+
+```sh
+npm install @winrisef/codex-session
+```
+
+The [npm package](https://www.npmjs.com/package/@winrisef/codex-session) includes prebuilt WASM and TypeScript declarations. Consumers need no Rust toolchain.
+
+Supply UTF-8 JSONL, gzip or Zstandard. Files ending in `.jsonl.gz` or `.jsonl.zst` are decoded automatically. For byte streams, pass `{ input: stream, compression: 'zstd' }`. Default summaries skip image bodies. The SDK never runs logged commands or uploads input. Results can contain private paths. This community project is independent of OpenAI.
 
 Use the root entry for repeated timeline queries. The optional [audit entry](docs/guide.en.md#detailed-audit) runs tool and process joins, message pairing, path grouping, patch statistics, pricing and compaction rules in Rust. TypeScript connects file streams, Acorn and Tree-sitter and materializes detailed results.
 
@@ -39,15 +47,9 @@ Open the printed loopback URL in desktop Chrome. Choose **Load sample** to see 4
 | Compare screenshots or make a pixel-verified WebP copy | [`/images`](docs/guide.en.md#optional-image-analysis) | Decodes one selected image at a time, outside the archive |
 | Follow a verified append-only stream | `createSessionTail()` | Parser state for one source |
 
-## Install locally
+## Node.js example
 
-After building, create a tarball at the repository root.
-
-```sh
-npm pack
-```
-
-In a separate project, install that file using `npm install /path/to/winrisef-codex-session-0.1.0-alpha.0.tgz`. Consumers need no Rust toolchain. For a self-contained check, run this ESM example from the built checkout root.
+Run this ESM example from the built checkout root or replace the fixture path with your own JSONL file.
 
 ```js
 import { createReadStream } from 'node:fs'

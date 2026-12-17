@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.1.0-alpha.0 · Unreleased
+## 0.1.0 · 2026-12-17
 
-This local preview supports Node.js and desktop module Workers. The package is private. No registry release has been made.
+Initial public release of `@winrisef/codex-session` for Node.js and desktop module Workers. The package includes TypeScript declarations and prebuilt WASM.
 
 - Keep turns with an unknown model in overall response statistics only when no model filter is active. Rebuild cached timeline files from source to apply the correction.
 - Use the same tool timing evidence for timelines and detailed audits. Ignore unrelated metadata and retain explicit zero durations.

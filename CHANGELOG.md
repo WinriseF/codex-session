@@ -4,6 +4,8 @@
 
 This local preview supports Node.js and desktop module Workers. The package is private. No registry release has been made.
 
+- Process trajectory rows in binary pages and reuse the detail reader for the tool graph. Stage one-shot events and tool facts in Rust while preserving append-only replay.
+- Reuse BYOB buffers for large uncompressed Blobs, validate long media ranges during compaction scans and reuse successful short shell analyses within one import. Update hosted JS and WASM assets together.
 - Add an optional `/images` entry for static image signatures and pixel-verified lossless WebP copies. Keep CSAR1 byte-exact.
 - Transfer search and compaction headers in binary, page large timeline commands and release temporary detail data earlier.
 - Filter resident search candidates with a budgeted trigram index. Pass `strategy: 'linear'` for sequential matching.

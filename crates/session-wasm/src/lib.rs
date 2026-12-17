@@ -7,7 +7,7 @@ mod media;
 mod timeline;
 
 use codex_session_core::{Analyzer, Error, Inspector, Reader, Step, Summary};
-use std::cell::RefCell;
+use std::{cell::RefCell, hash::Hasher};
 
 const CAPACITY: usize = 64 * 1024;
 
@@ -21,6 +21,7 @@ enum Mode {
 
 struct Bridge {
     input: Vec<u8>,
+    fingerprint: twox_hash::XxHash64,
     output: Vec<u8>,
     task: Option<Mode>,
     database: codex_session_core::database::Database,
@@ -31,6 +32,7 @@ struct Bridge {
 thread_local! {
     static BRIDGE: RefCell<Bridge> = RefCell::new(Bridge {
         input: vec![0; CAPACITY],
+        fingerprint: Default::default(),
         output: Vec::new(),
         task: None,
         database: Default::default(),
@@ -85,6 +87,21 @@ pub extern "C" fn begin_trace(len: usize, max: usize) -> i32 {
             codex_session_core::trace::Trace::new(query, max)?,
         )));
         Ok(())
+    })
+}
+
+// Incremental version check for immutable compaction inputs. This is not
+// the SHA-256 integrity check used by byte-exact archives.
+#[unsafe(no_mangle)]
+pub extern "C" fn fingerprint_v1(len: usize) -> u64 {
+    BRIDGE.with_borrow_mut(|b| {
+        if len == 0 {
+            return std::mem::take(&mut b.fingerprint).finish();
+        }
+        if let Some(bytes) = b.input.get(..len) {
+            b.fingerprint.write(bytes);
+        }
+        0
     })
 }
 

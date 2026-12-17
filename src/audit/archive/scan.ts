@@ -94,7 +94,7 @@ export async function scanSessionCompression(
     batch.length = 0
     weight = 0
   }
-  const { diagnosticCount } = await visitJsonlFile(
+  const { diagnosticCount, sourceFingerprint } = await visitJsonlFile(
     file,
     ({ record, history, scanImages, sourceRef: ref, lineEnd, sequence, parseError }) => {
       const p = record ? recordPayload(record) : {}
@@ -191,6 +191,7 @@ export async function scanSessionCompression(
   }
   const stats = task<RuleStats>('ruleStats')
   return {
+    sourceFingerprint: sourceFingerprint!,
     rows,
     turnCount: turn,
     invalidRecords: diagnosticCount,

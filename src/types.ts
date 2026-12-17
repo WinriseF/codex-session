@@ -128,6 +128,7 @@ export type ErrorCode =
   | 'WASM_INIT'
   | 'WASM_RUNTIME'
   | 'INPUT_READ'
+  | 'SOURCE_MISMATCH'
   | 'INVALID_ARCHIVE'
   | 'INVALID_IMAGE'
   | 'DECOMPRESSION_FAILED'

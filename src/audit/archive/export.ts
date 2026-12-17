@@ -1,4 +1,6 @@
 // Adapted from the MIT reference. See vendor/README.md.
+import { SessionError } from '../../types.js'
+import { assertSource } from '../jsonl-reader.js'
 import { projectImages, withImages } from '../images.js'
 import { recordPayload, type CodexRecord } from '../record-utils.js'
 import type {
@@ -63,6 +65,26 @@ export async function prepare(
   signal?: AbortSignal
 ): Promise<Prepared> {
   signal?.throwIfAborted()
+  await assertSource(file, scan.sourceFingerprint, signal)
+  // Never apply stale or invalid bounds to a new byte stream.
+  let previous = 0
+  for (const [i, row] of scan.rows.entries()) {
+    const { byteStart, byteEnd } = row.ref
+    if (
+      row.sequence !== i + 1 ||
+      !Number.isSafeInteger(byteStart) ||
+      !Number.isSafeInteger(byteEnd) ||
+      !Number.isSafeInteger(row.end) ||
+      byteStart < previous ||
+      byteEnd <= byteStart ||
+      byteEnd - byteStart !== row.byteSize ||
+      row.end < byteEnd ||
+      row.end - byteEnd > 2 ||
+      row.end > file.size
+    )
+      throw new SessionError('SOURCE_MISMATCH')
+    previous = row.end
+  }
   if (sources.get(cache) !== file) {
     cache.clear()
     sources.set(cache, file)

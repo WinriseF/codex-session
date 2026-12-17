@@ -937,3 +937,23 @@ test('timeline and audit use the same bounded tool timing evidence', async () =>
     db.dispose()
   }
 })
+
+test('prepare rejects stale scans before applying offsets, including same-size replacements', async () => {
+  const make = (text) => new File([bytes(context, msg(text), step)], 'file.jsonl', { lastModified: 1 })
+  const original = make('abc')
+  const scan = await scanSessionCompression(original)
+  const edits = { plan: new Map([[2, ['conversation-user']]]), keep: new Map(), options: defaults }
+  const cache = new Map()
+  const valid = await prepare(original, scan, edits, cache)
+  const clone = structuredClone(scan)
+  for (const changed of [make('xyz'), make('longer')]) {
+    await assert.rejects(prepare(changed, clone, edits, cache), { code: 'SOURCE_MISMATCH' })
+    await assert.rejects(prepare(changed, scan, edits), { code: 'SOURCE_MISMATCH' })
+  }
+  assert.deepEqual(
+    await (await prepare(make('abc'), clone, edits)).blob.arrayBuffer(),
+    await valid.blob.arrayBuffer()
+  )
+  clone.rows[1].ref.byteEnd = original.size + 1
+  await assert.rejects(prepare(original, clone, edits), { code: 'SOURCE_MISMATCH' })
+})

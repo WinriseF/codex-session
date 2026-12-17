@@ -19,7 +19,8 @@ const lines = [
 for (const pkg of packages.filter((p) => p.source).sort((a, b) => a.name.localeCompare(b.name, 'en'))) {
   const files = {
     MIT: [
-      pkg.name === 'generic-array' ? 'LICENSE' : pkg.name === 'simd-adler32' ? 'LICENSE.md' : 'LICENSE-MIT'
+      { 'generic-array': 'LICENSE', 'simd-adler32': 'LICENSE.md', 'twox-hash': 'LICENSE.txt' }[pkg.name] ??
+        'LICENSE-MIT'
     ],
     '0BSD OR MIT OR Apache-2.0': ['LICENSE-MIT'],
     'MIT OR Zlib OR Apache-2.0': ['LICENSE-MIT.md'],

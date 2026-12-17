@@ -30,6 +30,7 @@ interface Binding {
   timeline_v1?: PageWriter
   timeline_v2?: PageWriter
   begin_trace?(len: number, max: number): number
+  fingerprint_v1?(len: number): bigint
   begin_headers_v3?(compaction: number): number
   begin_detail?(samples: number, diagnostics: number): number
   begin_events?(samples: number, diagnostics: number): number
@@ -255,8 +256,17 @@ export function bind(
     if (length < 0) throw new SessionError(text as ErrorCode)
     return JSON.parse(text) as T
   }
+  function fingerprint(data?: Uint8Array) {
+    if (!wasm.fingerprint_v1) throw new SessionError('WASM_INIT')
+    if (!data) return 'xxh64:' + BigInt.asUintN(64, wasm.fingerprint_v1(0)).toString(16).padStart(16, '0')
+    if (data.length) {
+      new Uint8Array(wasm.memory.buffer, ptr, data.length).set(data)
+      wasm.fingerprint_v1(data.length)
+    }
+  }
   function feed(data?: Uint8Array, snapshot = false) {
-    if (data) new Uint8Array(wasm.memory.buffer, ptr, data.length).set(data)
+    if (mode === 'compaction' && data) fingerprint(data)
+    else if (data) new Uint8Array(wasm.memory.buffer, ptr, data.length).set(data)
     const length =
       !data && (mode === 'tail' || snapshot) ? wasm.snapshot!() : wasm.feed(data?.length ?? 0, Number(!data))
     const headers = mode === 'headers' || mode === 'compaction'
@@ -394,6 +404,7 @@ export function bind(
   }
   return {
     capacity,
+    fingerprint,
     feed,
     nextSteps,
     startFile,

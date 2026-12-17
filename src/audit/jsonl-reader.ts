@@ -5,6 +5,35 @@ import type { RecordEnvelope } from './record-utils.js'
 import { recordSink, type Header } from './stream.js'
 export type Progress = (value: { bytesRead: number; records: number; diagnostics: number }) => void
 
+// Same immutable File: no second read. Cloned scans and reopened Files
+// compare decoded input bytes rather than trusting a path or timestamp.
+const versions = new WeakMap<File, string>()
+function remember(file: File, reader: ReturnType<typeof bind>) {
+  const version = file.size + ':' + reader.fingerprint()
+  versions.set(file, version)
+  return version
+}
+export async function assertSource(file: File, expected: string, signal?: AbortSignal) {
+  if (typeof expected !== 'string' || !expected.startsWith(file.size + ':xxh64:'))
+    throw new SessionError('SOURCE_MISMATCH')
+  let actual = versions.get(file)
+  if (!actual) {
+    const reader = bind(await loadModule({}), {}, 'compaction')
+    function feed(data?: Uint8Array): undefined {
+      if (data) reader.fingerprint(data)
+    }
+    for await (const _ of pump(
+      { input: file, compression: 'none' },
+      signal ?? new AbortController().signal,
+      { feed, capacity: reader.capacity },
+      createScheduler()
+    ))
+      throw new SessionError('WASM_RUNTIME')
+    actual = remember(file, reader)
+  }
+  if (actual !== expected) throw new SessionError('SOURCE_MISMATCH')
+}
+
 // Preserve the physical record index for joins even when the body is skipped.
 export async function visitJsonlFile(
   file: File,
@@ -42,7 +71,7 @@ export async function visitJsonlFile(
       throw new SessionError('WASM_RUNTIME')
     feed()
     notify(scheduler.bytesRead)
-    return { diagnosticCount }
+    return { diagnosticCount, sourceFingerprint: body ? undefined : remember(file, headers) }
   } finally {
     sink.release()
   }

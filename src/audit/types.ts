@@ -363,6 +363,8 @@ export type SessionCompressionRuleStat = {
 }
 
 export type SessionCompressionScan = {
+  /** Version of the immutable decoded input. Preserve when cloning a scan. */
+  sourceFingerprint: string
   rows: SessionCompressionRecord[]
   turnCount: number
   invalidRecords: number

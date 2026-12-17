@@ -114,17 +114,20 @@ function decodeIndex(data: DataView, decoder: TextDecoder, sequence: number, hea
   return rows
 }
 
-async function compile(source: WasmSource): Promise<WebAssembly.Module> {
-  if (source instanceof WebAssembly.Module) return source
-  if (!(source instanceof URL)) return WebAssembly.compile(source)
+export async function assetBytes(source: URL): Promise<Uint8Array<ArrayBuffer>> {
   if (source.protocol === 'file:' && typeof process !== 'undefined' && process.versions?.node) {
     const nodeFS = 'node:fs/promises'
     const fs: typeof import('node:fs/promises') = await import(nodeFS)
-    return WebAssembly.compile(await fs.readFile(source))
+    return fs.readFile(source)
   }
   const response = await fetch(source)
   if (!response.ok) throw new SessionError('WASM_INIT')
-  return WebAssembly.compile(await response.arrayBuffer())
+  return new Uint8Array(await response.arrayBuffer())
+}
+
+async function compile(source: WasmSource): Promise<WebAssembly.Module> {
+  if (source instanceof WebAssembly.Module) return source
+  return WebAssembly.compile(source instanceof URL ? await assetBytes(source) : source)
 }
 
 // Share compilation of each bundled binary. A custom source belongs to its

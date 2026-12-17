@@ -3,7 +3,8 @@
 // transition bodies and macros, dispatching a page of states at a time.
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { gzipSync } from 'node:zlib'
+import { mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 
 function pageLexer(source, header) {
@@ -129,6 +130,8 @@ export function buildGrammars(sysroot, host) {
       return obj
     })
     const symbol = 'tree_sitter_' + (grammar === 'pwsh' ? 'powershell' : grammar)
+    const binary = join(dir, 'grammar.wasm')
+    const output = 'dist/audit/tree-sitter-' + grammar + '.wasm'
     execFileSync(
       lld,
       [
@@ -142,9 +145,11 @@ export function buildGrammars(sysroot, host) {
         '--export=' + symbol,
         ...objects,
         '-o',
-        'dist/audit/tree-sitter-' + grammar + '.wasm'
+        binary
       ],
       { stdio: 'inherit' }
     )
+    writeFileSync(output + '.gz', gzipSync(readFileSync(binary), { level: 9 }))
+    rmSync(output, { force: true })
   }
 }

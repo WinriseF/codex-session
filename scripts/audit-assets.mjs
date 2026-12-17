@@ -29,9 +29,9 @@ export const auditAssets = [
   ...modules.map((name) => name + '.js'),
   'runtime.js',
   'web-tree-sitter.wasm',
-  'tree-sitter-bash.wasm',
-  'tree-sitter-pwsh.wasm',
-  'tree-sitter-batch.wasm'
+  'tree-sitter-bash.wasm.gz',
+  'tree-sitter-pwsh.wasm.gz',
+  'tree-sitter-batch.wasm.gz'
 ].map((name) => 'audit/' + name)
 export const auditPackage = new Set(
   [...auditAssets, ...modules.map((name) => 'audit/' + name + '.d.ts')].map((file) => 'dist/' + file)

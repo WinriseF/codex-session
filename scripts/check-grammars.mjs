@@ -1,6 +1,8 @@
 // Parse only synthetic text. Never run any command in these test strings.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { gunzipSync } from 'node:zlib'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Language, Parser } from '../dist/audit/runtime.js'
@@ -38,7 +40,9 @@ async function inspect(reference) {
         '.wasm'
       : 'dist/audit/tree-sitter-' + name + '.wasm'
     const parser = new Parser()
-    parser.setLanguage(await Language.load(resolve(file)))
+    parser.setLanguage(
+      await Language.load(reference ? resolve(file) : gunzipSync(readFileSync(file + '.gz')))
+    )
     try {
       for (const base of examples) {
         for (const suffix of [

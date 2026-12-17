@@ -1,4 +1,5 @@
 // Adapted from the MIT reference. See vendor/README.md.
+import { assetBytes } from '../wasm.js'
 import { Language, Parser, type Node as SyntaxNode } from './runtime.js'
 import {
   commandCategory,
@@ -59,12 +60,29 @@ function ensureRuntime(baseUrl: string) {
   return runtime
 }
 
+// Hosts can still supply the original uncompressed grammar files. A CDN
+// may already have applied Content-Encoding, so inspect the bytes first.
+async function grammar(name: string, baseUrl: string) {
+  let bytes: Uint8Array<ArrayBuffer>
+  try {
+    bytes = await assetBytes(new URL(name + '.gz', baseUrl))
+  } catch (error) {
+    if (baseUrl === SHELL_WASM_PATH) throw error
+    return Language.load(assetLocation(name, baseUrl))
+  }
+  if (bytes[0] === 31 && bytes[1] === 139) {
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))
+    bytes = new Uint8Array(await new Response(stream).arrayBuffer())
+  }
+  return Language.load(bytes)
+}
+
 async function loadLanguage(dialect: ParserDialect, baseUrl: string) {
   await ensureRuntime(baseUrl)
   const key = `${baseUrl}:${dialect}`
   let pending = languages.get(key)
   if (!pending) {
-    pending = Language.load(assetLocation(GRAMMAR_FILES[dialect], baseUrl)).catch((error) => {
+    pending = grammar(GRAMMAR_FILES[dialect], baseUrl).catch((error) => {
       languages.delete(key)
       throw error
     })

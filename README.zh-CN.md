@@ -96,4 +96,4 @@ Apple M6，桌面 Chrome 158 Worker，使用合成内存文件。下表为 12 �
 
 运行 `npm run verify` 验证 Rust、JS、超大流、离线安装包、Chrome 页面与 Worker。参见[贡献指南](CONTRIBUTING.md)和[第三方声明](THIRD_PARTY_NOTICES.txt)。
 
-SDK 可独立构建和使用。博客仅作为行为对照，接入工作留待单独评估。见[迁移说明](docs/migration.md)与[发布进度](ROADMAP.md)。请仅用合成样本反馈问题。
+[接入指南](docs/migration.md)介绍 SDK 与宿主的分工、缓存策略和迁移验证。版本计划见[路线图](ROADMAP.md)。请仅用合成样本反馈问题。

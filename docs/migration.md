@@ -1,32 +1,30 @@
-# 从博客迁移到独立 SDK
+# SDK 接入与迁移指南
 
 [路线图](../ROADMAP.md) · [验收矩阵](validation.md)
 
-参考仓库为 [WinriseF/2025-blog-public](https://github.com/WinriseF/2025-blog-public)，固定对照提交 `6e4cc131498edea36d2181e00b0c95b8969329ea`。在包含该提交的检出目录中，用 `git show 6e4cc13:src/lib/codex-session/token-usage.ts` 即可核对当时的用量逻辑。
-
-这里固定的是行为基线。博客尚未接入 SDK。下述迁移步骤供以后评估。新仓库不通过相对路径导入博客、不把真实历史作为测试数据，也不要求使用者取得博客检出目录。
+多会话看板使用 `createTimeline()`，单文件详情使用 `/audit` 的 `analyzeDetail()`。应用负责选择文件和展示结果。SDK 通过公开接口完成计算，调用示例见[接口文档](api.md)。
 
 ## 15 项计算职责
 
-把原先七组对照按计算职责展开。编号用于验收，同一套 Rust 核心由多个入口复用。第一列的文件在参考仓库 `src/lib/codex-session/` 下。Rust 路径相对 `crates/session-core/src/`，测试列对应 SDK 的 `tests/*.test.mjs`。各行还需要运行时适配器，应用只需使用公开的 npm 接口。
+下表列出每项功能的实现位置和对应测试。Rust 路径以 `crates/session-core/src/` 为基准，测试名称对应 `tests/*.test.mjs` 或注明的检查脚本。
 
-| 编号与参考 JS | Rust / WASM 计算 | SDK 的 TS 或平台职责 | 回归测试 |
+| 功能 | Rust / WASM 计算 | SDK 的 TS 或平台职责 | 回归测试 |
 | --- | --- | --- | --- |
-| 01 输入 · jsonl-reader | reader 分块校验、定位、恢复。浏览器 zstd.wasm 解码 | 流、取消、Blob 原始长度校验、Gzip 和 Node 原生 Zstd | sdk、compression |
-| 02 元数据 · session-metadata / summary-parser | analysis 提取身份、模型、项目目录、继承关系和记录构成 | 输入身份与错误提示 | inspection、sdk |
-| 03 用量 · token-usage | analysis/usage 对账、累计回退、可见输出与未分配差额 | 将步骤映射到旧字段 | differential、sdk |
-| 04 响应性能 · performance | timeline/activity 和 timeline 关联回合、首响应、分位数、端到端速率 | 日期解析和显示 | timeline、inspection |
-| 05 步骤活动 · activity-analysis / parser | timeline/activity 裁剪并行区间，audit/tools 分配消息、推理条目和步骤工具 | 提交轻量标记并还原时间字符串 | timeline、audit |
-| 06 工具与进程 · exec-parser / tool-record / process-tracker | audit/tools 和 timeline/activity 判断命令与续接，关联乱序结果、执行批次、进程状态 | Acorn 静态展开，提取结果头、句柄和预览 | audit、timeline |
-| 07 Shell · shell-analysis / command-semantics | Tree-sitter WASM 生成语法树，audit/command 分词、判断类别与子命令 | 遍历树、选择方言、生成摘要 | audit、check-grammars.mjs |
-| 08 文件证据 · file-evidence / patch-analysis | audit/files 与 patch 展开路径、归并读写和移动、统计增删 | 还原 diff 原文、来源和显示顺序 | audit、trace |
-| 09 轨迹 · trajectory | audit/trajectory 按回合配对镜像、排序和建立父子关系 | 组装预览、附件和跳转目标 | audit |
-| 10 搜索与下钻 · trajectory-reader / detail | trace 和 audit/search 按字段匹配、行号去重、三字节片段索引与常驻分页 | 选择可见字段、按字节切片和展示原文 | trace、audit |
-| 11 多会话 · collection / summary-parser | database 与 timeline 常驻索引、模型日期筛选、项目主归属、分组和增量替换 | 输入版本、时区与项目键，验证追加保证 | database、timeline、tail、refresh |
-| 12 文件存储 · storage | database 与 timeline 分桶、P50/P95、大文件、前五/前十占用及七种排序 | 提供物理大小、选择筛选条件 | database、timeline |
-| 13 费用 · api-cost | audit/pricing 匹配别名与上下文分档、核算单步与累计费用 | 使用方传入价格，SDK 验证输入 | audit |
-| 14 媒体与原件归档 · archive 的扩展 | media 和 media/archive 校验 Base64、提供可移植哈希、计算重复距离、跨文件复用、清单与还原校验。独立的 session-images 计算图片特征并校验 WebP 副本 | Node 默认以原生 SHA-256 增量计算摘要，按范围组装 Blob 并校对整文件摘要 | archive、images |
-| 15 精简副本 · archive / session-compression | session-wasm 计算输入指纹，audit/archive 配对、判断规则、累计候选字节、生成预设、核对工具拓扑与空间分布 | 核对源版本、保留选择和数字原文、改写、对照正文、导出 JSONL 或 Markdown | audit |
+| 01 输入 | reader 分块校验、定位、恢复。浏览器 zstd.wasm 解码 | 流、取消、Blob 原始长度校验、Gzip 和 Node 原生 Zstd | sdk、compression |
+| 02 元数据 | analysis 提取身份、模型、项目目录、继承关系和记录构成 | 输入身份与错误提示 | inspection、sdk |
+| 03 用量 | analysis/usage 对账、累计回退、可见输出与未分配差额 | 将步骤映射到旧字段 | differential、sdk |
+| 04 响应性能 | timeline/activity 和 timeline 关联回合、首响应、分位数、端到端速率 | 日期解析和显示 | timeline、inspection |
+| 05 步骤活动 | timeline/activity 裁剪并行区间，audit/tools 分配消息、推理条目和步骤工具 | 提交轻量标记并还原时间字符串 | timeline、audit |
+| 06 工具与进程 | audit/tools 和 timeline/activity 判断命令与续接，关联乱序结果、执行批次、进程状态 | Acorn 静态展开，提取结果头、句柄和预览 | audit、timeline |
+| 07 Shell | Tree-sitter WASM 生成语法树，audit/command 分词、判断类别与子命令 | 遍历树、选择方言、生成摘要 | audit、check-grammars.mjs |
+| 08 文件证据 | audit/files 与 patch 展开路径、归并读写和移动、统计增删 | 还原 diff 原文、来源和显示顺序 | audit、trace |
+| 09 轨迹 | audit/trajectory 按回合配对镜像、排序和建立父子关系 | 组装预览、附件和跳转目标 | audit |
+| 10 搜索与下钻 | trace 和 audit/search 按字段匹配、行号去重、三字节片段索引与常驻分页 | 选择可见字段、按字节切片和展示原文 | trace、audit |
+| 11 多会话 | database 与 timeline 常驻索引、模型日期筛选、项目主归属、分组和增量替换 | 输入版本、时区与项目键，验证追加保证 | database、timeline、tail、refresh |
+| 12 文件存储 | database 与 timeline 分桶、P50/P95、大文件、前五/前十占用及七种排序 | 提供物理大小、选择筛选条件 | database、timeline |
+| 13 费用 | audit/pricing 匹配别名与上下文分档、核算单步与累计费用 | 使用方传入价格，SDK 验证输入 | audit |
+| 14 媒体与原件归档 | media 和 media/archive 校验 Base64、提供可移植哈希、计算重复距离、跨文件复用、清单与还原校验。独立的 session-images 计算图片特征并校验 WebP 副本 | Node 默认以原生 SHA-256 增量计算摘要，按范围组装 Blob 并校对整文件摘要 | archive、images |
+| 15 精简副本 | session-wasm 计算输入指纹，audit/archive 配对、判断规则、累计候选字节、生成预设、核对工具拓扑与空间分布 | 核对源版本、保留选择和数字原文、改写、对照正文、导出 JSONL 或 Markdown | audit |
 
 `npm run verify` 同时运行上述 SDK 测试、语法树对照、大流和安装包检查。安装包的 Worker 使用独立的时间线与详情搜索实例。多会话列表无需建立全文索引，搜索结束后应释放单独的索引。
 
@@ -52,11 +50,11 @@
 
 - 旧版 `meta.models` 只收集 `turn_context`，SDK 还收集会话和响应记录中的模型。使用 `meta.turnModelIndices?.map(i => meta.models[i])` 还原旧版顺序，最后一项作为默认模型。
 - 旧版 `warningCount` 排除信息提示。读取 `diagnostics.warningCount`，在样例截断前累计，`TOKEN_TOTAL_DECREASED` 仅计为信息。不可直接拿 `diagnostics.count` 作为警告数。
-- SDK 的 `tokenUsage.steps` 映射到博客的 `tokenUsage.samples` 时保留步骤来源、时间、模型、目录和工具关联。未知耗时不参与耗时占比的计算，单独报告覆盖率。
+- SDK 的 `tokenUsage.steps` 映射到旧版的 `tokenUsage.samples` 时保留步骤来源、时间、模型、目录和工具关联。未知耗时不参与耗时占比的计算，单独报告覆盖率。
 
 ## 留在宿主的内容
 
-`src/app/toolbox/codex-session/` 的页面、筛选交互、图表、虚拟列表、目录授权、缓存更新、文件下载和价格配置都保留。目录中的每个实际文件只统计一次，存储口径使用导入文件的实际字节数，压缩文件按压缩后的大小计。宿主指定项目键。Rust 优先使用文件项目，未知时按已知项目的步骤数归属，并列时取最先达到最高计数的项目。
+宿主负责页面、筛选交互、图表、虚拟列表、目录授权、缓存更新、文件下载和价格配置。目录中的每个实际文件只统计一次，存储口径使用导入文件的实际字节数，压缩文件按压缩后的大小计。宿主指定项目键。Rust 优先使用文件项目，未知时按已知项目的步骤数归属，并列时取最先达到最高计数的项目。
 
 SDK 默认用随包提供的 Acorn 按参考实现的规则静态展开嵌套工具调用，可用 decodeExec 提供宿主策略。根入口的 inspectTrace 仅确认有明确成功证据的 read_file 和补丁事件。需要镜像合并、命令分类、续接、完整轨迹和文件证据时，使用[单会话审计](api.md#单会话审计)。对应的 `/audit` 子入口还提供费用计算、精简副本检查和 Markdown 导出。宿主提供价格表、交互和显示策略。
 

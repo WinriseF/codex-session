@@ -96,4 +96,4 @@ With 100 synthetic files and 100,000 steps, median model filtering took 0.2 ms a
 
 Run `npm run verify` for Rust and JS tests, large streams, an offline tarball install and Chrome page and Worker checks. See [contributing](CONTRIBUTING.md) and [third-party notices](THIRD_PARTY_NOTICES.txt).
 
-The [migration guide](docs/migration.md) describes a reference application and optional integration steps. The SDK builds and runs independently. See the [roadmap](ROADMAP.md) for release checks. Include only synthetic fixtures in issue reports.
+The [integration guide](docs/migration.md) covers SDK responsibilities, host-side caching and migration checks. See the [roadmap](ROADMAP.md) for release checks. Include only synthetic fixtures in issue reports.

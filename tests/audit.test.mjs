@@ -672,3 +672,19 @@ test('compaction image accounting matches the full transform and never rewrites 
   const scan = await scanSessionCompression(new File([repeated], 'duplicate.jsonl'))
   assert.deepEqual(scan.rows[0].media, [{ type: 'image/webp', bytes: b.length, history: true }])
 })
+
+test('preset reuse preserves source order, drop priority and editable results', () => {
+  const rows = Array.from({ length: 4100 }, (_, i) => ({
+    sequence: i + 1,
+    actions: ['rate-limits', 'reasoning', 'duplicate-records']
+  }))
+  rows[1].actions.reverse()
+  const deep = presetPlan(rows, 'deep')
+  assert.deepEqual(deep.get(1), ['reasoning'])
+  assert.deepEqual(deep.get(2), ['duplicate-records'])
+  deep.get(1).pop()
+  assert.deepEqual(deep.get(4100), ['reasoning'])
+  assert.deepEqual(presetPlan(rows, 'audit').get(1), ['duplicate-records'])
+  rows[2].actions = [rows[0].actions.join(',')]
+  assert.throws(() => presetPlan(rows, 'deep'), { code: 'RESOURCE_LIMIT' })
+})

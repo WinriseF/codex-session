@@ -86,10 +86,12 @@ function resident(task: ReturnType<typeof auditEngine> | undefined): TraceIndex 
 }
 export async function createTraceIndex(
   file: File,
-  options: { signal?: AbortSignal; maxBytes?: number } = {}
+  options: { signal?: AbortSignal; maxBytes?: number; strategy?: 'linear' | 'trigram' } = {}
 ): Promise<TraceIndex> {
   const max = limit(options.maxBytes ?? 96 * 1024 ** 2, 512 * 1024 ** 2)
-  return resident(await loadFields(file, options.signal, max))
+  const task = await loadFields(file, options.signal, max)
+  if (options.strategy !== 'linear') task.audit('indexSearch')
+  return resident(task)
 }
 
 const FIELD_LIMIT = 256 * 1024

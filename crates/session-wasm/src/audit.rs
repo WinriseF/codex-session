@@ -25,6 +25,7 @@ enum Command {
         offset: usize,
         limit: usize,
     },
+    IndexSearch,
     FinishSearch,
     Pricing(pricing::Pricing),
     Compaction(u64, Vec<archive::Record>),
@@ -75,6 +76,9 @@ pub extern "C" fn audit_v1(len: usize, first: bool, last: bool) -> i32 {
                         .ok_or(Error::Limit)?
                         .find(&query, offset, limit),
                 ),
+                Command::IndexSearch => {
+                    write_json(out, &state.search.as_mut().ok_or(Error::Limit)?.index())
+                }
                 Command::FinishSearch => {
                     write_json(out, &state.search.take().ok_or(Error::Limit)?.finish())
                 }

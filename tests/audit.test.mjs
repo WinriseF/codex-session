@@ -771,3 +771,26 @@ test('developer images stay protected from duplicate removal even when repeated'
     [1, 1, 1]
   )
 })
+
+test('resident trigram pruning preserves exact hits and pages with a tight budget', async () => {
+  const source = new File(
+    [
+      bytes(
+        ...Array.from({ length: 900 }, (_, i) =>
+          msg('a'.repeat(1100) + (i % 17 === 0 ? '🌳中 LATE' : 'early'))
+        )
+      )
+    ],
+    'resident.jsonl'
+  )
+  const expected = await createTraceIndex(source, { strategy: 'linear' })
+  for (const maxBytes of [1100000, 2 ** 21]) {
+    const index = await createTraceIndex(source, { maxBytes, strategy: 'trigram' })
+    for (const q of ['', 'a', 'aa', 'aaa', 'EARLY', '🌳中', '中 late', 'never', 'lateaaa']) {
+      const page = { offset: 15, limit: 19 }
+      assert.deepEqual(index.search(q, page), expected.search(q, page))
+    }
+    index.dispose()
+  }
+  expected.dispose()
+})

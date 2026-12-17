@@ -15,7 +15,73 @@ struct Field {
     line: u64,
     text: Box<[u8]>,
 }
+// Each bit represents a group of complete fields. Intersect the posting
+// lists before verifying candidates with memmem. Hash collisions only add work.
+const SLOTS: usize = 8192;
+fn slot(t: &[u8]) -> usize {
+    let n = u32::from_le_bytes([t[0], t[1], t[2], 0]);
+    (n.wrapping_mul(0x9e3779b1) >> 19) as usize
+}
+struct Trigrams {
+    ends: Vec<usize>,
+    postings: Vec<u64>,
+}
+impl Trigrams {
+    fn build(fields: &[Field], budget: usize) -> Option<Self> {
+        let mut ends = Vec::new();
+        let mut bytes = 0;
+        for (i, field) in fields.iter().enumerate() {
+            bytes += field.text.len();
+            if bytes >= 8192 || i + 1 == fields.len() {
+                ends.push(i + 1);
+                bytes = 0;
+            }
+        }
+        let size = ends.len().div_ceil(64) * SLOTS;
+        if size * 8 + ends.capacity() * size_of::<usize>() > budget {
+            return None;
+        }
+        let mut postings = vec![0; size];
+        let mut start = 0;
+        for (i, &end) in ends.iter().enumerate() {
+            let page = &mut postings[i / 64 * SLOTS..][..SLOTS];
+            for field in &fields[start..end] {
+                for t in field.text.windows(3) {
+                    page[slot(t)] |= 1u64 << (i % 64);
+                }
+            }
+            start = end;
+        }
+        Some(Self { ends, postings })
+    }
+    fn candidates(&self, pattern: &[u8], mut visit: impl FnMut(std::ops::Range<usize>)) {
+        // Cap work for very long input. Checking a subset is conservative.
+        let mut slots = [0; 12];
+        let n = (pattern.len() - 2).min(slots.len());
+        for (i, s) in slots[..n].iter_mut().enumerate() {
+            let offset = i * (pattern.len() - 3) / (n - 1).max(1);
+            *s = slot(&pattern[offset..]);
+        }
+        for (page, block) in self.postings.as_chunks::<SLOTS>().0.iter().enumerate() {
+            let mut bits = u64::MAX;
+            for &key in &slots[..n] {
+                bits &= block[key];
+                if bits == 0 {
+                    break;
+                }
+            }
+            while bits != 0 {
+                let group = page * 64 + bits.trailing_zeros() as usize;
+                let start = if group == 0 { 0 } else { self.ends[group - 1] };
+                visit(start..self.ends[group]);
+                bits &= bits - 1;
+            }
+        }
+    }
+}
+
 pub struct Search {
+    index: Option<Trigrams>,
     limit: usize,
     bytes: usize,
     fields: Vec<Field>,
@@ -30,6 +96,7 @@ impl Search {
         }
         Ok(Self {
             limit,
+            index: None,
             bytes: 0,
             fields: vec![],
             pending: vec![],
@@ -63,6 +130,7 @@ impl Search {
             if self.bytes + lower.len() + reserve > self.limit {
                 return Err(Error::Limit);
             }
+            self.index = None;
             self.bytes += lower.len();
             self.fields.push(Field {
                 line,
@@ -70,6 +138,14 @@ impl Search {
             });
         }
         Ok(())
+    }
+    /// Build only when there is sufficient unused space within the caller's budget.
+    pub fn index(&mut self) -> bool {
+        if self.bytes >= 256 * 1024 && self.index.is_none() {
+            let remaining = self.limit - self.bytes - self.fields.len() * size_of::<Field>();
+            self.index = Trigrams::build(&self.fields, remaining);
+        }
+        self.index.is_some()
     }
     pub fn finish(self) -> Vec<u64> {
         self.hits
@@ -79,14 +155,23 @@ impl Search {
         let search = Finder::new(&pattern);
         let mut result = Matches::default();
         let mut previous = 0;
-        for field in &self.fields {
-            if field.line != previous && search.find(&field.text).is_some() {
-                previous = field.line;
-                if result.total >= offset && result.lines.len() < limit {
-                    result.lines.push(field.line)
+        let mut visit = |range: std::ops::Range<usize>| {
+            for field in &self.fields[range] {
+                if field.line != previous && search.find(&field.text).is_some() {
+                    previous = field.line;
+                    if result.total >= offset && result.lines.len() < limit {
+                        result.lines.push(field.line)
+                    }
+                    result.total += 1;
                 }
-                result.total += 1;
             }
+        };
+        if let Some(index) = &self.index
+            && pattern.len() >= 3
+        {
+            index.candidates(pattern.as_bytes(), visit)
+        } else {
+            visit(0..self.fields.len())
         }
         result
     }
@@ -94,6 +179,39 @@ impl Search {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn trigram_candidates_match_linear_order_and_pagination() {
+        let mut search = Search::new(4 * 1024 * 1024, None).unwrap();
+        for i in 1..=2000 {
+            let mut s = "AbC".repeat(340);
+            if i % 11 == 0 {
+                s.push_str("Hello🌳中文")
+            };
+            search.push(i, s.as_bytes(), true).unwrap();
+            search.push(i, b"HELLO", true).unwrap();
+        }
+        let q = [
+            "",
+            "a",
+            "ab",
+            "abc",
+            "lo🌳",
+            "🌳中文",
+            "HELLO",
+            "hellohello",
+            "missing",
+            "Cabcabcabcabcabcabcabcabc",
+        ];
+        let results = q.map(|s| search.find(s, 3, 47));
+        assert!(search.index());
+        for (s, expected) in q.into_iter().zip(results) {
+            let r = search.find(s, 3, 47);
+            assert_eq!((r.total, r.lines), (expected.total, expected.lines));
+        }
+        search.push(2001, b"missing", true).unwrap();
+        assert_eq!(search.find("missing", 0, 1).lines, [2001]);
+    }
+
     #[test]
     fn unicode_split_and_distinct_fields() {
         for q in [None, Some("a中".into())] {

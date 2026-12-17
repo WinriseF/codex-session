@@ -1,5 +1,5 @@
 // Adapted from the MIT reference. See vendor/README.md.
-import { auditEngine } from './core.js'
+import type { bind } from '../wasm.js'
 import type { ExecDecodeResult } from '../exec.js'
 import {
   asObject,
@@ -13,6 +13,8 @@ import {
 } from './record-utils.js'
 import { toolCallInput } from './tool-record.js'
 import type { RequestActivity, SessionActivity, TraceEvent, TraceKind } from './types.js'
+
+type Page = ReturnType<typeof bind>['trajectoryPage']
 
 function preview(value: string) {
   return value.slice(0, 360).replace(/\s+/g, ' ').trim()
@@ -100,7 +102,7 @@ const tags = {
 }
 const none = 0xffffffff
 
-function planTrace(rows: RecordEnvelope[], { tools, requests }: SessionActivity) {
+function planTrace(rows: RecordEnvelope[], { tools, requests }: SessionActivity, trajectoryPage: Page) {
   const keys = new Map<string, number>(),
     turns = new Map<string, number>(),
     names: string[] = []
@@ -114,7 +116,6 @@ function planTrace(rows: RecordEnvelope[], { tools, requests }: SessionActivity)
     }
     return i
   }
-  const { trajectoryPage } = auditEngine()
   let page = trajectoryPage(),
     pos = 0
   let step = 0,
@@ -163,9 +164,10 @@ function planTrace(rows: RecordEnvelope[], { tools, requests }: SessionActivity)
 export function buildTrajectory(
   rows: RecordEnvelope[],
   activity: SessionActivity,
-  decoded: Map<string, ExecDecodeResult>
+  decoded: Map<string, ExecDecodeResult>,
+  trajectoryPage: Page
 ) {
-  const { nodes, names } = planTrace(rows, activity)
+  const { nodes, names } = planTrace(rows, activity, trajectoryPage)
   const events: TraceEvent[] = []
   const eventIds = new Map<string, string>()
   const nestedInputs = new Map<string, unknown>()

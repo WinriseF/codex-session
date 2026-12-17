@@ -867,3 +867,21 @@ test('image ranges validate across pages and reset after invalid lines', async (
     2 * Buffer.byteLength(JSON.stringify(history))
   )
 })
+
+test('paged joins handle a result before its call across a marker-only page', async () => {
+  const input = bytes(
+    context,
+    result('later', { exit_code: 0, output: 'from previous page' }),
+    ...Array.from({ length: 2050 }, () => item('reasoning', {})),
+    call('exec_command', 'later', { cmd: 'echo later' }),
+    step
+  )
+  const { result: r } = await analyzeDetail(input, { shell: false })
+  assert.equal(r.activity.requests[0].reasoningItemCount, 2050)
+  assert.equal(r.processes[0].output, 'from previous page')
+  assert.equal(r.processes[0].status, 'completed')
+  assert.deepEqual(
+    r.activity.tools[0].sourceRefs.map((x) => x.line),
+    [2053, 2]
+  )
+})

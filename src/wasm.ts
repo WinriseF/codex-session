@@ -12,6 +12,8 @@ import {
   type WasmSource
 } from './types.js'
 
+const encoder = new TextEncoder()
+
 type PageWriter = (len: number, first: number, last: number) => number
 
 interface Binding {
@@ -26,6 +28,7 @@ interface Binding {
   trajectory_v1?(len: number, last: number): number
   audit_v1?: PageWriter
   timeline_v1?: PageWriter
+  timeline_v2?: PageWriter
   begin_trace?(len: number, max: number): number
   begin_headers_v3?(compaction: number): number
   begin_detail?(samples: number, diagnostics: number): number
@@ -196,6 +199,7 @@ type DetailRow = {
   sub?: string | null
 }
 
+export type DetailJob = { consume: DetailPage; completed?: ReturnType<typeof bind> }
 export type DetailPage = (data: Uint8Array | undefined, rows: DetailRow[]) => void
 export function bind(
   module: WebAssembly.Module,
@@ -295,9 +299,8 @@ export function bind(
   function nextSteps(): Step[] | undefined {
     if (wasm.begin_v2) return readResult<Step[]>(wasm.next_steps!())
   }
-  const encoder = mode === 'database' ? new TextEncoder() : undefined
   function command<T>(value: unknown): T {
-    const bytes = encoder!.encode(JSON.stringify(value))
+    const bytes = encoder.encode(JSON.stringify(value))
     if (bytes.length > capacity) throw new SessionError('RESOURCE_LIMIT')
     new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes)
     return readResult<T>(wasm.database_v1!(bytes.length)) as T
@@ -308,7 +311,7 @@ export function bind(
     let pos = 0
     for (;;) {
       const page = new Uint8Array(wasm.memory.buffer, ptr, capacity)
-      const { read, written } = encoder!.encodeInto(text.slice(pos), page)
+      const { read, written } = encoder.encodeInto(text.slice(pos), page)
       if (!read && pos < text.length) throw new SessionError('WASM_INIT')
       const first = pos === 0
       pos += read
@@ -360,12 +363,13 @@ export function bind(
     if (data) new Uint8Array(wasm.memory.buffer, ptr, data.length).set(data)
     return readResult<T>(wasm.media_v1(data?.length ?? 0, +first, +!data, +images))
   }
-  const timeline = <T>(message: unknown) => send<T>(wasm.timeline_v1, JSON.stringify(message))
+  const timelineEntry = wasm.timeline_v2 ?? wasm.timeline_v1
+  const timeline = <T>(message: unknown) => send<T>(timelineEntry, JSON.stringify(message))
   const audit = <T>(message: unknown) => send<T>(wasm.audit_v1, JSON.stringify(message))
   // Send complete JSON tokens so mixed Unicode doesn't widen a whole session
   // into one UTF-16 string. Only the final page may commit the command.
   function analyzeEvents<T>(events: string[], samples: unknown[], detail = false) {
-    const entry = wasm.timeline_v1
+    const entry = timelineEntry
     if (!entry) throw new SessionError('WASM_INIT')
     const prefix = '{"analyze":{"detail":' + detail + ',"events":['
     const batch = 1024
@@ -396,6 +400,7 @@ export function bind(
     trajectoryPage,
     searchField,
     analyzeEvents,
+    eventPage: (events: string[]) => send<void>(wasm.timeline_v2, '{"eventPage":[' + events.join(',') + ']}'),
     archive,
     media,
     mediaText,

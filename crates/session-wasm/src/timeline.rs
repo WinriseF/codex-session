@@ -3,7 +3,7 @@ use codex_session_core::{
     Error,
     timeline::{
         File, Filter, Order, Timeline,
-        activity::{Event, Sample, analyze},
+        activity::{Event, Sample, analyze_pages},
     },
 };
 use serde::Deserialize;
@@ -12,6 +12,7 @@ use std::cell::RefCell;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum Command {
+    EventPage(Vec<Event>),
     Analyze {
         events: Vec<Event>,
         samples: Vec<Sample>,
@@ -35,13 +36,16 @@ enum Command {
 struct State {
     pending: Vec<u8>,
     store: Timeline,
+    pages: Vec<Vec<Event>>,
+    staged_bytes: usize,
+    event_count: usize,
 }
 thread_local! {static STATE:RefCell<State>=RefCell::new(State::default());}
 
 // Commands can exceed the 64 KiB input page. No mutation until the complete
 // message has been decoded and validated. Each instance has its own store.
 #[unsafe(no_mangle)]
-pub extern "C" fn timeline_v1(len: usize, first: bool, last: bool) -> i32 {
+pub extern "C" fn timeline_v2(len: usize, first: bool, last: bool) -> i32 {
     respond(|bridge| {
         STATE.with_borrow_mut(|state| {
             let Some((cmd, size)) =
@@ -51,12 +55,32 @@ pub extern "C" fn timeline_v1(len: usize, first: bool, last: bool) -> i32 {
             };
             let out = &mut bridge.output;
             match cmd {
+                Command::EventPage(events) => {
+                    // Account for the original array separator, excluding the
+                    // private page envelope. A failed task drops its instance.
+                    state.staged_bytes += size.saturating_sub(r#"{"eventPage":[]}"#.len()) + 1;
+                    state.event_count += events.len();
+                    if events.is_empty()
+                        || state.event_count > 250_000
+                        || state.staged_bytes > 64 << 20
+                    {
+                        return Err(Error::Limit);
+                    }
+                    state.pages.push(events);
+                }
                 Command::Analyze {
                     events,
                     samples,
                     detail,
                 } => {
-                    let mut result = analyze(events, samples)?;
+                    let mut pages = std::mem::take(&mut state.pages);
+                    state.event_count = 0;
+                    if std::mem::take(&mut state.staged_bytes) + size > 64 << 20 {
+                        return Err(Error::Limit);
+                    }
+                    pages.push(events);
+                    let mut result = analyze_pages(&pages, samples)?;
+                    drop(pages);
                     if detail {
                         result.omit_executions();
                     }

@@ -357,8 +357,14 @@ impl<'a> Tools<'a> {
 }
 
 pub fn analyze(events: Vec<Event>, samples: Vec<Sample>) -> Result<Analysis, Error> {
+    analyze_pages(&[events], samples)
+}
+
+/// Pages are already ordered by source sequence. Keep references stable for
+/// pending out-of-order results without flattening the event storage.
+pub fn analyze_pages(pages: &[Vec<Event>], samples: Vec<Sample>) -> Result<Analysis, Error> {
     use Kind::*;
-    if events.len() > 250_000 || samples.len() > 100_000 {
+    if pages.iter().map(Vec::len).sum::<usize>() > 250_000 || samples.len() > 100_000 {
         return Err(Error::Limit);
     }
     let mut tools = Tools::default();
@@ -367,7 +373,7 @@ pub fn analyze(events: Vec<Event>, samples: Vec<Sample>) -> Result<Analysis, Err
     let mut current = None;
     let mut segments = HashMap::<Option<&str>, Option<i64>>::new();
     let mut requests = Vec::with_capacity(samples.len());
-    let mut events_iter = events.iter().peekable();
+    let mut events_iter = pages.iter().flatten().peekable();
     let mut request_index =
         HashMap::<Option<&str>, Vec<(u64, usize, Option<i64>, Option<i64>)>>::new();
     let mut id_bytes = 0usize;

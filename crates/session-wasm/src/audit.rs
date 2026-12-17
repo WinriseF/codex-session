@@ -34,6 +34,7 @@ enum Command {
     Preset(bool, Vec<(u32, Vec<archive::Rule>)>),
     Links(Vec<archive::Link>, Vec<archive::Link>),
     Breakdown(u64, Vec<archive::Size>),
+    ToolPage(Vec<tools::Fact>, Vec<tools::Marker>),
     Tools(Vec<tools::Fact>, Vec<tools::Marker>),
     Classify(String),
     Subcommand(command::Invocation),
@@ -48,6 +49,9 @@ struct State {
     search: Option<Search>,
     scan: archive::Scan,
     pending: Vec<u8>,
+    tool_pages: Vec<Vec<tools::Fact>>,
+    markers: Vec<tools::Marker>,
+    tool_bytes: usize,
     trace: trajectory::Planner,
     trace_bytes: usize,
 }
@@ -57,7 +61,7 @@ thread_local! {static STATE:RefCell<State>=RefCell::new(State::default());}
 pub extern "C" fn audit_v1(len: usize, first: bool, last: bool) -> i32 {
     respond(|bridge| {
         STATE.with_borrow_mut(|state| {
-            let Some((cmd, _)) =
+            let Some((cmd, size)) =
                 super::receive::<Command>(bridge, &mut state.pending, len, first, last)?
             else {
                 return Ok(());
@@ -92,7 +96,37 @@ pub extern "C" fn audit_v1(len: usize, first: bool, last: bool) -> i32 {
                 }
                 Command::Links(a, b) => write_json(out, &archive::compare_links(a, b)),
                 Command::Breakdown(size, rows) => write_json(out, &archive::breakdown(size, rows)?),
-                Command::Tools(facts, markers) => write_json(out, &tools::analyze(facts, markers)?),
+                Command::ToolPage(facts, markers) => {
+                    // Preserve the original 64 MiB budget across pages, excluding
+                    // page wrappers and counting only separators between arrays.
+                    if facts.is_empty() && markers.is_empty() {
+                        return Err(Error::Limit);
+                    }
+                    state.tool_bytes += size.saturating_sub(r#"{"toolPage":[[],[]]}"#.len())
+                        + usize::from(!facts.is_empty() && !state.tool_pages.is_empty())
+                        + usize::from(!markers.is_empty() && !state.markers.is_empty());
+                    if state.tool_bytes > 64 << 20 {
+                        return Err(Error::Limit);
+                    }
+                    if !facts.is_empty() {
+                        state.tool_pages.push(facts);
+                    }
+                    state.markers.extend(markers);
+                }
+                Command::Tools(facts, markers) => {
+                    let mut pages = std::mem::take(&mut state.tool_pages);
+                    let mut all = std::mem::take(&mut state.markers);
+                    let separators = usize::from(!facts.is_empty() && !pages.is_empty())
+                        + usize::from(!markers.is_empty() && !all.is_empty());
+                    if std::mem::take(&mut state.tool_bytes) + size + separators > 64 << 20 {
+                        return Err(Error::Limit);
+                    }
+                    pages.push(facts);
+                    all.extend(markers);
+                    let graph = tools::analyze_pages(&pages, all)?;
+                    drop(pages);
+                    write_json(out, &graph)
+                }
                 Command::Classify(name) => write_json(out, &command::classify(&name)),
                 Command::Subcommand(inv) => write_json(out, &inv.subcommand()),
                 Command::Tokenize(s, d) => {

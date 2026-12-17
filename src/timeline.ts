@@ -1,5 +1,5 @@
 import { filter as baseFilter, key, page } from './database.js'
-import { bind, limit, loadModule, type DetailPage } from './wasm.js'
+import { bind, limit, loadModule, type DetailJob } from './wasm.js'
 import { check, combineSignals, createScheduler, pump } from './input.js'
 import {
   SessionError,
@@ -405,7 +405,7 @@ export async function createTimeline(options: TimelineOptions = {}) {
 }
 
 /** @internal The audit entry consumes detail headers during timeline analysis. */
-export async function openTimeline(options: TimelineOptions, detail?: DetailPage) {
+export async function openTimeline(options: TimelineOptions, detail?: DetailJob) {
   const module = await loadModule(options, true)
   if (options.decodeExec === undefined) {
     try {
@@ -419,7 +419,8 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailPage
       .filter((e) => e.kind === 'function')
       .map((e) => e.name)
   )
-  if (!exports.has('timeline_v1') || !exports.has('begin_events')) throw new SessionError('WASM_INIT')
+  if ((!exports.has('timeline_v1') && !exports.has('timeline_v2')) || !exports.has('begin_events'))
+    throw new SessionError('WASM_INIT')
   let store: ReturnType<typeof bind> | undefined = bind(module, {}, 'database')
   const life = new AbortController()
   function command<T>(message: unknown): T {
@@ -440,6 +441,10 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailPage
       weight = 0
     const controller = new AbortController()
     const events: string[] = []
+    // One-shot readers own the staging instance. Live tails must still be
+    // able to undo the last provisional record and replay earlier evidence.
+    const stage = !live && exports.has('timeline_v2')
+    let staged = 0
     const stats = { truncatedFields: 0, execCount: 0, opaqueExecs: 0 }
     let parser: ReturnType<typeof bind> | undefined = bind(
       module,
@@ -451,11 +456,16 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailPage
           const encoded = JSON.stringify(event)
           weight += encoded.length
           if (weight > 48 * 1024 ** 2) throw new SessionError('RESOURCE_LIMIT')
+          if (stage && events.length === 1024) {
+            parser!.eventPage(events)
+            staged += events.length
+            events.length = 0
+          }
           events.push(encoded)
         }
-        if (events.length > 250000) throw new SessionError('RESOURCE_LIMIT')
+        if (staged + events.length > 250000) throw new SessionError('RESOURCE_LIMIT')
       },
-      detail
+      detail?.consume
     )
     function release() {
       parser = undefined
@@ -525,7 +535,7 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailPage
             output: s.usage.output
           }))
           if (!store) throw new SessionError('DISPOSED')
-          const analysis = store.analyzeEvents<
+          const analysis = (stage ? reader : store).analyzeEvents<
             Omit<TimelineAnalysis, 'summary' | 'sizeBytes' | 'truncatedFields' | 'execCount' | 'opaqueExecs'>
           >(events, samples, !!detail)
           const answer = { ...analysis, ...stats, summary, sizeBytes: size + scheduler.sourceBytes }
@@ -540,6 +550,9 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailPage
           }
           size = answer.sizeBytes
           offset = scheduler.bytesRead
+          // A one-shot detail import can reuse the reader's linear memory
+          // after all events, steps and the summary have been consumed.
+          if (detail && !live) detail.completed = reader
           return answer
         } catch (e) {
           release()

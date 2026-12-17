@@ -7,7 +7,7 @@ import type { PriceCatalog } from './api-cost.js'
 import { openTimeline } from '../timeline.js'
 import { SessionError, type Options, type Input, type TimelineAnalysis } from '../index.js'
 import { describe } from '../compression.js'
-import { limit } from '../wasm.js'
+import { limit, type DetailJob } from '../wasm.js'
 import { detailCollector } from './projection.js'
 import { detailSink } from './stream.js'
 import type { RecordEnvelope } from './record-utils.js'
@@ -80,7 +80,8 @@ async function readDetail(input: Input, options: StreamOptions, parts?: Blob[]) 
   )
   const { visit, memo, decodeExec } = detailCollector(records)
   const sink = detailSink(visit, options.maxRecordBytes, parts)
-  const db = await openTimeline({ decodeExec }, sink.consume)
+  const job: DetailJob = { consume: sink.consume }
+  const db = await openTimeline({ decodeExec }, job)
   const analysis = await db
     .analyze({ ...source, maxDecodedBytes }, { signal, onProgress, maxDiagnostics: 1024 })
     .finally(() => {
@@ -90,7 +91,8 @@ async function readDetail(input: Input, options: StreamOptions, parts?: Blob[]) 
   const size = analysis.sizeBytes
   const file = source.input instanceof File ? source.input : undefined
   if (file && size !== file.size) throw new SessionError('INPUT_READ')
-  return finishDetail(records, analysis, options, memo, {
+  if (!job.completed) throw new SessionError('WASM_RUNTIME')
+  return finishDetail(records, analysis, options, memo, job.completed, {
     name: options.name ?? file?.name ?? '',
     lastModified: options.lastModified ?? file?.lastModified ?? 0,
     size
@@ -102,6 +104,7 @@ async function finishDetail(
   analysis: TimelineAnalysis,
   options: DetailOptions,
   memo: Parameters<typeof parseCodexSession>[3],
+  task: Parameters<typeof parseCodexSession>[4],
   file: { name: string; size: number; lastModified: number }
 ) {
   const { signal } = options
@@ -115,7 +118,8 @@ async function finishDetail(
     },
     records,
     analysis,
-    memo
+    memo,
+    task
   )
   records.length = 0
   if (options.shell !== false && result.processes.length) {

@@ -547,12 +547,17 @@ impl State {
     }
 }
 pub fn analyze(facts: Vec<Fact>, markers: Vec<Marker>) -> Result<Graph, Error> {
+    analyze_pages(&[facts], markers)
+}
+
+/// Borrow the source pages until the last pending result has been resolved.
+pub fn analyze_pages(pages: &[Vec<Fact>], markers: Vec<Marker>) -> Result<Graph, Error> {
     let mut markers = markers.into_iter().peekable();
     let mut segments = HashMap::<Option<Id>, Segment>::new();
     let mut state = State::default();
     let mut pending: IndexMap<Id, Vec<&Fact>> = IndexMap::new();
     let mut links = 0usize;
-    for e in &facts {
+    for e in pages.iter().flatten() {
         if e.children.len() > 128
             || e.seq == 0
             || (!matches!(e.kind, Kind::Call) && !e.children.is_empty())

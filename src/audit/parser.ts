@@ -6,7 +6,7 @@ import { durationObjectMs, eventStatus } from './activity-analysis.js'
 import { FileEvidenceCollector } from './file-evidence.js'
 import type { TimelineAnalysis } from '../timeline.js'
 import { adapt } from './adapt.js'
-import { auditTask } from './core.js'
+import type { bind } from '../wasm.js'
 import { commandInput, renderProcess, type Command, type ProcessLink } from './process-tracker.js'
 import { asBoolean, asObject, asString, recordPayload, type RecordEnvelope } from './record-utils.js'
 import {
@@ -67,7 +67,8 @@ export function parseCodexSession(
   source: Omit<SessionSource, 'recordCount'>,
   rows: RecordEnvelope[],
   analysis: TimelineAnalysis,
-  memo: Map<string, { source: string; batch: ExecDecodeResult }>
+  memo: Map<string, { source: string; batch: ExecDecodeResult }>,
+  engine: ReturnType<typeof bind>
 ): SessionParseResult {
   const { meta, tokenUsage, performance, warnings } = adapt(analysis, rows)
   // The private detail path owns this analysis. The public result contains
@@ -77,6 +78,7 @@ export function parseCodexSession(
   const files = new FileEvidenceCollector()
   const decoded = new Map<string, ExecDecodeResult>()
   const facts: unknown[] = []
+  const task = engine.audit
   const descriptions = new Map<number, Descriptor>()
   const results = new Map<number, ReturnType<typeof parseToolResult>>()
   const ids = new Map<string, number>()
@@ -123,6 +125,10 @@ export function parseCodexSession(
     }
   }
   for (const { record, sourceRef, sequence: seq, parseError } of rows) {
+    if (facts.length + markers.length >= 1024) {
+      task({ toolPage: [facts, markers] })
+      facts.length = markers.length = 0
+    }
     if (!record) {
       diagnostic(
         seq,
@@ -253,7 +259,7 @@ export function parseCodexSession(
     })
   }
   memo.clear()
-  const graph = auditTask()<Graph>({ tools: [facts, markers] })
+  const graph = task<Graph>({ tools: [facts, markers] })
   facts.length = markers.length = 0
   ids.clear()
   const descriptor = (t: Link) => {
@@ -383,7 +389,7 @@ export function parseCodexSession(
     performance,
     activity,
     processes,
-    trajectory: buildTrajectory(rows, activity, decoded),
+    trajectory: buildTrajectory(rows, activity, decoded, engine.trajectoryPage),
     fileAudit: files.result(),
     diagnostics: diagnostics.concat(warnings)
   }

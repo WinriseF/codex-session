@@ -89,8 +89,13 @@ pub extern "C" fn begin_trace(len: usize, max: usize) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn begin_headers() -> *const u8 {
-    start(Mode::Headers(Box::new(Reader::headers())), true)
+pub extern "C" fn begin_headers(compaction: bool) -> *const u8 {
+    let reader = if compaction {
+        Reader::compaction_headers()
+    } else {
+        Reader::headers()
+    };
+    start(Mode::Headers(Box::new(reader)), true)
 }
 
 #[unsafe(no_mangle)]

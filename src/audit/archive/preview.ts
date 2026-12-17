@@ -5,6 +5,7 @@ import {
   asString,
   extractText,
   recordPayload,
+  type ScanImages,
   type CodexRecord
 } from '../record-utils.js'
 import { isResponseToolCallType, isResponseToolOutputType } from '../tool-record.js'
@@ -31,28 +32,31 @@ function shortText(value: string, limit = 320) {
   return normalized.length > limit ? `${normalized.slice(0, limit)}…` : normalized
 }
 
-function valuePreview(value: unknown, depth = 0): string {
+function valuePreview(value: unknown, images?: ScanImages, depth = 0): string {
   if (value == null || depth > 2) return ''
-  if (typeof value === 'string') return shortText(value)
+  if (typeof value === 'string') {
+    const image = images?.get(value)
+    return image ? '[内嵌媒体 ' + image.type + ']' : shortText(value)
+  }
   if (typeof value === 'number' || typeof value === 'boolean') return String(value)
   if (Array.isArray(value))
     return shortText(
       value
         .slice(0, 4)
-        .map((item) => valuePreview(item, depth + 1))
+        .map((item) => valuePreview(item, images, depth + 1))
         .filter(Boolean)
         .join(' · ')
     )
   const object = asObject(value)
   if (!object) return ''
   for (const key of ['text', 'message', 'content', 'output', 'cmd', 'command', 'query', 'path']) {
-    const text = valuePreview(object[key], depth + 1)
+    const text = valuePreview(object[key], images, depth + 1)
     if (text) return text
   }
   return shortText(
     Object.entries(object)
       .slice(0, 5)
-      .map(([key, child]) => `${key}: ${valuePreview(child, depth + 1) || '…'}`)
+      .map(([key, child]) => `${key}: ${valuePreview(child, images, depth + 1) || '…'}`)
       .join(' · ')
   )
 }
@@ -110,7 +114,7 @@ export function recordLabel(record: CodexRecord, kind: SessionCompressionRecordK
   return labels[kind]
 }
 
-export function recordPreview(record: CodexRecord, kind: SessionCompressionRecordKind) {
+export function recordPreview(record: CodexRecord, kind: SessionCompressionRecordKind, images?: ScanImages) {
   const payload = recordPayload(record)
   if (kind === 'user' || kind === 'assistant' || kind === 'system' || kind === 'developer')
     return shortText(extractText(payload.content ?? payload.message)) || '空消息'
@@ -129,7 +133,7 @@ export function recordPreview(record: CodexRecord, kind: SessionCompressionRecor
     )
   if (kind === 'tool-result')
     return (
-      valuePreview(payload.output ?? payload.result) ||
+      valuePreview(payload.output ?? payload.result, images) ||
       asString(payload.call_id) ||
       asString(payload.id) ||
       '无结果正文'
@@ -144,7 +148,7 @@ export function recordPreview(record: CodexRecord, kind: SessionCompressionRecor
     return (
       [asString(payload.cwd), asString(payload.model), asString(payload.turn_id), asString(payload.id)]
         .filter(Boolean)
-        .join(' · ') || valuePreview(payload)
+        .join(' · ') || valuePreview(payload, images)
     )
   }
   if (kind === 'compaction')
@@ -152,7 +156,7 @@ export function recordPreview(record: CodexRecord, kind: SessionCompressionRecor
       shortText(extractText(payload.message ?? payload.summary)) ||
       `replacement_history ${Array.isArray(payload.replacement_history) ? payload.replacement_history.length : 0} 项`
     )
-  return valuePreview(payload) || '无可预览正文'
+  return valuePreview(payload, images) || '无可预览正文'
 }
 
 function formatByteLabel(bytes: number) {

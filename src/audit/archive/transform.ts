@@ -102,7 +102,7 @@ function transform(
 ) {
   const payload = recordPayload(record)
   const media: ArchiveMedia[] = []
-  const retained = new Set(keep)
+  const retained = keep?.length ? new Set(keep) : undefined
   let mediaBytes = 0,
     longest = 0,
     sensitive = false
@@ -124,7 +124,7 @@ function transform(
       bytes <= 16 * 1024 * 1024
     )
       preview = /^data:/i.test(value) ? value : 'data:' + type + ';base64,' + value
-    return rules.includes('inline-media') && !retained.has(index)
+    return rules.includes('inline-media') && !retained?.has(index)
       ? '[内嵌媒体已裁剪：' + type + '，原始 ' + bytes + ' 字节]'
       : value
   }
@@ -142,11 +142,12 @@ function transform(
       // Never mask or truncate bytes inside an attachment, even in a mixed text field.
       let cursor = 0,
         prefix = ''
-      for (const match of value.matchAll(dataUri)) {
-        if (match[0].length === value.length) return attachment(value, match[1])
-        prefix += redact(value.slice(cursor, match.index)) + attachment(match[0], match[1], false)
-        cursor = match.index + match[0].length
-      }
+      if (/data:/i.test(value))
+        for (const match of value.matchAll(dataUri)) {
+          if (match[0].length === value.length) return attachment(value, match[1])
+          prefix += redact(value.slice(cursor, match.index)) + attachment(match[0], match[1], false)
+          cursor = match.index + match[0].length
+        }
       if (cursor) return prefix + redact(value.slice(cursor))
       const text = redact(value)
       if (output && outputFields.has(key)) {
@@ -196,10 +197,11 @@ export function rewriteRecord(
   row: Entry,
   rules: Rule[],
   options: OutputOptions,
-  keep?: number[]
+  keep?: number[],
+  images?: ScanImages
 ) {
   const payload = rules.some((r) => ['inline-media', 'tool-outputs', 'redact'].includes(r))
-    ? processRecord(record, { rules, options, keep }).next
+    ? transform(record, { rules, options, keep }, undefined, images).next
     : { ...recordPayload(record) }
   if (rules.includes('compaction-history')) delete payload.replacement_history
   if (rules.includes('event-messages')) delete payload.message

@@ -1,6 +1,7 @@
 import { limit, type DetailPage } from '../wasm.js'
 import { SessionError, type IndexRecord } from '../types.js'
-import { parseBody, parseScan, type RecordEnvelope } from './record-utils.js'
+import type { RecordEnvelope } from './record-utils.js'
+import { parseBody, parseScan } from './images.js'
 import { projectDetailRecord } from './projection.js'
 
 // Browser Web IDL may reject resizable views in TextDecoder and Blob.
@@ -14,6 +15,7 @@ export type Header = IndexRecord & {
   timestamp: string | null
   payloadType: string | null
   role?: string | null
+  history?: [number, number]
 }
 function needsBody(r: Pick<Header, 'type' | 'payloadType'>) {
   return (
@@ -67,6 +69,7 @@ export function recordSink(
     for (const row of rows ?? []) {
       const { sequence, line, byteStart, byteEnd, lineEnd, type, payloadType, timestamp } = row
       const e: RecordEnvelope = { sequence, lineEnd, sourceRef: { line, byteStart, byteEnd } }
+      if (row.history) e.history = row.history
       if (type === null) e.parseError = row.diagnostic
       else if (!wanted(row))
         e.record = { type, timestamp: timestamp ?? undefined, payload: { type: payloadType ?? undefined } }
@@ -82,7 +85,9 @@ export function recordSink(
         }
         const view = direct ? (bytes as Uint8Array<ArrayBuffer>) : fixed(bytes)
         const record =
-          mode === 'scan' ? parseScan(view, decoder, e, type) : parseBody(view, decoder, type, payloadType)
+          mode === 'scan'
+            ? parseScan(view, decoder, e, type, payloadType)
+            : parseBody(view, decoder, type, payloadType)
         e.record = mode === 'detail' ? projectDetailRecord(record, bytes.length) : record
       }
       visit(e)

@@ -1,5 +1,6 @@
 // Adapted from the MIT reference. See vendor/README.md.
-import type { CodexRecord } from '../record-utils.js'
+import { projectImages, withImages } from '../images.js'
+import { recordPayload, type CodexRecord } from '../record-utils.js'
 import type {
   SessionCompressionScan,
   SessionCompressionRecord as Entry,
@@ -8,6 +9,7 @@ import type {
   TraceEvent
 } from '../types.js'
 import { messageText } from '../trajectory.js'
+import { historyRange } from './scan.js'
 import { rewriteRecord, withoutInlineMedia } from './transform.js'
 import { dropRules, type OutputOptions, type Plan } from './rules.js'
 
@@ -16,6 +18,40 @@ export type CachedEdit = { key: string; body: Blob | null }
 export type Prepared = { blob: Blob; report: SessionCompressionReport; sizes: Map<number, number> }
 export async function readRow(file: Blob, row: Entry) {
   return file.slice(row.ref.byteStart, row.ref.byteEnd).text()
+}
+
+const decoder = new TextDecoder()
+async function editedBody(
+  file: File,
+  row: Entry,
+  selected: Rule[],
+  options: OutputOptions,
+  keep?: number[],
+  signal?: AbortSignal
+) {
+  // Preserve both brackets, and keep the complete row when individual
+  // media selections depend on the original attachment indices.
+  const range = !keep?.length && selected.includes('compaction-history') && historyRange(file, row)
+  const { byteStart, byteEnd } = row.ref
+  const source = range
+    ? new Blob([file.slice(byteStart, range[0]), file.slice(range[1], byteEnd)])
+    : file.slice(byteStart, byteEnd)
+  const bytes = new Uint8Array(await source.arrayBuffer())
+  signal?.throwIfAborted()
+  const projected = row.mediaBytes >= 65536 ? projectImages(bytes, decoder) : undefined
+  const images = projected?.images
+  const original: CodexRecord = projected?.record ?? JSON.parse(decoder.decode(bytes))
+  const edited = rewriteRecord(original, row, selected, options, keep, images)
+  const after = JSON.stringify(edited)
+  // Field deletion always changes the object. Avoid a second serialization.
+  if (
+    Object.keys(recordPayload(original)).length === Object.keys(edited.payload).length &&
+    after === JSON.stringify(original)
+  )
+    return
+  const body = images ? withImages(source, after, images) : new Blob([after])
+  if (selected.length === 1 && selected[0] === 'tool-outputs' && body.size >= row.byteSize) return
+  return body
 }
 
 const sources = new WeakMap<Map<number, CachedEdit>, File>()
@@ -65,16 +101,8 @@ export async function prepare(
     if (edit?.key !== key) {
       if (drop) edit = { key, body: null }
       else {
-        const text = await readRow(file, row)
-        signal?.throwIfAborted()
-        const record: CodexRecord = JSON.parse(text)
-        const after = JSON.stringify(rewriteRecord(record, row, selected, options, keep.get(seq)))
-        const body = new Blob([after])
-        // A threshold or marker must never make a tool result larger.
-        if (
-          after === JSON.stringify(record) ||
-          (selected.length === 1 && selected[0] === 'tool-outputs' && body.size >= row.byteSize)
-        ) {
+        const body = await editedBody(file, row, selected, options, keep.get(seq), signal)
+        if (!body) {
           cache.delete(seq)
           continue
         }

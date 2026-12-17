@@ -29,6 +29,9 @@ pub struct Record {
     pub diagnostic: Option<&'static str>,
     #[serde(skip)]
     timestamp: Option<String>,
+    /// Absolute half-open range inside replacement_history array brackets.
+    #[serde(skip)]
+    pub history: Option<(u64, u64)>,
     #[serde(skip)]
     fields: FieldValue,
     #[serde(skip)]
@@ -69,6 +72,10 @@ impl Reader {
 
     pub fn headers() -> Self {
         Self::with_selection(Selection::Headers)
+    }
+
+    pub fn compaction_headers() -> Self {
+        Self::with_selection(Selection::Compaction)
     }
 
     pub(crate) fn with_selection(selection: Selection) -> Self {
@@ -131,7 +138,7 @@ impl Reader {
             self.cr = *last == b'\r';
             self.offset += bytes.len() as u64;
             if self.invalid.is_none() {
-                self.invalid = self.projection.push(bytes).err();
+                self.invalid = self.projection.push(bytes, self.offset).err();
             }
         }
     }
@@ -159,6 +166,7 @@ impl Reader {
         };
         // Commit the line only after validating its tail, including skipped fields.
         let field_limit = self.projection.field_limit;
+        let history = self.projection.history;
         let fields = invalid.map_or_else(|| self.projection.finish(), Err);
         self.projection.reset();
         match fields {
@@ -166,6 +174,7 @@ impl Reader {
                 location,
                 kind: Some(kind),
                 timestamp,
+                history,
                 fields: payload,
                 payload: OnceLock::new(),
                 diagnostic: field_limit.then_some("JSON_FIELD_LIMIT"),
@@ -180,6 +189,7 @@ impl Reader {
                     location,
                     kind: None,
                     timestamp: None,
+                    history: None,
                     fields: FieldValue::default(),
                     payload: OnceLock::new(),
                     diagnostic: Some(code),
@@ -202,6 +212,35 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compaction_tracks_only_the_last_direct_history_across_fragments() {
+        let raw = br#"{"type":"compacted","payload":{"replacement_history":[1]},"payload":{"replacement_history":[2],"replacement_\u0068istory":[["]"],{"x":[true]}],"nested":{"replacement_history":[4]}}}"#;
+        for width in [1, 3, 16, raw.len()] {
+            let mut reader = Reader::compaction_headers();
+            let base = (1_u64 << 32) - 5;
+            reader.start = base;
+            reader.offset = base;
+            for part in raw.chunks(width) {
+                reader.push(part, |_| panic!("unexpected line break"));
+            }
+            let count = reader.finish(|r| {
+                let (start, end) = r.history.unwrap();
+                assert_eq!(
+                    &raw[(start - base) as usize..(end - base) as usize],
+                    br#"["]"],{"x":[true]}"#
+                )
+            });
+            assert_eq!(count, 1);
+        }
+        let data = br#"{"type":"compacted","payload":{"replacement_history":[0],"replacement_history":null}}
+{"type":"compacted","payload":{"replacement_history":[1]}}!
+{"type":"compacted","payload":{"replacement_history":[2]},"payload":{}}
+"#;
+        let mut reader = Reader::compaction_headers();
+        reader.push(data, |r| assert_eq!(r.history, None));
+        assert_eq!(reader.record_count(), 3);
+    }
 
     #[test]
     fn offsets_do_not_wrap() {

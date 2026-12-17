@@ -72,6 +72,7 @@ pub struct Projection {
     pub(super) selection: Selection,
     pub(super) preserve_headers: bool,
     pub(super) field_limit: bool,
+    pub(super) history: Option<(u64, u64)>,
     stack: Vec<Frame>,
     done: bool,
     kind: FieldValue,
@@ -346,7 +347,7 @@ impl Projection {
         Ok(i + 1)
     }
 
-    pub fn push(&mut self, mut input: &[u8]) -> Result<()> {
+    pub fn push(&mut self, mut input: &[u8], end: u64) -> Result<()> {
         use Phase::*;
         while !input.is_empty() {
             let ch = input[0];
@@ -376,13 +377,40 @@ impl Projection {
             if self.done {
                 return Err(Syntax);
             }
-            let frame = self.stack.last_mut();
+            let mut frame = self.stack.last_mut();
             let phase = frame.as_ref().map_or(Value, |f| f.phase);
+            // Remember only the interior of a validated payload history array.
+            // A duplicate payload or history key supersedes the previous range.
+            if self.selection == Selection::Compaction
+                && phase == Value
+                && let Some(f) = &mut frame
+            {
+                match f.key {
+                    Some("payload") => self.history = None,
+                    Some("replacement_history") => {
+                        let start = end - input.len() as u64;
+                        self.history = (ch == b'[').then_some((start, start));
+                        if ch != b'[' {
+                            f.key = None;
+                        }
+                    }
+                    _ => {}
+                }
+            }
             match (phase, ch) {
                 (ObjectStart | ArrayStart | AfterValue, b'}' | b']') => {
                     let f = self.stack.pop().ok_or(Syntax)?;
                     if f.array != (ch == b']') {
                         return Err(Syntax);
+                    }
+                    if f.array
+                        && let Some((_, stop)) = &mut self.history
+                        && self
+                            .stack
+                            .last()
+                            .is_some_and(|p| p.key == Some("replacement_history"))
+                    {
+                        *stop = end - input.len() as u64 - 1;
                     }
                     self.accept(if f.array && f.scope != Scope::Blocks {
                         FieldValue::Scalar(serde_json::Value::Array(Vec::new()))
@@ -474,6 +502,7 @@ impl Projection {
         self.utf8.clear();
         self.done = false;
         self.field_limit = false;
+        self.history = None;
         self.kind = FieldValue::default();
         self.timestamp = None;
         self.payload = FieldValue::default();

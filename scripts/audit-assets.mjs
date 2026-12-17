@@ -6,6 +6,7 @@ const modules = [
   'command-semantics',
   'core',
   'file-evidence',
+  'images',
   'index',
   'jsonl-reader',
   'parser',

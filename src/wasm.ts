@@ -26,7 +26,7 @@ interface Binding {
   audit_v1?: PageWriter
   timeline_v1?: PageWriter
   begin_trace?(len: number, max: number): number
-  begin_headers?(): number
+  begin_headers?(compaction: number): number
   begin_detail?(samples: number, diagnostics: number): number
   begin_events?(samples: number, diagnostics: number): number
   begin_combined?(samples: number, diagnostics: number): number
@@ -161,7 +161,7 @@ export type DetailPage = (data: Uint8Array | undefined, rows: DetailRow[]) => vo
 export function bind(
   module: WebAssembly.Module,
   options: Options,
-  mode: 'index' | 'inspect' | 'summary' | 'tail' | 'database' | 'events' | 'headers',
+  mode: 'index' | 'inspect' | 'summary' | 'tail' | 'database' | 'events' | 'headers' | 'compaction',
   onEvent?: (row: unknown) => void,
   detail?: DetailPage
 ) {
@@ -171,9 +171,9 @@ export function bind(
   const { maxSamples, maxDiagnostics } = limits(options)
   if (mode === 'database' && typeof wasm.database_v1 !== 'function') throw new SessionError('WASM_INIT')
   function begin() {
-    if (mode === 'headers') {
+    if (mode === 'headers' || mode === 'compaction') {
       if (!wasm.begin_headers) throw new SessionError('WASM_INIT')
-      return wasm.begin_headers()
+      return wasm.begin_headers(+(mode === 'compaction'))
     }
     if (mode === 'events') {
       if (!wasm.begin_events || !wasm.begin_v2) throw new SessionError('WASM_INIT')

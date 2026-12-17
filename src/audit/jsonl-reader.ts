@@ -13,7 +13,7 @@ export async function visitJsonlFile(
   signal?: AbortSignal,
   body?: (row: Header) => boolean
 ) {
-  const headers = bind(await loadModule({}), {}, 'headers')
+  const headers = bind(await loadModule({}), {}, body ? 'headers' : 'compaction')
   const scheduler = createScheduler()
   let diagnosticCount = 0,
     records = 0

@@ -52,12 +52,25 @@ type Fact = {
   context?: (string | undefined)[]
 }
 
+// Bind byte ranges to the original immutable File and row only. A cloned
+// scan or a different File transparently falls back to the full record.
+type Range = { start: number; end: number; interior: [number, number] }
+const histories = new WeakMap<File, WeakMap<Entry, Range>>()
+
+/** @internal */
+export function historyRange(file: File, row: Entry) {
+  const range = histories.get(file)?.get(row)
+  if (range && range.start === row.ref.byteStart && range.end === row.ref.byteEnd) return range.interior
+}
+
 export async function scanSessionCompression(
   file: File,
   progress?: Progress,
   signal?: AbortSignal
 ): Promise<SessionCompressionScan> {
   const rows: Entry[] = []
+  const ranges = histories.get(file) ?? new WeakMap<Entry, Range>()
+  histories.set(file, ranges)
   const names = new Map<string, string>()
   const task = auditTask()
   const ids = new Map<string, number>()
@@ -83,7 +96,7 @@ export async function scanSessionCompression(
   }
   const { diagnosticCount } = await visitJsonlFile(
     file,
-    ({ record, scanImages, sourceRef: ref, lineEnd, sequence, parseError }) => {
+    ({ record, history, scanImages, sourceRef: ref, lineEnd, sequence, parseError }) => {
       const p = record ? recordPayload(record) : {}
       const type = asString(p.type)
       const kind = record ? recordKind(record) : 'invalid'
@@ -111,7 +124,7 @@ export async function scanSessionCompression(
         mediaBytes: 0,
         media: [],
         label: record ? recordLabel(record, kind) : '无法解析',
-        detail: record ? recordPreview(record, kind) : parseError,
+        detail: record ? recordPreview(record, kind, scanImages) : parseError,
         timestamp: record?.timestamp,
         byteSize: fact.size,
         recordType: record?.type,
@@ -156,9 +169,11 @@ export async function scanSessionCompression(
           fact.protected = !!(messageAttachmentCount(p) || row.media.length)
         }
       }
-      // Detach projected strings once. The name lookup can reuse the detached row.
-      const saved = structuredClone(row)
+      // Detach previews that could otherwise retain a large decoded JSON string.
+      const saved = row.byteSize > 8192 ? structuredClone(row) : row
       if (saved.callId !== undefined && saved.toolName) names.set(saved.callId, saved.toolName)
+      if (history && fact.history && history[1] - history[0] >= 65536)
+        ranges.set(saved, { start: ref.byteStart, end: ref.byteEnd, interior: history })
       rows.push(saved)
       batch.push(fact)
       weight += row.byteSize

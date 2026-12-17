@@ -688,3 +688,86 @@ test('preset reuse preserves source order, drop priority and editable results', 
   rows[2].actions = [rows[0].actions.join(',')]
   assert.throws(() => presetPlan(rows, 'deep'), { code: 'RESOURCE_LIMIT' })
 })
+
+test('history removal skips just the validated array on the original file', async () => {
+  const media = 'data:image/png;base64,' + 'A'.repeat(70000)
+  const outside = 'data:image/png;base64,' + 'B'.repeat(71000)
+  const payload = {
+    message: '中文🌳',
+    replacement_history: [[{ image_url: media, text: ']' }]],
+    image_url: outside
+  }
+  const input = bytes(line('compacted', payload))
+  const file = new File([input], 'history.jsonl')
+  const scan = await scanSessionCompression(file)
+  const edits = { plan: new Map([[1, ['compaction-history']]]), keep: new Map(), options: defaults }
+  const full = await prepare(file, structuredClone(scan), edits)
+  let omitted = false
+  file.slice = (start, end) => {
+    const first = input.indexOf(media)
+    if (start < first && end > first) throw Error('discarded history was read')
+    if (end === input.indexOf('[[') + 1) omitted = true
+    return Blob.prototype.slice.call(file, start, end)
+  }
+  const fast = await prepare(file, scan, edits)
+  assert.equal(omitted, true)
+  assert.deepEqual(await fast.blob.arrayBuffer(), await full.blob.arrayBuffer())
+  const body = JSON.parse((await fast.blob.text()).split('\n').at(-1))
+  assert.deepEqual(body.payload, { message: payload.message, image_url: outside })
+  const other = new File([input], 'different.jsonl')
+  let reread = false
+  other.slice = (start, end) => {
+    reread ||= end - start === scan.rows[0].byteSize
+    return Blob.prototype.slice.call(other, start, end)
+  }
+  await prepare(other, scan, edits)
+  assert.equal(reread, true)
+  edits.plan.set(1, ['compaction-history', 'inline-media'])
+  edits.keep.set(1, [1])
+  delete file.slice
+  const kept = await prepare(file, scan, edits)
+  const fallback = await prepare(other, scan, edits)
+  assert.deepEqual(await kept.blob.arrayBuffer(), await fallback.blob.arrayBuffer())
+  assert.deepEqual(JSON.parse((await kept.blob.text()).split('\n').at(-1)), body)
+})
+
+test('metadata-only and selective edits keep exact ASCII images, previews and escaped values', async () => {
+  const a = 'data:image/png;base64,' + 'A'.repeat(70001)
+  const b = 'data:image/jpeg;base64,' + '/'.repeat(70003)
+  const meta = { internal_chat_message_metadata_passthrough: { id: 'test' } }
+  for (const note of ['雪🌳', '\u00000', '\\u00000']) {
+    const blocks = [{ image_url: a }, { image_url: b }, { text: note }]
+    const row = item('function_call_output', { call_id: 'id', output: blocks, ...meta })
+    const input = new File([JSON.stringify(row)], 'media.jsonl')
+    const scan = await scanSessionCompression(input)
+    assert.match(scan.rows[0].detail, /内嵌媒体 image\/png/)
+    assert.equal(scan.rows[0].mediaBytes, a.length + b.length)
+    const edits = { plan: presetPlan(scan.rows, 'audit'), options: defaults, keep: new Map() }
+    const cache = new Map()
+    const output = await prepare(input, scan, edits, cache)
+    const expected = item('function_call_output', { call_id: 'id', output: blocks })
+    assert.equal((await output.blob.text()).split('\n').at(-1), JSON.stringify(expected))
+    edits.plan.set(1, ['internal-metadata', 'inline-media'])
+    edits.keep.set(1, [1])
+    const selective = await prepare(input, scan, edits, cache)
+    const changed = JSON.parse((await selective.blob.text()).split('\n').at(-1))
+    assert.match(changed.payload.output[0].image_url, /已裁剪/)
+    assert.equal(changed.payload.output[1].image_url, b)
+    assert.equal(changed.payload.output[2].text, note)
+  }
+})
+
+test('developer images stay protected from duplicate removal even when repeated', async () => {
+  const make = (c) =>
+    item('message', {
+      role: 'developer',
+      content: [{ type: 'input_image', image_url: 'data:image/png;base64,' + c.repeat(80000) }]
+    })
+  const input = new File([bytes(make('A'), make('B'), make('B'))], 'developer.jsonl')
+  const scan = await scanSessionCompression(input)
+  assert.equal(scan.rules.find((r) => r.id === 'duplicate-records').affectedRecords, 0)
+  assert.deepEqual(
+    scan.rows.map((r) => r.media.length),
+    [1, 1, 1]
+  )
+})

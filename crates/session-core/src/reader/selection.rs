@@ -9,6 +9,7 @@ pub(crate) enum Selection {
     Combined,
     Timeline,
     Headers,
+    Compaction,
     Trace,
 }
 
@@ -88,6 +89,9 @@ impl Scope {
                     | "result"
                     | "data"
             ),
+            Self::Payload if selection == Selection::Compaction => {
+                keys!("type" | "role" | "replacement_history")
+            }
             Self::Payload if selection == Selection::Headers => keys!("type" | "role"),
             Self::Payload => match key {
                 "info" | "usage" | "response_id" | "thread_token_usage"

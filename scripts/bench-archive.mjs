@@ -57,7 +57,7 @@ for (const hash of ['wasm', 'auto']) {
 }
 
 // Count history candidates independently from archive construction.
-const { scanSessionCompression } = await import('../dist/audit/index.js')
+const { scanSessionCompression, defaults, prepare, presetPlan } = await import('../dist/audit/index.js')
 const source = new File([input], 'history.jsonl')
 const started = performance.now()
 const scan = await scanSessionCompression(source)
@@ -69,4 +69,18 @@ assert.equal(
   scan.rules.find((r) => r.id === 'compaction-history').candidateBytes,
   mediaBytes + 3 * Buffer.byteLength('[{"image_url":""}]')
 )
-console.log('History scan', { scanMs, mediaBytes })
+const edits = { plan: presetPlan(scan.rows, 'deep'), keep: new Map(), options: defaults }
+const detached = structuredClone(scan)
+const startEdit = performance.now()
+const fast = await prepare(source, scan, edits)
+const startFull = performance.now()
+const full = await prepare(source, detached, edits)
+const endEdit = performance.now()
+assert.deepEqual(await fast.blob.arrayBuffer(), await full.blob.arrayBuffer())
+assert.equal(fast.report.rewrittenRecords, 3)
+console.log('History scan', {
+  scanMs,
+  mediaBytes,
+  rangeEditMs: startFull - startEdit,
+  fullEditMs: endEdit - startFull
+})

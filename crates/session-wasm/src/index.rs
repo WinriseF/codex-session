@@ -89,6 +89,8 @@ pub(super) fn headers(
         timestamp: Option<&'a str>,
         payload_type: Option<&'a str>,
         role: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        history: Option<(u64, u64)>,
     }
     let next = read_rows(reader, bytes, last, |row| {
         out.push(if out.is_empty() { b'[' } else { b',' });
@@ -97,6 +99,7 @@ pub(super) fn headers(
             out,
             &Header {
                 row: &row,
+                history: row.history,
                 timestamp: row.timestamp(),
                 payload_type: payload["type"].as_str(),
                 role: payload["role"].as_str(),

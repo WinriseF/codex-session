@@ -371,7 +371,8 @@ test('large audit commands span pages and do not mutate a resident timeline', as
   try {
     await db.import([{ sourceId: 'keep', input: raw }])
     const expected = db.query()
-    const loops = 1250
+    // Cross the 2,048-row binary trajectory page and associate a late step.
+    const loops = 2050
     const data = bytes(
       context,
       ...Array.from({ length: loops }, (_, i) => [
@@ -382,6 +383,8 @@ test('large audit commands span pages and do not mutate a resident timeline', as
     )
     const { result: r } = await analyzeDetail(data, { shell: false })
     assert.equal(r.activity.tools.length, loops)
+    assert.equal(r.trajectory.at(-1).tool.callId, 'file-' + (loops - 1))
+    assert.equal(r.trajectory[1].step, r.activity.requests[0])
     assert.equal(r.activity.requests[0].toolCallIds.length, loops)
     assert.equal(r.fileAudit.reads[0].count, loops)
     assert.equal(r.fileAudit.reads[0].occurrences.at(-1).status, 'failed')

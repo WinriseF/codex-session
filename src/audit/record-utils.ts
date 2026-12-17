@@ -37,7 +37,8 @@ export function asBoolean(value: unknown): boolean | undefined {
 
 export function parseJsonObject(value: unknown): UnknownRecord | undefined {
   if (isObject(value)) return value
-  if (typeof value !== 'string') return
+  // Shell and exec source are common. Only an object can replace raw input.
+  if (typeof value !== 'string' || !value.trimStart().startsWith('{')) return
   try {
     return asObject(JSON.parse(value))
   } catch {

@@ -1,5 +1,5 @@
 // Adapted from the MIT reference. See vendor/README.md.
-import { auditTask } from './core.js'
+import { auditEngine } from './core.js'
 import type { ExecDecodeResult } from '../exec.js'
 import {
   asObject,
@@ -85,14 +85,20 @@ function stepLabel(step: RequestActivity) {
   )
 }
 
-type Node = {
-  seq: number
-  turn: number
-  id: number | null
-  pair: number | null
-  tool: number | null
-  step: number | null
+// See trajectory_v1 in session-wasm. The high bit marks event mirrors.
+const tags = {
+  other: 0,
+  start: 1,
+  context: 2,
+  user: 3,
+  assistant: 4,
+  message: 5,
+  compact: 6,
+  error: 7,
+  abort: 8,
+  end: 9
 }
+const none = 0xffffffff
 
 function planTrace(rows: RecordEnvelope[], { tools, requests }: SessionActivity) {
   const keys = new Map<string, number>(),
@@ -108,7 +114,9 @@ function planTrace(rows: RecordEnvelope[], { tools, requests }: SessionActivity)
     }
     return i
   }
-  const plan = []
+  const { trajectoryPage } = auditEngine()
+  let page = trajectoryPage(),
+    pos = 0
   let step = 0,
     tool = 0
   for (const { record, sequence: seq } of rows) {
@@ -119,7 +127,7 @@ function planTrace(rows: RecordEnvelope[], { tools, requests }: SessionActivity)
     const message = record.type === 'response_item' && type === 'message'
     const mirror = event && (type === 'user_message' || type === 'agent_message')
     const role = mirror ? (type === 'user_message' ? 'user' : 'assistant') : asString(p.role)
-    let kind: string = turnBoundary(record.type, type) ?? 'other'
+    let kind: keyof typeof tags = turnBoundary(record.type, type) ?? 'other'
     let key: number | undefined
     if (record.type === 'compacted') kind = 'compact'
     else if (event && type === 'error') kind = 'error'
@@ -135,17 +143,21 @@ function planTrace(rows: RecordEnvelope[], { tools, requests }: SessionActivity)
     while (tool < tools.length && Math.floor(tools[tool].sequence) === seq) tool++
     const request = requests[step]?.sequence === seq ? requests[step] : undefined
     if (first === tool && !request && kind === 'other') continue
-    plan.push({
-      seq,
-      kind,
-      id: intern(asString(p.turn_id)),
-      key,
-      mirror: mirror || undefined,
-      tools: tool === first ? undefined : [first, tool - first],
-      step: request ? [step++, intern(request.turnId)] : undefined
-    })
+    if (pos + 32 > page.byteLength) {
+      page = trajectoryPage(pos)
+      pos = 0
+    }
+    page.setUint32(pos, seq, true)
+    page.setUint32(pos + 4, tags[kind] | (mirror ? 128 : 0), true)
+    page.setUint32(pos + 8, intern(asString(p.turn_id)) ?? none, true)
+    page.setUint32(pos + 12, key ?? none, true)
+    page.setUint32(pos + 16, first, true)
+    page.setUint32(pos + 20, tool - first, true)
+    page.setUint32(pos + 24, request ? step++ : none, true)
+    page.setUint32(pos + 28, intern(request?.turnId) ?? none, true)
+    pos += 32
   }
-  return { nodes: auditTask()<Node[]>({ trajectory: plan }), names }
+  return { nodes: trajectoryPage(pos, true), names }
 }
 
 export function buildTrajectory(
@@ -159,22 +171,27 @@ export function buildTrajectory(
   const nestedInputs = new Map<string, unknown>()
   for (const batch of decoded.values())
     for (const call of batch.calls) nestedInputs.set(call.id, call.input ?? call.inputSource)
-  for (const node of nodes) {
-    const { record, sourceRef } = rows[node.seq - 1]
+  for (let i = 0; i < nodes.byteLength; i += 24) {
+    const seq = nodes.getUint32(i, true),
+      turnId = nodes.getUint32(i + 8, true),
+      pairSeq = nodes.getUint32(i + 12, true),
+      toolIndex = nodes.getUint32(i + 16, true),
+      stepIndex = nodes.getUint32(i + 20, true)
+    const { record, sourceRef } = rows[seq - 1]
     const p = recordPayload(record!),
       type = asString(p.type) ?? ''
-    const step = node.step === null ? undefined : activity.requests[node.step]
+    const step = stepIndex === none ? undefined : activity.requests[stepIndex]
     const event: TraceEvent = {
       id: 'line-' + sourceRef.line,
       kind: 'model',
-      turn: node.turn,
-      turnId: node.id === null ? undefined : names[node.id],
+      turn: nodes.getUint32(i + 4, true),
+      turnId: turnId === none ? undefined : names[turnId],
       timestamp: record!.timestamp,
       preview: '',
       refs: [sourceRef]
     }
-    if (node.tool !== null) {
-      const tool = activity.tools[node.tool]
+    if (toolIndex !== none) {
+      const tool = activity.tools[toolIndex]
       const parent =
         tool.continuationTargetId ?? (tool.parentCallId ? 'tool-' + tool.parentCallId : undefined)
       const input =
@@ -193,7 +210,7 @@ export function buildTrajectory(
       event.refs = tool.sourceRefs
       event.parentId = parent ? eventIds.get(parent) : undefined
       eventIds.set(tool.id, event.id)
-    } else if (step && step.sequence === node.seq) {
+    } else if (step && step.sequence === seq) {
       event.preview = stepLabel(step)
       event.step = step
     } else if (record!.type === 'turn_context') {
@@ -210,8 +227,8 @@ export function buildTrajectory(
         type === 'user_message' ? 'user' : type === 'agent_message' ? 'assistant' : asString(p.role)
       const text = asString(p.preview) ?? ''
       let count = Number(p.attachments) || 0
-      if (node.pair !== null) {
-        const pair = rows[node.pair - 1]
+      if (pairSeq !== none) {
+        const pair = rows[pairSeq - 1]
         if (record!.type === 'event_msg') {
           event.refs.unshift(pair.sourceRef)
           count = Number(recordPayload(pair.record!).attachments) || count

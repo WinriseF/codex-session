@@ -23,6 +23,7 @@ interface Binding {
   media_page_v1?(len: number, first: number): number
   media_v1?(len: number, first: number, last: number, images: number): number
   search_field_v1?(len: number, line: number, last: number): number
+  trajectory_v1?(len: number, last: number): number
   audit_v1?: PageWriter
   timeline_v1?: PageWriter
   begin_trace?(len: number, max: number): number
@@ -311,6 +312,16 @@ export function bind(
     if (json.length > 64 * 1024 ** 2) throw new SessionError('RESOURCE_LIMIT')
     return readResult<T>(writePages(json, entry)) as T
   }
+  // A trajectory owns its instance. Each call may detach the input view.
+  function trajectoryPage(length = 0, last = false) {
+    if (!wasm.trajectory_v1) throw new SessionError('WASM_INIT')
+    if (!last && !length) return new DataView(wasm.memory.buffer, ptr, capacity)
+    const size = wasm.trajectory_v1(length, Number(last))
+    if (size < 0) readResult(size)
+    return last
+      ? new DataView(wasm.memory.buffer, wasm.output(), size)
+      : new DataView(wasm.memory.buffer, ptr, capacity)
+  }
   function searchField(line: number, text: string) {
     const entry = wasm.search_field_v1
     if (!entry) throw new SessionError('WASM_INIT')
@@ -372,6 +383,7 @@ export function bind(
     command,
     timeline,
     audit,
+    trajectoryPage,
     searchField,
     analyzeEvents,
     archive,

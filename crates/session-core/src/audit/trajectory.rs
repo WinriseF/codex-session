@@ -58,23 +58,23 @@ impl Turns {
 
 #[derive(Deserialize)]
 pub struct Row {
-    seq: u32,
-    kind: Kind,
-    id: Option<u32>,
-    key: Option<u32>,
+    pub seq: u32,
+    pub kind: Kind,
+    pub id: Option<u32>,
+    pub key: Option<u32>,
     #[serde(default)]
-    mirror: bool,
-    tools: Option<(u32, u32)>,
-    step: Option<(u32, Option<u32>)>,
+    pub mirror: bool,
+    pub tools: Option<(u32, u32)>,
+    pub step: Option<(u32, Option<u32>)>,
 }
 #[derive(Serialize, Default)]
 pub struct Node {
-    seq: u32,
-    turn: u32,
-    id: Option<u32>,
-    pair: Option<u32>,
-    tool: Option<u32>,
-    step: Option<u32>,
+    pub seq: u32,
+    pub turn: u32,
+    pub id: Option<u32>,
+    pub pair: Option<u32>,
+    pub tool: Option<u32>,
+    pub step: Option<u32>,
 }
 #[derive(Default)]
 struct Segment {
@@ -82,14 +82,26 @@ struct Segment {
     first: Option<usize>,
 }
 
-pub fn plan(rows: Vec<Row>) -> Result<Vec<Node>, crate::Error> {
-    let mut turn = Turns::default();
-    let mut pending: HashMap<u32, Segment> = HashMap::new();
-    let mut turns = HashMap::new();
-    let mut pairs: HashMap<(bool, u32), VecDeque<usize>> = HashMap::new();
-    let mut nodes: Vec<Node> = Vec::with_capacity(rows.len());
-    let mut before: HashMap<usize, Node> = HashMap::new();
-    for r in rows {
+#[derive(Default)]
+pub struct Planner {
+    turn: Turns,
+    pending: HashMap<u32, Segment>,
+    turns: HashMap<u32, u32>,
+    pairs: HashMap<(bool, u32), VecDeque<usize>>,
+    nodes: Vec<Node>,
+    before: HashMap<usize, Node>,
+}
+
+impl Planner {
+    pub fn push(&mut self, r: Row) -> Result<(), crate::Error> {
+        let Self {
+            turn,
+            pending,
+            turns,
+            pairs,
+            nodes,
+            before,
+        } = self;
         let step_id = r.step.and_then(|(_, id)| id);
         let id = r.id.or(step_id);
         let force = turn.number == 0 && (r.tools.is_some() || r.step.is_some())
@@ -173,16 +185,26 @@ pub fn plan(rows: Vec<Row>) -> Result<Vec<Node>, crate::Error> {
             }
         }
         turn.close(r.kind);
+        Ok(())
     }
-    if before.is_empty() {
-        return Ok(nodes);
+
+    /// Late model steps precede the first tool in their segment. Emit in
+    /// order without allocating a second vector of all trajectory nodes.
+    pub fn finish(self) -> impl Iterator<Item = Node> {
+        let mut before = self.before;
+        self.nodes
+            .into_iter()
+            .enumerate()
+            .flat_map(move |(i, node)| before.remove(&i).into_iter().chain(std::iter::once(node)))
     }
-    let mut ordered = Vec::with_capacity(nodes.len() + before.len());
-    for (i, node) in nodes.into_iter().enumerate() {
-        ordered.extend(before.remove(&i));
-        ordered.push(node);
+}
+
+pub fn plan(rows: Vec<Row>) -> Result<Vec<Node>, crate::Error> {
+    let mut planner = Planner::default();
+    for row in rows {
+        planner.push(row)?;
     }
-    Ok(ordered)
+    Ok(planner.finish().collect())
 }
 
 #[cfg(test)]

@@ -34,7 +34,6 @@ enum Command {
     Preset(bool, Vec<(u32, Vec<archive::Rule>)>),
     Links(Vec<archive::Link>, Vec<archive::Link>),
     Breakdown(u64, Vec<archive::Size>),
-    Trajectory(Vec<trajectory::Row>),
     Tools(Vec<tools::Fact>, Vec<tools::Marker>),
     Classify(String),
     Subcommand(command::Invocation),
@@ -49,6 +48,8 @@ struct State {
     search: Option<Search>,
     scan: archive::Scan,
     pending: Vec<u8>,
+    trace: trajectory::Planner,
+    trace_bytes: usize,
 }
 thread_local! {static STATE:RefCell<State>=RefCell::new(State::default());}
 
@@ -91,7 +92,6 @@ pub extern "C" fn audit_v1(len: usize, first: bool, last: bool) -> i32 {
                 }
                 Command::Links(a, b) => write_json(out, &archive::compare_links(a, b)),
                 Command::Breakdown(size, rows) => write_json(out, &archive::breakdown(size, rows)?),
-                Command::Trajectory(rows) => write_json(out, &trajectory::plan(rows)?),
                 Command::Tools(facts, markers) => write_json(out, &tools::analyze(facts, markers)?),
                 Command::Classify(name) => write_json(out, &command::classify(&name)),
                 Command::Subcommand(inv) => write_json(out, &inv.subcommand()),
@@ -132,4 +132,73 @@ pub extern "C" fn search_field_v1(len: usize, line: f64, last: bool) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn media_text_v1(len: usize) -> bool {
     super::BRIDGE.with_borrow(|b| b.input.get(..len).is_some_and(archive::media_text))
+}
+
+// Private little-endian ABI shared with audit/trajectory.ts. Eight u32
+// words per row, six per output node. All optional indices use MAX for None.
+#[unsafe(no_mangle)]
+pub extern "C" fn trajectory_v1(len: usize, last: bool) -> i32 {
+    use trajectory::Kind;
+    respond(|b| {
+        STATE.with_borrow_mut(|s| {
+            let input = b.input.get(..len).ok_or(Error::Limit)?;
+            let (rows, extra) = input.as_chunks::<32>();
+            if !extra.is_empty() || s.trace_bytes + len > 64 << 20 {
+                return Err(Error::Limit);
+            }
+            s.trace_bytes += len;
+            let optional = |x| (x != u32::MAX).then_some(x);
+            for row in rows {
+                let [seq, tag, id, key, start, count, step, turn] = row
+                    .as_chunks::<4>()
+                    .0
+                    .first_chunk::<8>()
+                    .unwrap()
+                    .map(u32::from_le_bytes);
+                let kind = match tag & !0x80 {
+                    0 => Kind::Other,
+                    1 => Kind::Start,
+                    2 => Kind::Context,
+                    3 => Kind::User,
+                    4 => Kind::Assistant,
+                    5 => Kind::Message,
+                    6 => Kind::Compact,
+                    7 => Kind::Error,
+                    8 => Kind::Abort,
+                    9 => Kind::End,
+                    _ => return Err(Error::Limit),
+                };
+                s.trace.push(trajectory::Row {
+                    seq,
+                    kind,
+                    id: optional(id),
+                    key: optional(key),
+                    mirror: tag & 0x80 != 0,
+                    tools: (count != 0).then_some((start, count)),
+                    step: optional(step).map(|n| (n, optional(turn))),
+                })?;
+            }
+            if last {
+                s.trace_bytes = 0;
+                for node in std::mem::take(&mut s.trace).finish() {
+                    if b.output.len() >= 24_000_000 {
+                        return Err(Error::Limit);
+                    }
+                    let fields = [
+                        Some(node.seq),
+                        Some(node.turn),
+                        node.id,
+                        node.pair,
+                        node.tool,
+                        node.step,
+                    ];
+                    for field in fields {
+                        b.output
+                            .extend_from_slice(&field.unwrap_or(u32::MAX).to_le_bytes());
+                    }
+                }
+            }
+            Ok(())
+        })
+    })
 }

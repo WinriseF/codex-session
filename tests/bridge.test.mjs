@@ -168,3 +168,20 @@ test('partial commands and failures cannot leak the previous WASM response', () 
   assert.equal(send('"cat', 1, 0), 0)
   assert.equal(send('alog"', 0, 1), size)
 })
+
+test('compaction checks every byte class in SIMD lanes, scalar tails and full pages', () => {
+  const api = new WebAssembly.Instance(module).exports
+  const ptr = api.begin(0, 1, 1)
+  const page = new Uint8Array(api.memory.buffer, ptr, api.capacity()).fill(65)
+  for (let lane = 0; lane < 31; lane++) {
+    for (let byte = 0; byte < 256; byte++) {
+      page[lane] = byte
+      assert.equal(!!api.media_text_v1(31), /^[a-zA-Z0-9+/=]$/.test(String.fromCharCode(byte)))
+    }
+    page[lane] = 65
+  }
+  page[page.length - 1] = 33
+  assert.equal(api.media_text_v1(page.length - 1), 1)
+  assert.equal(api.media_text_v1(page.length), 0)
+  assert.equal(api.media_text_v1(page.length + 1), 0)
+})

@@ -83,7 +83,7 @@ export async function scanSessionCompression(
   }
   const { diagnosticCount } = await visitJsonlFile(
     file,
-    ({ record, sourceRef: ref, lineEnd, sequence, parseError }) => {
+    ({ record, scanImages, sourceRef: ref, lineEnd, sequence, parseError }) => {
       const p = record ? recordPayload(record) : {}
       const type = asString(p.type)
       const kind = record ? recordKind(record) : 'invalid'
@@ -119,7 +119,10 @@ export async function scanSessionCompression(
         actions: []
       }
       if (record) {
-        const { media, mediaBytes, longest, sensitive, metadataHasMedia, historyBytes } = scanRecord(record)
+        const { media, mediaBytes, longest, sensitive, metadataHasMedia, historyBytes } = scanRecord(
+          record,
+          scanImages
+        )
         row.media = media
         fact.media = media.length
         fact.mediaBytes = row.mediaBytes = mediaBytes

@@ -25,7 +25,7 @@ export async function visitJsonlFile(
     },
     512 * 1024 ** 2,
     body ?? (() => true),
-    body ? 'search' : 'full'
+    body ? 'search' : 'scan'
   )
   const notify = (bytesRead: number) => progress?.({ bytesRead, records, diagnostics: diagnosticCount })
   function feed(bytes?: Uint8Array): undefined {

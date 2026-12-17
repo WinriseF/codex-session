@@ -13,6 +13,7 @@ import {
   analyzeShellProcesses,
   tokenizeCommand,
   verifyCompaction,
+  processRecord,
   scanSessionCompression,
   prepare,
   defaults,
@@ -628,4 +629,46 @@ test('timeline field limits preserve valid detail bodies and still reject malfor
   await assert.rejects(analyzeDetail(input, { shell: false, maxRecordBytes: 1024 }), {
     code: 'RESOURCE_LIMIT'
   })
+})
+
+test('compaction image accounting matches the full transform and never rewrites retained images', async () => {
+  const a = 'data:image/png;base64,' + 'A'.repeat(90000)
+  const b = 'data:image/webp;base64,' + 'B'.repeat(17000)
+  const image = { image_url: a }
+  const second = { image_url: b }
+  const cases = [
+    [image, { nested: [second, { image_url: a + ' tail 🌳' }] }],
+    ['\0' + '0', image, second],
+    [image, '\0' + '0', second],
+    [image, second, { image_url: '\0' + '0' }],
+    [{ image_url: a + '\\' }, second, { image_url: a + '!' }],
+    [image, { image_url: 'data:image/png;charset=binary;base64,' + 'C'.repeat(5000) }]
+  ]
+  for (const history of cases) {
+    const record = line('compacted', { replacement_history: history, message: text })
+    const file = new File([JSON.stringify(record)], 'history.jsonl')
+    const scan = await scanSessionCompression(file)
+    const expected = processRecord(record)
+    assert.deepEqual(scan.rows[0].media, expected.media)
+    assert.equal(scan.rows[0].mediaBytes, expected.mediaBytes)
+    assert.equal(
+      scan.rules.find((r) => r.id === 'compaction-history').candidateBytes,
+      Buffer.byteLength(JSON.stringify(history))
+    )
+    const edits = { plan: new Map([[1, ['inline-media']]]), keep: new Map([[1, [0]]]), options: defaults }
+    const output = await prepare(file, scan, edits)
+    const body = JSON.parse((await output.blob.text()).split('\n').at(-1))
+    assert.deepEqual(
+      body.payload,
+      JSON.parse(JSON.stringify(processRecord(record, { rules: ['inline-media'], keep: [0] }).next))
+    )
+  }
+  const repeated =
+    '{"type":"compacted","payload":{"replacement_history":[{"image_url":"' +
+    a +
+    '","image_url":"' +
+    b +
+    '"}]}}'
+  const scan = await scanSessionCompression(new File([repeated], 'duplicate.jsonl'))
+  assert.deepEqual(scan.rows[0].media, [{ type: 'image/webp', bytes: b.length, history: true }])
 })

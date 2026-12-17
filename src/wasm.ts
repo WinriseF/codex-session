@@ -19,6 +19,7 @@ interface Binding {
   capacity(): number
   begin(index: number, samples: number, diagnostics: number): number
   archive_v1?: PageWriter
+  media_text_v1?(len: number): number
   media_page_v1?(len: number, first: number): number
   media_v1?(len: number, first: number, last: number, images: number): number
   search_field_v1?(len: number, line: number, last: number): number
@@ -282,6 +283,16 @@ export function bind(
     readResult(writePages(text, (len, _, last) => entry(len, line, last)))
   }
   const archive = <T>(message: unknown) => send<T>(wasm.archive_v1, JSON.stringify(message))
+  function mediaText(data: Uint8Array) {
+    if (!wasm.media_text_v1) return false
+    const page = new Uint8Array(wasm.memory.buffer, ptr, capacity)
+    for (let start = 0; start < data.length; start += capacity) {
+      const part = data.subarray(start, start + capacity)
+      page.set(part)
+      if (!wasm.media_text_v1(part.length)) return false
+    }
+    return true
+  }
   function mediaPage(data: Uint8Array, first: boolean) {
     if (!wasm.media_page_v1) throw new SessionError('WASM_INIT')
     new Uint8Array(wasm.memory.buffer, ptr, data.length).set(data)
@@ -317,6 +328,7 @@ export function bind(
     analyzeEvents,
     archive,
     media,
+    mediaText,
     mediaPage: wasm.media_page_v1 ? mediaPage : undefined
   }
 }

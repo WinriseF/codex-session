@@ -55,3 +55,18 @@ for (const hash of ['wasm', 'auto']) {
   reports.push(scan)
   console.log(hash, { scanMs: build - t, packMs: restore - build, restoreMs: end - restore })
 }
+
+// Count history candidates independently from archive construction.
+const { scanSessionCompression } = await import('../dist/audit/index.js')
+const source = new File([input], 'history.jsonl')
+const started = performance.now()
+const scan = await scanSessionCompression(source)
+const scanMs = performance.now() - started
+const mediaBytes = scan.rows.reduce((total, r) => total + r.mediaBytes, 0)
+assert.equal(scan.rows.length, 3)
+assert.equal(mediaBytes, raw.length - 3 * Buffer.byteLength(row('')))
+assert.equal(
+  scan.rules.find((r) => r.id === 'compaction-history').candidateBytes,
+  mediaBytes + 3 * Buffer.byteLength('[{"image_url":""}]')
+)
+console.log('History scan', { scanMs, mediaBytes })

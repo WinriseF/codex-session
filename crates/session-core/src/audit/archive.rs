@@ -356,6 +356,34 @@ pub fn breakdown(size: u64, rows: Vec<Size>) -> Result<Breakdown, Error> {
         largest,
     })
 }
+
+/// Match the character class used by the compaction rule. This counts text,
+/// not decoded images. Actual decoding and padding checks live in media.
+pub fn media_text(bytes: &[u8]) -> bool {
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    let bytes = {
+        use core::arch::wasm32::*;
+        let (words, _) = bytes.as_chunks::<8>();
+        let (blocks, _) = words.as_chunks::<2>();
+        for [a, b] in blocks {
+            let v = u64x2(u64::from_le_bytes(*a), u64::from_le_bytes(*b));
+            let range =
+                |x, start, width| u8x16_lt(u8x16_sub(x, u8x16_splat(start)), u8x16_splat(width));
+            let alpha = range(v128_or(v, u8x16_splat(32)), b'a', 26);
+            let digit = range(v, b'0', 10);
+            let eq = |byte| u8x16_eq(v, u8x16_splat(byte));
+            let other = v128_or(eq(b'='), v128_or(eq(b'/'), eq(b'+')));
+            if !u8x16_all_true(v128_or(other, v128_or(alpha, digit))) {
+                return false;
+            }
+        }
+        &bytes[blocks.len() * 16..]
+    };
+    bytes
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(*b, b'+' | b'/' | b'='))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

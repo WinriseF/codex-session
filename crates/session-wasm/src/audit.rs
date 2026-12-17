@@ -124,3 +124,8 @@ pub extern "C" fn search_field_v1(len: usize, line: f64, last: bool) -> i32 {
         })
     })
 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn media_text_v1(len: usize) -> bool {
+    super::BRIDGE.with_borrow(|b| b.input.get(..len).is_some_and(archive::media_text))
+}

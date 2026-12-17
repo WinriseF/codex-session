@@ -4,6 +4,7 @@
 
 This local preview supports Node.js and desktop module Workers. The package is private. No registry release has been made.
 
+- Count large inline history images from byte ranges during compaction scans. Keep raw bytes for preview and export. Check the installed root and audit APIs in a Node-only TypeScript project.
 - Share one Rust scan between detail headers and timeline events. Consume search and compaction rows directly from input pages and avoid reserializing whole media strings for history size estimates.
 - Store resident search data per field. Raise the default logical search budget from 64 to 96 MiB. Explicit limits still apply.
 - Use incremental Node SHA-256 for media and archives by default. Pass `{hash: 'wasm'}` for the portable path. Both paths skip unused decoded image digests during packing.

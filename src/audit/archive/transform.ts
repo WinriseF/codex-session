@@ -1,5 +1,5 @@
 // Adapted from the MIT reference. See vendor/README.md.
-import { asObject, asString, recordPayload, type CodexRecord } from '../record-utils.js'
+import { asObject, asString, recordPayload, type CodexRecord, type ScanImages } from '../record-utils.js'
 import type {
   SessionCompressionRecord as Entry,
   SessionCompressionRuleId as Rule,
@@ -78,11 +78,16 @@ export function processRecord(record: CodexRecord, options: RecordOptions = {}) 
 // The scan only needs counts and byte lengths. Exact ASCII media strings
 // serialize unchanged between quotes. Count them without copying them through
 // JSON.stringify and TextEncoder a second time.
-export function scanRecord(record: CodexRecord) {
+export function scanRecord(record: CodexRecord, images?: ScanImages) {
   let omitted = 0
-  const result = transform(record, {}, (bytes) => {
-    omitted += bytes
-  })
+  const result = transform(
+    record,
+    {},
+    (bytes) => {
+      omitted += bytes
+    },
+    images
+  )
   const history = result.next.replacement_history
   const historyBytes =
     record.type === 'compacted' && history !== undefined ? jsonBytes(history) + omitted : undefined
@@ -92,7 +97,8 @@ export function scanRecord(record: CodexRecord) {
 function transform(
   record: CodexRecord,
   { rules = [], options = defaults, keep, previewIndex, collect }: RecordOptions,
-  countHistory?: (bytes: number) => void
+  countHistory?: (bytes: number) => void,
+  images?: ScanImages
 ) {
   const payload = recordPayload(record)
   const media: ArchiveMedia[] = []
@@ -103,10 +109,9 @@ function transform(
   let preview: string | undefined
   let history = false
   let metadataHasMedia = false
-  function attachment(value: string, type: string, whole = true) {
+  function attachment(value: string, type: string, whole = true, bytes = value.length) {
     collect?.(value)
     const index = media.length
-    const bytes = value.length
     media.push({ type: type.toLowerCase(), bytes, history })
     mediaBytes += bytes
     if (history && whole && countHistory) {
@@ -125,6 +130,8 @@ function transform(
   }
   function walk(value: unknown, key: string, parent: Record<string, unknown>, output: boolean): unknown {
     if (typeof value === 'string') {
+      const image = images && value[0] === '\0' && images.get(value)
+      if (image) return attachment(value, image.type, true, image.bytes)
       const mime = rawImageMime(parent, key, value)
       if (mime) return attachment(value, mime)
       function redact(part: string) {

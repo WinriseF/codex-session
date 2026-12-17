@@ -1,6 +1,6 @@
 import { limit, type DetailPage } from '../wasm.js'
 import { SessionError, type IndexRecord } from '../types.js'
-import { parseBody, type RecordEnvelope, type CodexRecord } from './record-utils.js'
+import { parseBody, parseScan, type RecordEnvelope } from './record-utils.js'
 import { projectDetailRecord } from './projection.js'
 
 // Browser Web IDL may reject resizable views in TextDecoder and Blob.
@@ -30,7 +30,7 @@ export function recordSink(
   visit: (row: RecordEnvelope) => void,
   maxRecordBytes: number,
   wanted: (header: Header) => boolean,
-  mode: 'detail' | 'search' | 'full'
+  mode: 'detail' | 'search' | 'scan'
 ) {
   const max = limit(maxRecordBytes, 512 * 1024 ** 2)
   const decoder = new TextDecoder('utf-8', { fatal: true })
@@ -82,9 +82,7 @@ export function recordSink(
         }
         const view = direct ? (bytes as Uint8Array<ArrayBuffer>) : fixed(bytes)
         const record =
-          mode === 'full'
-            ? (JSON.parse(decoder.decode(view)) as CodexRecord)
-            : parseBody(view, decoder, type, payloadType)
+          mode === 'scan' ? parseScan(view, decoder, e, type) : parseBody(view, decoder, type, payloadType)
         e.record = mode === 'detail' ? projectDetailRecord(record, bytes.length) : record
       }
       visit(e)

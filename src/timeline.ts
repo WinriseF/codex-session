@@ -1,3 +1,10 @@
+import type { TimelineFileOptions, TimelineFileSource, TimelineFileResult } from './timeline-batch.js'
+export type {
+  TimelineFileOptions,
+  TimelineFileSource,
+  TimelineFileResult,
+  TimelineFileReport
+} from './timeline-batch.js'
 import { resultHandles, type Alias } from './tool-handles.js'
 import { filter as baseFilter, key, page } from './database.js'
 import { bind, limit, loadModule, type DetailJob } from './wasm.js'
@@ -401,6 +408,28 @@ export function timelineFile(id: string, result: TimelineAnalysis): TimelineFile
   }
 }
 
+/** @internal */
+export function timelineReport(id: string, a: TimelineAnalysis, sizeBytes: number): TimelineImport {
+  const { bytesRead, recordCount, invalidRecords, tokenUsage } = a.summary
+  const { truncatedFields, execCount, opaqueExecs, unlinkedResults, unlinkedContinuations } = a
+  return {
+    sourceId: id,
+    sizeBytes,
+    bytesRead,
+    recordCount,
+    invalidRecords,
+    stepCount: a.requests.length,
+    turnCount: a.turns.length,
+    truncatedFields,
+    execCount,
+    opaqueExecs,
+    partialExecs: a.partialExecs,
+    unlinkedResults,
+    unlinkedContinuations,
+    complete: tokenUsage.complete
+  }
+}
+
 function validateFilter(filter: TimelineFilter) {
   for (const d of [filter.dateFrom, filter.dateTo])
     if (
@@ -638,28 +667,46 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
           const file = prepare({ ...timelineFile(id, a), size: sizeBytes }, options)
           check(signal)
           command<void>({ put: file })
-          const { bytesRead, recordCount, invalidRecords, tokenUsage } = a.summary
-          const { truncatedFields, execCount, opaqueExecs, unlinkedResults, unlinkedContinuations } = a
-          reports.push({
-            sourceId: id,
-            sizeBytes,
-            bytesRead,
-            recordCount,
-            invalidRecords,
-            stepCount: a.requests.length,
-            turnCount: a.turns.length,
-            truncatedFields,
-            execCount,
-            opaqueExecs,
-            partialExecs: a.partialExecs,
-            unlinkedResults,
-            unlinkedContinuations,
-            complete: tokenUsage.complete
-          })
+          reports.push(timelineReport(id, a, sizeBytes))
         }
         return reports
       } catch (e) {
         if (e instanceof SessionError) throw e
+        throw new SessionError('INPUT_READ')
+      } finally {
+        writing = false
+      }
+    },
+    /** Independent Blob imports. Successful entries commit in completion order. */
+    async importFiles(
+      sources: readonly TimelineFileSource[],
+      opts: TimelineFileOptions = {}
+    ): Promise<TimelineFileResult[]> {
+      writable()
+      const signal = combineSignals(life.signal, opts.signal)
+      writing = true
+      try {
+        check(signal)
+        const { importFiles, compact } = await import('./timeline-batch.js')
+        return await importFiles(
+          sources,
+          opts,
+          signal,
+          module,
+          typeof options.decodeExec === 'function' ? undefined : options.decodeExec !== false,
+          async ({ id, input, options }, onProgress, signal) => {
+            const a = await stream({ sourceId: id, ...options }).append(0, input, { signal, onProgress })
+            if (!a) throw new SessionError('NO_CODEX_RECORDS')
+            return compact(id, a)
+          },
+          (entry) => {
+            const file = prepare(entry, options)
+            check(signal)
+            command<void>({ put: file })
+          }
+        )
+      } catch (error) {
+        if (error instanceof SessionError) throw error
         throw new SessionError('INPUT_READ')
       } finally {
         writing = false

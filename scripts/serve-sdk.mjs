@@ -18,6 +18,8 @@ export async function serveSdk(root, worker, html) {
     'input.js',
     'database.js',
     'timeline.js',
+    'timeline-batch.js',
+    'timeline-worker.js',
     'tool-handles.js',
     'exec.js',
     'acorn.js',

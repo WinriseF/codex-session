@@ -34,6 +34,8 @@ try {
     ...auditPackage,
     'dist/acorn.js',
     'dist/exec.js',
+    'dist/timeline-batch.js',
+    'dist/timeline-worker.js',
     'dist/tool-handles.js',
     'dist/images.js',
     'dist/images.wasm',
@@ -47,7 +49,7 @@ try {
     if (path === builder || auditPackage.has(path)) continue
     assert.match(
       path,
-      /^(dist\/(index|types|input|database|compression|timeline|archive|wasm|images|exec|tool-handles)\.(js|d\.ts)|dist\/acorn\.js|dist\/(session|images|zstd)\.wasm|examples\/worker\/(index\.html|worker\.js)|README(\.zh-CN)?\.md|(GOALS|ROADMAP|CONTRIBUTING|CHANGELOG)\.md|docs\/(api|architecture|validation|migration|guide\.en)\.md|package\.json|LICENSE|THIRD_PARTY_NOTICES\.txt)$/
+      /^(dist\/(index|types|input|database|compression|timeline|timeline-batch|timeline-worker|archive|wasm|images|exec|tool-handles)\.(js|d\.ts)|dist\/acorn\.js|dist\/(session|images|zstd)\.wasm|examples\/worker\/(index\.html|worker\.js)|README(\.zh-CN)?\.md|(GOALS|ROADMAP|CONTRIBUTING|CHANGELOG)\.md|docs\/(api|architecture|validation|migration|guide\.en)\.md|package\.json|LICENSE|THIRD_PARTY_NOTICES\.txt)$/
     )
   }
   writeFileSync(join(cwd, 'package.json'), '{"type":"module","private":true}')
@@ -102,6 +104,8 @@ try {
     const trace:TraceReport = await inspectTrace(file,{wasm,query:'hello'})
     const timeline = await createTimeline({wasm})
     const reports:TimelineImport[] = await timeline.import([{sourceId:'file',input:file}])
+    const loaded = await timeline.importFiles([{sourceId:'file',input:file}],{concurrency:'auto',onFile:(i,entry,report)=>{const size:number=entry.size+report.lineCount}})
+    const status:string='error' in loaded[0]?loaded[0].error.code:loaded[0].scope
     const physical:number = timeline.query().storage.totalBytes
     const ranked:string = timeline.storageRanking({dateFrom:'2025-01-01',limit:1})[0].sourceId
     timeline.dispose()
@@ -204,6 +208,18 @@ try {
           if(single.activity.visibleOutputTokens!==20||single.performance.requestCount!==1)throw Error('single metrics')
           const [report]=await timeline.import([{sourceId:'two',input:file}])
           if(report.stepCount!==1 || timeline.query().storage.totalBytes!==file.size*2 || timeline.storageRanking({offset:1})[0].sourceId!=='two')throw Error('timeline import')
+          // Verify a real child response. A silent serial fallback would pass a totals-only check.
+          const Native = self.Worker
+          let remote=0
+          self.Worker=class extends Native {
+            constructor(...args){
+              super(...args)
+              this.addEventListener('message',({data})=>{if(data?.entry)remote++})
+            }
+          }
+          const imported=await timeline.importFiles(['x','y'].map(sourceId=>({sourceId,input:file})),{concurrency:2})
+          self.Worker=Native
+          if(remote!==1||imported.some(r=>r.stepCount!==1)||timeline.query().total.total!==600)throw Error('parallel timeline import')
           timeline.dispose()
           const uri='data:image/png;base64,YWJj'
           const media=new File([JSON.stringify({type:'compacted',payload:{replacement_history:[{image_url:uri}]}})],'picture.jsonl')

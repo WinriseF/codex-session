@@ -798,3 +798,174 @@ test('data-only discovery excludes unknown callbacks and holes outside strings',
   assert.equal(uncertain.executions.at(-1).names[0], 'exec')
   db.dispose()
 })
+
+test('batch files keep input order, coverage, compression, cached entries and custom policies', async () => {
+  const raw = bytes(context(), execRow('cmd', 'tools.exec_command({cmd:"pwd"})'), step(10))
+  const sources = [
+    { sourceId: 'gz', input: new File([gzipSync(raw)], 'a.jsonl.gz') },
+    { sourceId: 'raw', input: new Blob([raw]) },
+    { sourceId: 'zst', input: new Blob([zstdCompressSync(raw)]), compression: 'zstd' }
+  ]
+  const options = { day: utc, project: () => 'local', decodeExec: false }
+  const serial = await createTimeline(options)
+  const reference = await serial.importFiles(sources, { concurrency: 1 })
+  const db = await createTimeline(options)
+  const entries = new Map(),
+    progress = new Set()
+  const actual = await db.importFiles(sources, {
+    concurrency: 2,
+    onProgress(index, n) {
+      if (n === raw.length) progress.add(index)
+    },
+    onFile(index, entry, report) {
+      assert.throws(() => db.clear(), { code: 'ENGINE_BUSY' })
+      assert.ok(db.query().sourceIds.includes(entry.id))
+      assert.equal(entry.id, sources[index].sourceId)
+      assert.equal(report.opaqueExecs, 1)
+      assert.equal(report.lineCount, 3)
+      assert.equal(report.sizeBytes, sources[index].input.size)
+      assert.equal(report.stepCount, 1)
+      entries.set(entry.id, entry)
+    }
+  })
+  assert.deepEqual(progress, new Set([0, 1, 2]))
+  assert.equal(entries.size, 3)
+  assert.deepEqual(actual, reference)
+  assert.deepEqual(db.query(), serial.query())
+  db.clear()
+  for (const file of entries.values()) db.put(file)
+  assert.deepEqual(db.query(), serial.query())
+  db.dispose()
+  serial.dispose()
+})
+
+test('batch files isolate bad revisions, check caps and reject duplicate keys before mutation', async () => {
+  const db = await createTimeline()
+  const input = new Blob([bytes(context(), step(1))])
+  const a = { sourceId: 'a', input }
+  const b = { sourceId: 'b', input }
+  await assert.rejects(db.importFiles([a, b, a]), { code: 'RESOURCE_LIMIT' })
+  assert.deepEqual(db.query().sourceIds, [])
+  await db.importFiles([a])
+  const reports = await db.importFiles([b, { ...a, input: new Blob(['!']) }], { concurrency: 2 })
+  assert.equal(reports[0].stepCount, 1)
+  assert.equal(reports[1].error.code, 'NO_CODEX_RECORDS')
+  const limited = await db.importFiles([a, b], { concurrency: 2, maxDecodedBytes: input.size - 1 })
+  assert.deepEqual(
+    limited.map((r) => r.error.code),
+    ['RESOURCE_LIMIT', 'RESOURCE_LIMIT']
+  )
+  assert.equal(db.query().total.total, 200)
+  db.dispose()
+})
+
+test('cancellation releases both readers, does not publish a late result and allows reuse', async () => {
+  const db = await createTimeline()
+  const sources = ['a', 'b', 'c'].map((sourceId) => ({
+    sourceId,
+    input: new Blob([bytes(context(), step(10))])
+  }))
+  const abort = new AbortController()
+  await assert.rejects(
+    db.importFiles(sources, { concurrency: 2, signal: abort.signal, onProgress: () => abort.abort() }),
+    { code: 'ABORTED' }
+  )
+  assert.deepEqual(db.query().sourceIds, [])
+  await assert.rejects(
+    db.importFiles(sources, {
+      concurrency: 2,
+      onProgress() {
+        throw Error('progress failed')
+      }
+    }),
+    { code: 'INPUT_READ' }
+  )
+  assert.deepEqual(db.query().sourceIds, [])
+  await assert.rejects(
+    db.importFiles(sources, {
+      concurrency: 2,
+      onFile: () => {
+        throw Error('stop')
+      }
+    }),
+    { code: 'INPUT_READ' }
+  )
+  assert.equal(db.query().sourceIds.length, 1)
+  db.clear()
+  const result = await db.importFiles([sources[0]])
+  assert.equal(result.length, 1)
+  assert.deepEqual(db.query().sourceIds, ['a'])
+  const pending = db.importFiles(sources, { concurrency: 2 })
+  db.dispose()
+  await assert.rejects(pending, { code: 'ABORTED' })
+})
+
+test('batch files keep custom decoders local and recover from an unavailable worker', async () => {
+  const input = new Blob([bytes(context(), execRow('a', 'unresolved()'), step(1))])
+  const sources = ['a', 'b', 'c'].map((sourceId) => ({ sourceId, input }))
+  let count = 0
+  const db = await createTimeline({
+    decodeExec: () => {
+      count++
+      return [{ name: 'read_file' }]
+    }
+  })
+  await db.importFiles(sources, { concurrency: 2 })
+  assert.equal(count, 3)
+  db.dispose()
+  const fallback = await createTimeline()
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'Worker')
+  try {
+    globalThis.Worker = class {
+      constructor() {
+        throw Error('blocked')
+      }
+    }
+    const reports = await fallback.importFiles(sources, { concurrency: 2 })
+    assert.deepEqual(
+      reports.map((r) => r.opaqueExecs),
+      [1, 1, 1]
+    )
+    let attempts = 0,
+      terminated = 0
+    globalThis.Worker = class {
+      postMessage(message) {
+        if ('wasm' in message) this.onmessage({ data: 'ready' })
+        else {
+          attempts++
+          throw new DOMException('blocked', 'DataCloneError')
+        }
+      }
+      terminate() {
+        terminated++
+      }
+    }
+    const commits = []
+    const onFile = (index) => commits.push(index)
+    await fallback.importFiles(sources, { onFile })
+    assert.equal(attempts, 0)
+    commits.length = 0
+    const retried = await fallback.importFiles(sources, { concurrency: 2, onFile })
+    assert.deepEqual(retried, reports)
+    assert.deepEqual(commits.sort(), [0, 1, 2])
+    assert.equal(attempts, 1)
+    assert.equal(terminated, 1)
+  } finally {
+    if (descriptor) Object.defineProperty(globalThis, 'Worker', descriptor)
+    else delete globalThis.Worker
+    fallback.dispose()
+  }
+})
+
+test('disk-backed Node Blob slices are read in the originating isolate', async () => {
+  const { openAsBlob } = await import('node:fs')
+  const file = await openAsBlob(new URL('./fixtures/usage.jsonl', import.meta.url))
+  const db = await createTimeline()
+  const sources = [file, file.slice()].map((input, i) => ({ sourceId: String(i), input }))
+  const reports = await db.importFiles(sources, { concurrency: 2 })
+  assert.deepEqual(
+    reports.map((r) => r.stepCount),
+    [1, 1]
+  )
+  db.dispose()
+})

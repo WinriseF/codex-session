@@ -122,7 +122,19 @@ Each snapshot provisionally ends the last line and returns a full summary, or nu
 
 The packaged [HTML page](../examples/worker/index.html) starts the [module Worker](../examples/worker/worker.js). The Worker holds one database and posts aggregate results. This demo clears its selection on a failed load. The SDK itself commits one file at a time.
 
-From an application with the local tarball installed, copy into a dedicated static directory before building.
+### Precompressed assets
+
+Run `npm run build:static` in the SDK checkout and deploy `target/static/sdk/` as a directory. If your installed package includes the static builder, run the following command in your app with Node.js 24. Choose an empty directory because the builder overwrites matching files.
+
+```sh
+node node_modules/@winrisef/codex-session/scripts/build-static.mjs public/session/sdk
+```
+
+Use the original module URLs. The builder writes the originals plus Brotli quality 11 copies of JS and WASM. It copies the three `.wasm.gz` grammars unchanged. Configure your host to negotiate `Accept-Encoding`, serve the `.br` copy with `Content-Encoding: br` when supported and fall back to the original otherwise. Keep the original MIME type (including `application/wasm`) and send `Vary: Accept-Encoding` on both responses.
+
+### Plain static assets
+
+From an application with the package installed, copy into a dedicated static directory before building.
 
 ```sh
 mkdir -p public/session/sdk

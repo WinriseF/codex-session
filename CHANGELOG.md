@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add `npm run build:static` and a standalone deployment script to generate Brotli 11 copies of JS and WASM. The npm package contains the script and the original assets only.
 - Reduce the core WASM size by compressing relocations and tuning LLVM inlining. Keep the original optimization settings for Zstandard and image processing.
 
 ## 0.1.0 · 2026-12-17

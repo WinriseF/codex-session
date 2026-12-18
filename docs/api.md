@@ -48,6 +48,18 @@ ESM 包 `@winrisef/codex-session` 包含类型声明和预编译 WASM。可在�
 
 自托管时同步替换 JS 与 WASM。Shell 的三套语法文件保留 `.wasm.gz` 文件名，运行时仍使用 `web-tree-sitter.wasm`。浏览器或服务器已解压时，加载器直接使用解压后的字节。
 
+### Brotli 静态部署
+
+在 SDK 源码目录运行 `npm run build:static`，将 `target/static/sdk/` 部署到站点专用的 SDK 目录。若安装包已包含构建脚本，也可以在应用根目录用 Node.js 24 直接生成资源，无需重新编译 Rust。
+
+```sh
+node node_modules/@winrisef/codex-session/scripts/build-static.mjs public/session/sdk
+```
+
+脚本保留 JS 和 WASM 原件，在相邻位置生成 Brotli 11 的 `.br` 文件。三套 `.wasm.gz` 语法直接复制。脚本会覆盖同名文件，请使用独立的空目录。按原 URL 引用模块。服务器或 CDN 应按 `Accept-Encoding` 协商，支持 Brotli 时返回预压缩文件并设置 `Content-Encoding: br`，否则返回原件。两种响应都保留原始 MIME 类型（WASM 使用 `application/wasm`），并设置 `Vary: Accept-Encoding`。仅上传 `.br` 不能保证服务器会使用它。
+
+### 普通静态部署
+
 从已安装本地包的应用根目录运行以下 Bash 或 Zsh 命令。示例页面、Worker 与 SDK 放入同一静态目录，部署时保留相对位置。
 
 ```sh

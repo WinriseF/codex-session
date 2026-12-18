@@ -2,13 +2,13 @@
 // and the exact files that were shipped in the package.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { auditPackage } from './audit-assets.mjs'
 import { checkDocs } from './check-docs.mjs'
 import { serveSdk } from './serve-sdk.mjs'
 import { tmpdir, homedir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { gzipSync, zstdCompressSync } from 'node:zlib'
+import { brotliDecompressSync, gzipSync, zstdCompressSync } from 'node:zlib'
 import { chromium } from 'playwright'
 
 const fixture = readFileSync('tests/fixtures/usage.jsonl')
@@ -22,8 +22,10 @@ try {
   const [pack] = JSON.parse(
     execFileSync('npm', ['pack', '--ignore-scripts', '--json', '--pack-destination', cwd])
   )
+  const builder = 'scripts/build-static.mjs'
   const paths = new Set(pack.files.map((f) => f.path))
   for (const required of [
+    builder,
     'LICENSE',
     'THIRD_PARTY_NOTICES.txt',
     'CHANGELOG.md',
@@ -41,7 +43,7 @@ try {
     assert.ok(paths.has(required), 'missing package file ' + required)
   }
   for (const { path } of pack.files) {
-    if (auditPackage.has(path)) continue
+    if (path === builder || auditPackage.has(path)) continue
     assert.match(
       path,
       /^(dist\/(index|types|input|database|compression|timeline|archive|wasm|images|exec)\.(js|d\.ts)|dist\/acorn\.js|dist\/(session|images|zstd)\.wasm|examples\/worker\/(index\.html|worker\.js)|README(\.zh-CN)?\.md|(GOALS|ROADMAP|CONTRIBUTING|CHANGELOG)\.md|docs\/(api|architecture|validation|migration|guide\.en)\.md|package\.json|LICENSE|THIRD_PARTY_NOTICES\.txt)$/
@@ -135,6 +137,17 @@ try {
   )
   const root = join(cwd, 'node_modules', pack.name, 'dist')
   checkDocs(join(cwd, 'node_modules', pack.name), cwd, paths, fixture)
+  const web = join(cwd, 'static')
+  run(process.execPath, join(root, '..', builder), web)
+  for (const path of paths) {
+    if (!path.startsWith('dist/') || path.endsWith('.d.ts')) continue
+    const name = path.slice('dist/'.length)
+    const file = join(web, name)
+    const original = readFileSync(join(root, name))
+    assert.ok(readFileSync(file).equals(original), path)
+    if (path.endsWith('.gz')) assert.ok(!existsSync(file + '.br'), path)
+    else assert.ok(brotliDecompressSync(readFileSync(file + '.br')).equals(original), path)
+  }
   // The file whitelist cannot catch absolute build paths in panic strings.
   const wasm = Buffer.concat(
     ['session.wasm', 'zstd.wasm', 'images.wasm'].map((name) => readFileSync(join(root, name)))
@@ -295,7 +308,7 @@ try {
   server.close()
   const example = join(root, '..', 'examples', 'worker')
   const demo = await serveSdk(
-    root,
+    web,
     readFileSync(join(example, 'worker.js')),
     readFileSync(join(example, 'index.html'))
   )

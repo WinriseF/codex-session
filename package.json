@@ -27,6 +27,7 @@
   },
   "files": [
     "dist",
+    "scripts/build-static.mjs",
     "examples/worker/index.html",
     "examples/worker/worker.js",
     "README.zh-CN.md",
@@ -40,6 +41,7 @@
   "scripts": {
     "demo": "node scripts/demo.mjs",
     "build": "node scripts/build.mjs && tsc",
+    "build:static": "npm run build && node scripts/build-static.mjs target/static/sdk",
     "test": "cargo test --locked && npm run build && node --test tests/*.test.mjs",
     "test:large": "node scripts/check-large.mjs",
     "test:package": "node scripts/check-package.mjs",

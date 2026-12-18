@@ -5,30 +5,19 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 
 const target = 'wasm32-unknown-unknown'
-const args = [
-  'build',
-  '--locked',
-  '--release',
-  '--target',
-  target,
-  '-p',
-  'codex-session-wasm',
-  '-p',
-  'codex-session-compression',
-  '-p',
-  'codex-session-images'
-]
 // Rust panic locations survive symbol stripping. Keep machine-specific paths
 // out of the shipped binary, including Cargo's dependency cache.
 const cargoHome = resolve(process.env.CARGO_HOME || join(homedir(), '.cargo'))
 // This command passes --target, so the feature applies only to Wasm.
-const flags = [
-  process.env.CODEX_SESSION_SIMD === '0' ? '-Ctarget-feature=-simd128' : '-Ctarget-feature=+simd128',
-  process.env.CARGO_ENCODED_RUSTFLAGS ?? process.env.RUSTFLAGS?.trim().split(/\s+/).join('\x1f'),
-  '--remap-path-prefix=' + homedir() + '=home',
-  '--remap-path-prefix=' + cargoHome + '=cargo',
-  '--remap-path-prefix=' + process.cwd() + '=workspace'
-].filter(Boolean)
+const flags = (extraFlags) =>
+  [
+    process.env.CODEX_SESSION_SIMD === '0' ? '-Ctarget-feature=-simd128' : '-Ctarget-feature=+simd128',
+    ...extraFlags,
+    process.env.CARGO_ENCODED_RUSTFLAGS ?? process.env.RUSTFLAGS?.trim().split(/\s+/).join('\x1f'),
+    '--remap-path-prefix=' + homedir() + '=home',
+    '--remap-path-prefix=' + cargoHome + '=cargo',
+    '--remap-path-prefix=' + process.cwd() + '=workspace'
+  ].filter(Boolean)
 // Apple ar cannot index the WebAssembly objects produced by clang.
 // Use rustup's matching LLVM tools unless a cross-archiver was supplied.
 const rustc = (...args) => execFileSync('rustc', args, { encoding: 'utf8' }).trim()
@@ -41,15 +30,25 @@ const archiver = join(
   'bin',
   process.platform === 'win32' ? 'llvm-ar.exe' : 'llvm-ar'
 )
-execFileSync('cargo', args, {
-  stdio: 'inherit',
-  env: {
-    CC_wasm32_unknown_unknown: 'clang',
-    AR_wasm32_unknown_unknown: archiver,
-    ...process.env,
-    CARGO_ENCODED_RUSTFLAGS: flags.join('\x1f')
-  }
-})
+function build(packages, extraFlags = []) {
+  const args = ['build', '--locked', '--release', '--target', target]
+  for (const name of packages) args.push('-p', name)
+  execFileSync('cargo', args, {
+    stdio: 'inherit',
+    env: {
+      CC_wasm32_unknown_unknown: 'clang',
+      AR_wasm32_unknown_unknown: archiver,
+      ...process.env,
+      CARGO_ENCODED_RUSTFLAGS: flags(extraFlags).join('\x1f')
+    }
+  })
+}
+
+// Apply the inlining budget to the core and its dependencies only.
+// Image encoding is faster with the release profile's default inlining.
+build(['codex-session-wasm'], ['-Clink-arg=--compress-relocations', '-Cllvm-args=-inline-threshold=100'])
+build(['codex-session-compression', 'codex-session-images'])
+
 mkdirSync('dist', { recursive: true })
 const release = join(process.env.CARGO_TARGET_DIR || 'target', target, 'release')
 copyFileSync(join(release, 'codex_session_wasm.wasm'), 'dist/session.wasm')

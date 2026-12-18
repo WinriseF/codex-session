@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Reduce the core WASM size by compressing relocations and tuning LLVM inlining. Keep the original optimization settings for Zstandard and image processing.
+
 ## 0.1.0 · 2026-12-17
 
 Initial public release of `@winrisef/codex-session` for Node.js and desktop module Workers. The package includes TypeScript declarations and prebuilt WASM.

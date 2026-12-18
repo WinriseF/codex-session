@@ -1,6 +1,6 @@
 {
   "name": "@winrisef/codex-session",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Local streaming Codex rollout analysis for browsers, Web Workers and Node.js, powered by Rust and WebAssembly",
   "publishConfig": {
     "access": "public",

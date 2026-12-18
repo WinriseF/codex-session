@@ -1,5 +1,5 @@
 // Adapted from the MIT reference. See vendor/README.md.
-import { decodeExecSource, type ExecDecodeResult } from '../exec.js'
+import { ExecDecoder, type ExecDecodeResult } from '../exec.js'
 import { hasTraceText, projectMessage } from './trajectory.js'
 
 import { eventStatus } from './activity-analysis.js'
@@ -73,36 +73,32 @@ function auditPayload(record: CodexRecord) {
 // Rust links to the first direct call. An outer exec with several children
 // shares evidence but never assigns its combined output to a single run.
 export function detailCollector(records: RecordEnvelope[]) {
-  const memo = new Map<string, { source: string; batch: ExecDecodeResult }>()
+  const memo = new Map<number, ExecDecodeResult>()
+  const decoder = new ExecDecoder()
   const omit = new Map<string, boolean>()
-  function decodeExec(source: string, id: string) {
-    const hit = memo.get(id)
-    if (hit?.source === source) return hit.batch.calls
-    const batch = decodeExecSource(source, id)
-    memo.set(id, { source, batch })
-    return batch.calls
-  }
   function trimResult(p: Record<string, unknown>, sequence: number) {
     const type = asString(p.type)
     if (!isResponseToolOutputType(type) && !isResponseToolCallType(type)) return
     const id = toolCallId(p, sequence)
+    // Decode once per physical record, even when a call ID is missing or reused.
+    if (type === 'custom_tool_call' && asString(p.name)?.toLowerCase() === 'exec') {
+      const input = toolCallInput(p, type)
+      if (typeof input === 'string') memo.set(sequence, decoder.decode(input, id))
+    }
     // Nested identifiers end in :ordinal. Keep ambiguous and out-of-order results.
     if (!id || id.includes(':')) return
     if (isResponseToolOutputType(type)) {
       if (omit.get(id)) (p.parsed as ReturnType<typeof parseToolResult>).output = ''
     } else if (!omit.has(id)) {
       let discard = false
-      if (type === 'custom_tool_call' && asString(p.name)?.toLowerCase() === 'exec') {
-        const input = toolCallInput(p, type)
-        if (typeof input === 'string') {
-          const calls = decodeExec(input, id)
-          const single = calls.length === 1 ? calls[0].name : undefined
-          discard =
-            !single ||
-            (!single.includes('__') &&
-              !isCommandTool(single) &&
-              !['wait', 'write_stdin', 'poll'].includes(toolLeafName(single)))
-        }
+      const calls = memo.get(sequence)?.calls
+      if (calls) {
+        const single = calls.length === 1 ? calls[0].name : undefined
+        discard =
+          !single ||
+          (!single.includes('__') &&
+            !isCommandTool(single) &&
+            !['wait', 'write_stdin', 'poll'].includes(toolLeafName(single)))
       }
       omit.set(id, discard)
     }
@@ -117,5 +113,5 @@ export function detailCollector(records: RecordEnvelope[]) {
     }
     records.push(row)
   }
-  return { memo, decodeExec, visit }
+  return { memo, visit }
 }

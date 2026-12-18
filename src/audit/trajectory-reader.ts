@@ -101,7 +101,7 @@ function bounded(text: string) {
 
 export async function inspectTrace(file: File, event: TraceEvent) {
   let message = '',
-    input = '',
+    input = event.resolvedInput === undefined ? '' : bounded(display(event.resolvedInput)),
     output = '',
     raw = ''
   const attachments: string[] = []

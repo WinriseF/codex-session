@@ -622,3 +622,60 @@ test('cell IDs retain namespaces and refer to whole scripts, even for non-shell 
   )
   db.dispose()
 })
+
+const execRow = (id, input) => item(1, 'custom_tool_call', { name: 'exec', call_id: id, input })
+test('stored helpers are scoped to one source, respect overwrites and cannot execute logged JS', async () => {
+  const db = await createTimeline()
+  const run = execRow('run', "await eval(load('fn'))('hello')")
+  const store = execRow('set', "store('fn','v => tools.log({v})')")
+  const a = await db.analyze(
+    bytes(
+      context(),
+      store,
+      run,
+      execRow('update', "store('fn',load('fn').replace('log','lookup'))"),
+      execRow('b', "const fn=eval(load('fn'));fn(123)"),
+      execRow('overwrite', "store('fn',dynamic)"),
+      execRow('c', "eval(load('fn'))()"),
+      step(9)
+    )
+  )
+  assert.deepEqual(
+    a.executions.map((e) => e.names[0]),
+    ['exec', 'log', 'exec', 'lookup', 'exec', 'exec']
+  )
+  assert.equal((await db.analyze(bytes(context(), run, step(5)))).opaqueExecs, 1)
+  const bad = await db.analyze(
+    bytes(
+      context(),
+      execRow('js', "store('fn', 'globalThis.__sessionExecuted = true; tools.invalid()')"),
+      run,
+      execRow('loop', `store('fn',"v=>eval(load('fn'))(v)")`),
+      execRow('repeat', "eval(load('fn'))(42)"),
+      execRow('shadow', "const load=()=> 'v=>tools.fake()'; eval(load('fn'))()"),
+      step(5)
+    )
+  )
+  assert.equal(globalThis.__sessionExecuted, undefined)
+  assert.deepEqual(
+    bad.executions.map((e) => e.names[0]),
+    Array(5).fill('exec')
+  )
+  assert.equal(bad.opaqueExecs, 3)
+  db.dispose()
+})
+
+test('a provisional store is rolled back if an append invalidates the line', async () => {
+  const db = await createTimeline()
+  const live = db.follow('stream')
+  const data = bytes(
+    context(),
+    execRow('a', "store('fn','()=>tools.first()')"),
+    execRow('b', "store('fn','()=>tools.second()')")
+  )
+  await live.append(0, data)
+  const next = await live.append(data.length, Buffer.from('!\n' + execRow('c', "eval(load('fn'))()")))
+  assert.deepEqual(next.executions.at(-1).names, ['first'])
+  live.dispose()
+  db.dispose()
+})

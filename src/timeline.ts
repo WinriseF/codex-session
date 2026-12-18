@@ -215,7 +215,11 @@ function result(p: Record<string, unknown>) {
 }
 function evidence(
   row: Row,
-  options: TimelineOptions,
+  decode: (
+    source: string,
+    id: string,
+    sequence: number
+  ) => { calls: readonly ToolCall[]; toolFree?: boolean } | undefined,
   stats: Pick<TimelineAnalysis, 'truncatedFields' | 'execCount' | 'opaqueExecs'>
 ) {
   const p = object(row.payload)
@@ -266,12 +270,12 @@ function evidence(
   let calls: readonly ToolCall[] = [{ name, input }]
   if (type === 'custom_tool_call' && name.toLowerCase() === 'exec') {
     stats.execCount++
-    const nested =
-      typeof input === 'string' && options.decodeExec
-        ? options.decodeExec(input, call ?? String(row.source.sequence))
+    const batch =
+      typeof input === 'string'
+        ? decode(input, call ?? String(row.source.sequence), row.source.sequence)
         : undefined
-    if (nested?.length) calls = nested
-    else stats.opaqueExecs++
+    if (batch?.calls.length) calls = batch.calls
+    else if (!batch?.toolFree) stats.opaqueExecs++
   }
   return {
     ...base,
@@ -408,9 +412,10 @@ export async function createTimeline(options: TimelineOptions = {}) {
 /** @internal The audit entry consumes detail headers during timeline analysis. */
 export async function openTimeline(options: TimelineOptions, detail?: DetailJob) {
   const module = await loadModule(options, true)
-  if (options.decodeExec === undefined) {
+  let Decoder: typeof import('./exec.js').ExecDecoder | undefined
+  if (!detail && options.decodeExec === undefined) {
     try {
-      options = { ...options, decodeExec: (await import('./exec.js')).decodeExec }
+      Decoder = (await import('./exec.js')).ExecDecoder
     } catch {
       throw new SessionError('WASM_INIT')
     }
@@ -446,13 +451,19 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
     // able to undo the last provisional record and replay earlier evidence.
     const stage = !live && exports.has('timeline_v2')
     let staged = 0
+    let decoder = Decoder && new Decoder()
+    const decode = (source: string, id: string, sequence: number) => {
+      if (detail) return detail.execAt(sequence)
+      if (options.decodeExec) return { calls: options.decodeExec(source, id) }
+      return decoder?.decode(source, id)
+    }
     const stats = { truncatedFields: 0, execCount: 0, opaqueExecs: 0 }
     let parser: ReturnType<typeof bind> | undefined = bind(
       module,
       opts,
       'events',
       (row) => {
-        const event = evidence(row as Row, options, stats)
+        const event = evidence(row as Row, decode, stats)
         if (event) {
           // Reuse evidence from the bounded Rust projection. Arbitrary nested
           // metadata in a tool response may describe a different operation.
@@ -479,6 +490,7 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
     )
     function release() {
       parser = undefined
+      decoder = undefined
       events.length = 0
       life.signal.removeEventListener('abort', release)
     }
@@ -510,7 +522,10 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
           const count = events.length,
             priorWeight = weight,
             prior = { ...stats }
+          const saved = decoder
+          if (live) decoder = decoder?.fork()
           const summary = reader.feed(undefined, live)
+          decoder = saved
           if (live && !summary) {
             // Appending to the first unterminated record can invalidate the
             // only provisional summary. A failed read never reaches this point.

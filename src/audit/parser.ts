@@ -67,7 +67,7 @@ export function parseCodexSession(
   source: Omit<SessionSource, 'recordCount'>,
   rows: RecordEnvelope[],
   analysis: TimelineAnalysis,
-  memo: Map<string, { source: string; batch: ExecDecodeResult }>,
+  memo: Map<number, ExecDecodeResult>,
   engine: ReturnType<typeof bind>
 ): SessionParseResult {
   const { meta, tokenUsage, performance, warnings } = adapt(analysis, rows)
@@ -160,9 +160,8 @@ export function parseCodexSession(
         const input = toolCallInput(p, type)
         const d = describe(name, id, input)
         if (type === 'custom_tool_call' && name.toLowerCase() === 'exec' && typeof input === 'string') {
-          const cached = memo.get(id)
-          const batch = cached?.source === input ? cached.batch : decodeExecSource(input, id)
-          memo.delete(id)
+          const batch = memo.get(seq) ?? decodeExecSource(input, id)
+          memo.delete(seq)
           decoded.set(id, batch)
           for (const message of batch.diagnostics) diagnostic(seq, 'EXEC_STATIC_ANALYSIS', message)
           d.children = batch.calls.map((c) => describe(c.name, c.id, c.input ?? c.inputSource, id))

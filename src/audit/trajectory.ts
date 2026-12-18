@@ -170,9 +170,8 @@ export function buildTrajectory(
   const { nodes, names } = planTrace(rows, activity, trajectoryPage)
   const events: TraceEvent[] = []
   const eventIds = new Map<string, string>()
-  const nestedInputs = new Map<string, unknown>()
-  for (const batch of decoded.values())
-    for (const call of batch.calls) nestedInputs.set(call.id, call.input ?? call.inputSource)
+  const nestedInputs = new Map<string, ExecDecodeResult['calls'][number]>()
+  for (const batch of decoded.values()) for (const call of batch.calls) nestedInputs.set(call.id, call)
   for (let i = 0; i < nodes.byteLength; i += 24) {
     const seq = nodes.getUint32(i, true),
       turnId = nodes.getUint32(i + 8, true),
@@ -196,10 +195,9 @@ export function buildTrajectory(
       const tool = activity.tools[toolIndex]
       const parent =
         tool.continuationTargetId ?? (tool.parentCallId ? 'tool-' + tool.parentCallId : undefined)
-      const input =
-        tool.parentCallId && tool.callId
-          ? nestedInputs.get(tool.callId)
-          : (toolCallInput(p, type) ?? p.action)
+      const child = tool.parentCallId && tool.callId ? nestedInputs.get(tool.callId) : undefined
+      const input = child ? (child.input ?? child.inputSource) : (toolCallInput(p, type) ?? p.action)
+      if (child?.fromStore) event.resolvedInput = child.input
       const batch = tool.callId ? decoded.get(tool.callId) : undefined
       const summary = batch?.calls.length
         ? Array.from(new Set(batch.calls.map((c) => c.name))).join(' · ') +

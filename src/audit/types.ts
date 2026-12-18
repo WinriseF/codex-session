@@ -322,6 +322,8 @@ export type TraceEvent = {
   timestamp?: string
   refs: SourceRef[]
   tool?: ToolActivity
+  /** Static input for a helper defined in a different source record. */
+  resolvedInput?: unknown
   step?: RequestActivity
   parentId?: string
 }

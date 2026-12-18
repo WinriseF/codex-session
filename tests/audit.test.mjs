@@ -1042,3 +1042,44 @@ test('wait links a namespaced cell, then write_stdin links the separate process 
   assert.deepEqual(r.processes[0].continuationCallIds, ['w', 's'])
   assert.equal(r.activity.tools.find((t) => t.callId === 'end').continuationTargetId, 'tool-pair')
 })
+
+test('saved helper chains preserve resolved parameters, original source, shell evidence and continuation IDs', async () => {
+  const exec = (id, input) => item('custom_tool_call', { name: 'exec', call_id: id, input })
+  const source = "await eval(load('read'))(String.raw`fixture.txt`)"
+  const data = bytes(
+    context,
+    exec(
+      'init',
+      `store('base','git status; cat '); store('run', (async(cmd,options={})=>text(await tools.exec_command({cmd,...options}))).toString());store('read', "async p => await eval(load('run'))(load('base')+p)")`
+    ),
+    result('init', 'Script completed'),
+    exec('start', source),
+    result('start', [{ text: 'Process running with session ID sh:12' }]),
+    exec(
+      'next',
+      `store('poll','session_id=>tools.write_stdin({session_id,chars:""})');await eval(load('poll'))('sh:12')`
+    ),
+    result('next', 'Process exited with code 0'),
+    step
+  )
+  const { result: r, coverage, snapshot } = await parseDetail(new File([data], 'demo.jsonl'))
+  assert.deepEqual(Object.values(coverage), [0, 0, 0, 0])
+  assert.equal(r.processes.length, 1)
+  assert.equal(r.processes[0].command, 'git status; cat fixture.txt')
+  assert.deepEqual(
+    r.fileAudit.reads.map((f) => f.path),
+    ['/repo/fixture.txt']
+  )
+  assert.deepEqual(r.processes[0].continuationCallIds, ['next:0'])
+  assert.equal(r.processes[0].status, 'completed')
+  const event = r.trajectory.find((e) => e.tool?.callId === 'start:0')
+  const view = await inspectTrace(snapshot, event)
+  assert.equal(JSON.parse(view.input).cmd, 'git status; cat fixture.txt')
+  assert.match(view.raw, /eval\(load/)
+  assert.equal(event.refs[0].line, 4)
+  const db = await createTimeline()
+  const a = await db.analyze(data)
+  assert.equal(a.opaqueExecs, 0)
+  assert.equal(a.unlinkedContinuations, 0)
+  db.dispose()
+})

@@ -10,6 +10,8 @@ const BLOCKED_PROPERTIES = new Set(['__proto__', 'prototype', 'constructor'])
 type LooseNode = AnyNode & Record<string, any>
 type StaticFunction = {
   kind: 'function'
+  origin: string
+  node: LooseNode
   params: Pattern[]
   body: LooseNode
   env: Map<string, unknown>
@@ -26,6 +28,7 @@ export type DecodedToolCall = {
   name: string
   input?: unknown
   inputSource?: string
+  fromStore?: boolean
   source: string
   start: number
   end: number
@@ -34,6 +37,7 @@ export type DecodedToolCall = {
 export type ExecDecodeResult = {
   calls: DecodedToolCall[]
   diagnostics: string[]
+  toolFree?: boolean
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -73,7 +77,85 @@ function isToolsCall(node: LooseNode) {
   )
 }
 
+const parseOptions = { ecmaVersion: 'latest', sourceType: 'module', allowAwaitOutsideFunction: true } as const
+
+// Only primitive values survive a cell boundary. Never retain captured environments,
+// tool results, or arbitrary object graphs from an earlier record.
+type Stored = string | number | boolean | null
+const MAX_STORED = 1024 * 1024
+const MAX_HELPER = 16 * 1024
+
+export class ExecDecoder {
+  private values = new Map<string, Stored>()
+  private helpers = new Map<string, LooseNode>()
+  private size = 0
+
+  fork() {
+    const copy = new ExecDecoder()
+    copy.values = new Map(this.values)
+    copy.size = this.size
+    return copy
+  }
+
+  store(key: unknown, value: unknown) {
+    if (typeof key !== 'string') {
+      this.values.clear()
+      this.size = 0
+      return
+    }
+    const old = this.values.get(key)
+    if (old !== undefined) {
+      this.size -= key.length + (typeof old === 'string' ? old.length : 1)
+      this.values.delete(key)
+    }
+    if (
+      value !== null &&
+      typeof value !== 'string' &&
+      typeof value !== 'boolean' &&
+      typeof value !== 'number'
+    )
+      return
+    const size = key.length + (typeof value === 'string' ? value.length : 1)
+    if (key.length > 256 || this.values.size >= 128 || this.size + size > MAX_STORED) return
+    this.size += size
+    this.values.set(key, value)
+  }
+
+  load(key: unknown) {
+    return typeof key === 'string' && this.values.has(key) ? this.values.get(key) : UNKNOWN
+  }
+
+  // Only accept a single function expression. Parsing the whole string rules out trailing statements.
+  helper(value: string) {
+    if (value.length > MAX_HELPER) return
+    const hit = this.helpers.get(value)
+    if (hit) return hit
+    try {
+      const { body } = parse('(' + value + '\n)', parseOptions)
+      if (body.length !== 1 || body[0].type !== 'ExpressionStatement') return
+      const fn = body[0].expression
+      if (fn.type !== 'ArrowFunctionExpression' && fn.type !== 'FunctionExpression') return
+      if (fn.generator) return
+      if (this.helpers.size >= 16) this.helpers.clear()
+      this.helpers.set(value, fn)
+      return fn
+    } catch {
+      return
+    }
+  }
+
+  decode(source: string, id: string) {
+    return decode(source, id, this)
+  }
+}
+
 export function decodeExecSource(source: string, outerCallId: string): ExecDecodeResult {
+  return new ExecDecoder().decode(source, outerCallId)
+}
+
+function decode(source: string, outerCallId: string, state: ExecDecoder): ExecDecodeResult {
+  let origin = source
+  let invocation: LooseNode | undefined
   let remaining = 2 ** 20
   function charge(n = 1) {
     remaining -= n
@@ -86,7 +168,8 @@ export function decodeExecSource(source: string, outerCallId: string): ExecDecod
   function printed(v: unknown): string {
     if (Array.isArray(v)) return join(v, ',')
     if (isRecord(v)) return '[object Object]'
-    const value = String(v ?? '')
+    if (v === UNKNOWN) throw new RangeError()
+    const value = String(v)
     charge(value.length + 1)
     return value
   }
@@ -107,15 +190,14 @@ export function decodeExecSource(source: string, outerCallId: string): ExecDecod
 
   const diagnostics: string[] = []
   const calls: DecodedToolCall[] = []
-  if (source.length > 256 * 1024) return { calls, diagnostics: ['EXEC_LIMIT'] }
+  if (source.length > 256 * 1024) {
+    if (source.includes('store')) state.store(UNKNOWN, UNKNOWN)
+    return { calls, diagnostics: ['EXEC_LIMIT'] }
+  }
   let program: ReturnType<typeof parse>
 
   try {
-    program = parse(source, {
-      ecmaVersion: 'latest',
-      sourceType: 'module',
-      allowAwaitOutsideFunction: true
-    })
+    program = parse(source, parseOptions)
   } catch {
     return { calls, diagnostics: ['EXEC_SYNTAX'] }
   }
@@ -124,6 +206,14 @@ export function decodeExecSource(source: string, outerCallId: string): ExecDecod
   let expansionCount = 0
 
   const assignPattern = (pattern: LooseNode, value: unknown, target: Map<string, unknown>) => {
+    if (pattern.type === 'RestElement') {
+      assignPattern(pattern.argument, value, target)
+      return
+    }
+    if (pattern.type === 'AssignmentPattern') {
+      assignPattern(pattern.left, value === undefined ? evaluate(pattern.right, target) : value, target)
+      return
+    }
     if (pattern.type === 'Identifier') {
       target.set(pattern.name, value)
       return
@@ -144,12 +234,27 @@ export function decodeExecSource(source: string, outerCallId: string): ExecDecod
     }
   }
 
-  const callFunction = (fn: StaticFunction, args: unknown[]): unknown => {
-    if (++expansionCount > MAX_EXPANSION) return UNKNOWN
+  const callFunction = (fn: StaticFunction, args: unknown[], site: LooseNode): unknown => {
+    if (++expansionCount > MAX_EXPANSION) throw new RangeError()
     const local = cloneEnv(fn.env)
-    fn.params.forEach((parameter, index) => assignPattern(parameter as LooseNode, args[index], local))
-    if (fn.body.type === 'BlockStatement') return executeStatements(fn.body.body as LooseNode[], local)
-    return evaluate(fn.body, local)
+    const previous = origin,
+      caller = invocation
+    origin = fn.origin
+    if (origin !== source) invocation ??= site
+    try {
+      fn.params.forEach((parameter, index) =>
+        assignPattern(
+          parameter as LooseNode,
+          parameter.type === 'RestElement' ? args.slice(index) : args[index],
+          local
+        )
+      )
+      if (fn.body.type === 'BlockStatement') return executeStatements(fn.body.body as LooseNode[], local)
+      return evaluate(fn.body, local)
+    } finally {
+      origin = previous
+      invocation = caller
+    }
   }
 
   const evaluateCall = (node: LooseNode, currentEnv: Map<string, unknown>): unknown => {
@@ -162,8 +267,10 @@ export function decodeExecSource(source: string, outerCallId: string): ExecDecod
       }
       const argumentNodes = node.arguments as LooseNode[]
       const values = argumentNodes.map((argument) => evaluate(argument, currentEnv))
+      const site = invocation ?? node
+      if (invocation) charge(site.end - site.start)
       const rawInput = argumentNodes[0]
-        ? source.slice(argumentNodes[0].start, argumentNodes[0].end)
+        ? origin.slice(argumentNodes[0].start, argumentNodes[0].end)
         : undefined
       const ordinal = calls.length
       calls.push({
@@ -172,19 +279,48 @@ export function decodeExecSource(source: string, outerCallId: string): ExecDecod
         name: toolName,
         input: toSerializable(values.length <= 1 ? values[0] : values),
         inputSource: rawInput,
-        source: source.slice(node.start, node.end),
-        start: node.start,
-        end: node.end
+        ...(invocation && { fromStore: true }),
+        source: source.slice(site.start, site.end),
+        start: site.start,
+        end: site.end
       })
       return { kind: 'tool-result', ordinal } satisfies ToolResultRef
     }
 
     const callee = node.callee as LooseNode
+    const invoked =
+      callee.type !== 'Identifier' && callee.type !== 'MemberExpression'
+        ? evaluate(callee, currentEnv)
+        : undefined
     const args = (node.arguments as LooseNode[]).map((argument) => evaluate(argument, currentEnv))
+    if (isStaticFunction(invoked)) return callFunction(invoked, args, node)
     if (callee.type === 'Identifier') {
+      if (currentEnv.has(callee.name)) {
+        const fn = currentEnv.get(callee.name)
+        return isStaticFunction(fn) ? callFunction(fn, args, node) : UNKNOWN
+      }
       if (callee.name === 'text') return undefined
-      const fn = currentEnv.get(callee.name)
-      return isStaticFunction(fn) ? callFunction(fn, args) : UNKNOWN
+      if (callee.name === 'store') return state.store(args[0], args[1])
+      if (callee.name === 'load') return state.load(args[0])
+      if (
+        callee.name === 'eval' &&
+        node.arguments[0]?.callee?.name === 'load' &&
+        !currentEnv.has('load') &&
+        typeof args[0] === 'string'
+      ) {
+        charge(args[0].length)
+        const fn = state.helper(args[0])
+        if (fn)
+          return {
+            kind: 'function',
+            origin: '(' + args[0] + '\n)',
+            node: fn,
+            params: fn.params,
+            body: fn.body,
+            env: cloneEnv(currentEnv)
+          } satisfies StaticFunction
+      }
+      return UNKNOWN
     }
 
     if (callee.type !== 'MemberExpression') return UNKNOWN
@@ -210,6 +346,8 @@ export function decodeExecSource(source: string, outerCallId: string): ExecDecod
     }
 
     const owner = evaluate(ownerNode, currentEnv)
+    if (name === 'toString' && isStaticFunction(owner) && !args.length)
+      return owner.origin.slice(owner.node.start, owner.node.end)
     if (Array.isArray(owner)) {
       charge(owner.length + 1)
       const callback = args[0]
@@ -226,12 +364,21 @@ export function decodeExecSource(source: string, outerCallId: string): ExecDecod
       if (name === 'map' && isStaticFunction(callback))
         return owner
           .slice(0, MAX_EXPANSION)
-          .map((value, index) => callFunction(callback, [value, index, owner]))
+          .map((value, index) => callFunction(callback, [value, index, owner], node))
       if (name === 'filter' && isStaticFunction(callback))
-        return owner.filter((value, index) => Boolean(callFunction(callback, [value, index, owner])))
+        return owner.filter((value, index) => Boolean(callFunction(callback, [value, index, owner], node)))
     }
     if (typeof owner === 'string') {
       charge(owner.length + 1)
+      if (
+        name === 'replace' &&
+        typeof args[0] === 'string' &&
+        typeof args[1] === 'string' &&
+        !args[1].includes('$')
+      ) {
+        charge(args[1].length)
+        return owner.replace(args[0], args[1])
+      }
       if (name === 'trim') return owner.trim()
       if (name === 'toLowerCase') return owner.toLowerCase()
       if (name === 'toUpperCase') return owner.toUpperCase()
@@ -281,12 +428,25 @@ export function decodeExecSource(source: string, outerCallId: string): ExecDecod
         }
         return value
       }
+      case 'TaggedTemplateExpression':
       case 'TemplateLiteral': {
+        const raw = node.type === 'TaggedTemplateExpression'
+        if (
+          raw &&
+          (node.tag.type !== 'MemberExpression' ||
+            node.tag.object.type !== 'Identifier' ||
+            node.tag.object.name !== 'String' ||
+            currentEnv.has('String') ||
+            memberName(node.tag) !== 'raw')
+        )
+          return UNKNOWN
+        const template = raw ? node.quasi : node
         let value = ''
-        for (let index = 0; index < node.quasis.length; index++) {
-          value += node.quasis[index].value.cooked ?? node.quasis[index].value.raw
-          if (index < node.expressions.length) {
-            const expression = evaluate(node.expressions[index], currentEnv)
+        for (let index = 0; index < template.quasis.length; index++) {
+          const part = template.quasis[index].value
+          value += raw ? part.raw : (part.cooked ?? part.raw)
+          if (index < template.expressions.length) {
+            const expression = evaluate(template.expressions[index], currentEnv)
             if (expression === UNKNOWN) return UNKNOWN
             value += printed(expression)
           }
@@ -353,12 +513,19 @@ export function decodeExecSource(source: string, outerCallId: string): ExecDecod
         // JS property access on a known plain object yields undefined for a
         // missing own field. A dynamic owner must remain unknown.
         if (!isRecord(owner) || isStaticFunction(owner)) return UNKNOWN
+        if (
+          owner.kind === 'tool-result' &&
+          ['output', 'session_id', 'exit_code', 'cell_id'].includes(String(property))
+        )
+          return UNKNOWN
         return Object.hasOwn(owner, property) ? owner[String(property)] : undefined
       }
       case 'ArrowFunctionExpression':
       case 'FunctionExpression':
         return {
           kind: 'function',
+          origin,
+          node,
           params: node.params,
           body: node.body,
           env: cloneEnv(currentEnv)
@@ -420,6 +587,8 @@ export function decodeExecSource(source: string, outerCallId: string): ExecDecod
         if (statement.id?.name)
           currentEnv.set(statement.id.name, {
             kind: 'function',
+            origin,
+            node: statement,
             params: statement.params,
             body: statement.body,
             env: cloneEnv(currentEnv)
@@ -432,13 +601,26 @@ export function decodeExecSource(source: string, outerCallId: string): ExecDecod
 
   const executeStatements = (statements: LooseNode[], currentEnv: Map<string, unknown>): unknown => {
     let value: unknown
-    for (const statement of statements) value = executeStatement(statement, currentEnv)
+    // Reserve lexical bindings before evaluating their initializers (including shadowed APIs).
+    for (const s of statements) {
+      if (s.type === 'VariableDeclaration')
+        for (const d of s.declarations) {
+          if (d.id.type === 'Identifier') currentEnv.set(d.id.name, UNKNOWN)
+        }
+      if (s.type === 'FunctionDeclaration' && s.id) currentEnv.set(s.id.name, UNKNOWN)
+    }
+    for (const statement of statements) {
+      value = executeStatement(statement, currentEnv)
+      if (statement.type === 'ReturnStatement') break
+    }
     return value
   }
 
   try {
     executeStatements(program.body as LooseNode[], env)
+    if (!calls.length && program.body.every(staticStatement)) return { calls, diagnostics, toolFree: true }
   } catch {
+    if (source.includes('store')) state.store(UNKNOWN, UNKNOWN)
     return { calls: [], diagnostics: ['EXEC_LIMIT'] }
   }
   const seen = new Set(calls.map((c) => c.start))
@@ -456,6 +638,42 @@ export function decodeExecSource(source: string, outerCallId: string): ExecDecod
   if (unresolved) diagnostics.push('EXEC_UNRESOLVED:' + unresolved)
   return { calls, diagnostics }
 }
-export function decodeExec(source: string, id: string) {
-  return decodeExecSource(source, id).calls
+
+// Only suppress the opaque marker for proven data expressions and storage/printing.
+// Unknown callees, conditional execution and computed tool names stay visible.
+function staticStatement(node: LooseNode): boolean {
+  switch (node.type) {
+    case 'EmptyStatement':
+    case 'Literal':
+      return true
+    case 'ExpressionStatement':
+      return staticStatement(node.expression)
+    case 'VariableDeclaration':
+      return node.declarations.every((d: LooseNode) => !d.init || staticStatement(d.init))
+    case 'BinaryExpression':
+      return staticStatement(node.left) && staticStatement(node.right)
+    case 'TemplateLiteral':
+      return node.expressions.every(staticStatement)
+    case 'ArrayExpression':
+      return node.elements.every((e: LooseNode | null) => !e || staticStatement(e))
+    case 'ObjectExpression':
+      return node.properties.every(
+        (p: LooseNode) =>
+          p.type === 'Property' && !p.computed && p.kind === 'init' && staticStatement(p.value)
+      )
+    case 'CallExpression':
+      if (
+        node.callee.type === 'MemberExpression' &&
+        memberName(node.callee) === 'toString' &&
+        !node.arguments.length
+      )
+        return ['ArrowFunctionExpression', 'FunctionExpression'].includes(node.callee.object.type)
+      return (
+        node.callee.type === 'Identifier' &&
+        ['store', 'load', 'text'].includes(node.callee.name) &&
+        node.arguments.every(staticStatement)
+      )
+    default:
+      return false
+  }
 }

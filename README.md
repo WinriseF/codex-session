@@ -37,7 +37,7 @@ Open the printed loopback URL in desktop Chrome. Choose **Load sample** to see 4
 | Locate records without loading bodies | `engine.scan(input)` | Batches as consumed |
 | Process independent files once | `summarizeMany(inputs)` | Up to two outstanding tasks |
 | Repeatedly filter and rank files | `createSessionDatabase()` | Per-file summaries and steps in WASM |
-| Query daily usage, turns, tool intervals and storage | `createTimeline()` → `import`, `query`, `storageRanking` | Normalized timeline samples in WASM |
+| Query daily usage, turns, tool intervals and storage | `createTimeline()` → `importFiles` or `import`, `query`, `storageRanking` | Normalized timeline samples in WASM |
 | Search a detail snapshot repeatedly | `createTraceIndex(snapshot)` from `/audit` | Reusable WASM index with paged line numbers and explicit disposal |
 | Locate messages and confirmed file operations | `inspectTrace(input, {query})` | Source ranges and explicit file evidence |
 | Inspect tool relationships, shell commands, patches and costs | `@winrisef/codex-session/audit` → `analyzeDetail`, `parseDetail` | JS evidence graph, plus a decoded snapshot with `parseDetail` |

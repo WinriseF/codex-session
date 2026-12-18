@@ -205,6 +205,37 @@ try {
 
 使用 `createTimeline({ day, project, decodeExec })` 建立独立的时间线索引。默认按运行环境本地日期及规范化工作目录分组。可提供日期和项目回调。禁止执行日志代码。普通 `createSessionDatabase` 保留精确目录匹配和轻量分组索引，日期筛选使用时间线接口。
 
+### 批量导入文件
+
+已有 File 或 Blob 时，使用 `timeline.importFiles(sources, options)`。下例用同一个合成样本模拟两个独立文件。实际导入目录时可用相对路径作为唯一的 sourceId，先用 `put` 恢复有效缓存，只传入新增和变更文件。
+
+```js
+import { readFile } from 'node:fs/promises'
+import { createTimeline } from '@winrisef/codex-session'
+
+const input = new Blob([await readFile('tests/fixtures/usage.jsonl')])
+const timeline = await createTimeline()
+try {
+  const results = await timeline.importFiles([
+    { sourceId: 'one', input },
+    { sourceId: 'two', input }
+  ], { concurrency: 2 })
+  for (const r of results) {
+    if ('error' in r) console.warn(r.sourceId, r.error.code)
+  }
+  console.log(timeline.query().total.total)
+} finally {
+  timeline.dispose()
+}
+```
+
+- File 按文件名识别压缩。无文件名的 Blob 可在每项指定 `compression` 为 `gzip`、`zstd` 或 `none`。同批 sourceId 必须唯一。若需要流、输入工厂或按顺序遇错停止，请用 `import`。
+- 默认 `concurrency: 'auto'`。至少两个文件且合计达到 8 MiB 时尝试增加一个模块 Worker。已知逻辑处理器不超过 2 个或设备内存提示不超过 4 GiB 时保留串行。设置 1 禁用并行，2 跳过设备提示和总量门槛。自定义解码函数、缺少 Worker 支持或启动失败时保留本地解析。
+- 并行时优先解析大文件，物理大小达到 256 MiB 的文件只由常驻端逐个处理。文件大小不能预测解压后内存。可按文件设置统一的 `maxDecodedBytes`、`maxSamples`、`maxDiagnostics` 上限。辅助线程按批次释放。部署时保留同目录的 `timeline-batch.js` 和 `timeline-worker.js`。
+- 成功项按完成顺序写入同一索引。同步回调 `onFile(index, entry, report)` 在提交后执行，entry 可供缓存。进度 `onProgress(index, bytesRead)` 使用原始下标和该文件已解压字节数，不同文件可交错。返回数组按输入顺序排列，失败项为 `{sourceId, error}`，旧版保留。取消或销毁会中止未完成任务，已提交的结果不会回滚。读取期间可查询，其他写操作返回 ENGINE_BUSY。
+
+### 单文件与常驻查询
+
 - `createTimeline()` 默认动态加载随包提供的 Acorn 解析 exec 源码。传入 `decodeExec: false` 可禁用，传入自定义静态解析函数可覆盖。普通摘要和轻量数据库不会加载 Acorn。execCount 是外层 exec 记录数，opaqueExecs 是无法识别内层调用的记录数，后者只计外层执行。支持有限静态展开，包括常量、模板、解构、局部函数、数组 map/filter、Promise.all 和 for..of。单段最多保留 128 个调用，函数和循环共享 128 次展开预算，另限制输入和中间值。动态属性和无法确认的分支可能被跳过。不能从静态命中推断操作成功。
 - `await timeline.import([{sourceId, input, sizeBytes}])` 按顺序打开输入，逐文件原子替换。返回每个文件的物理大小、解压字节数、记录数、步骤数、回合数和诊断计数。complete 仅表示用量对账完整性，工具投影另看 truncatedFields 等字段。sizeBytes 可省略，默认取实际输入字节数。支持输入工厂、取消、进度及样本上限。失败时保留之前已提交的文件和当前文件的旧版。导入期间查询可见已提交的结果，其他写请求返回 ENGINE_BUSY。
 - `timeline.query(filter).storage` 和 `timeline.storageRanking({...filter, offset, limit})` 使用同一组选中文件。统计口径及分页限制与常驻数据库相同，支持日期范围。日期必须有效且起点不能晚于终点。

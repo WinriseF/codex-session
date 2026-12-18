@@ -47,10 +47,14 @@ async function* nodeZstd(chunks: AsyncIterable<Uint8Array>, signal: AbortSignal)
   if (typeof createZstdDecompress !== 'function') return yield* wasmZstd(chunks)
 
   const { Readable, pipeline }: typeof import('node:stream') = await import(streams)
-  const decoder = createZstdDecompress({
-    chunkSize: 1024 * 1024,
+  // Keep two output pages ahead of the synchronous WASM reader without queuing
+  // several MiB of compressed input on the writable side.
+  const settings = {
+    readableHighWaterMark: 4 * 1024 * 1024,
+    chunkSize: 2 * 1024 * 1024,
     params: { [constants.ZSTD_d_windowLogMax]: 23 } // Same 8 MiB window as WASM.
-  })
+  }
+  const decoder = createZstdDecompress(settings)
   const src = Readable.from(chunks, { objectMode: false, signal })
   // Pipeline forwards source failures to the decoder's async iterator.
   pipeline(src, decoder, () => {})

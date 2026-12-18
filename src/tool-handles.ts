@@ -2,14 +2,20 @@
 // Keep namespaces intact, and don't turn a literal null into a reusable ID.
 export type Alias = 'id' | 'sid' | 'number'
 export function resultHandles(body: string, alias?: Alias) {
-  const cellId = body.match(
-    /(?:^|\n)[ \t]*(?:Script running with |\{[ \t]*")?cell[_ ]id["'=: \t]+([\w.-]+(?::[\w.-]+)*)/i
-  )?.[1]
+  // Long command output rarely contains an ID. Check the short literal before
+  // matching line boundaries and optional prefixes across the entire string.
+  const cellId = /cell[_ ]id/i.test(body)
+    ? body.match(
+        /(?:^|\n)[ \t]*(?:Script running with |\{[ \t]*")?cell[_ ]id["'=: \t]+([\w.-]+(?::[\w.-]+)*)/i
+      )?.[1]
+    : undefined
   const sessions = body.includes('"session_id"') ? printedSessions(body) : undefined
   const sessionId =
-    body.match(
-      /(?:^|\n)[ \t]*(?:Process running with )?session[_ ]id["'=: \t]+([\w.-]+(?::[\w.-]+)*)/i
-    )?.[1] ?? (sessions?.length === 1 ? sessions[0] : undefined)
+    (/session[_ ]id/i.test(body)
+      ? body.match(
+          /(?:^|\n)[ \t]*(?:Process running with )?session[_ ]id["'=: \t]+([\w.-]+(?::[\w.-]+)*)/i
+        )?.[1]
+      : undefined) ?? (sessions?.length === 1 ? sessions[0] : undefined)
   return {
     cellId: valid(cellId),
     sessionId: valid(sessionId) ?? (alias ? printedAlias(body, alias) : undefined),

@@ -201,11 +201,11 @@ function result(p: Record<string, unknown>, alias?: Alias, projected?: string) {
     identifier(data, 'session') ??
     (ids.sessionId ? 'session:' + ids.sessionId : projected ? 'session:' + projected : undefined)
   const running =
-    !/[\s"']?(?:exit[_ ]code|exited with code)["'=:\s]+-?\d+/i.test(body) &&
     data.exit_code === undefined &&
     data.exitCode === undefined &&
     data.status !== 'failed' &&
-    Boolean(linked || cell || data.status === 'running' || /process running|script running/i.test(body))
+    Boolean(linked || cell || data.status === 'running' || /process running|script running/i.test(body)) &&
+    !/(?:exit[_ ]code|exited with code)["'=:\s]+-?\d+/i.test(body)
   return {
     running,
     duration: seconds === undefined ? undefined : positive(seconds * 1000),

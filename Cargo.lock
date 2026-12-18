@@ -55,14 +55,14 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "codex-session-compression"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "zstd-safe",
 ]
 
 [[package]]
 name = "codex-session-core"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "base64",
  "indexmap",
@@ -74,7 +74,7 @@ dependencies = [
 
 [[package]]
 name = "codex-session-images"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "image-webp",
  "png",
@@ -83,7 +83,7 @@ dependencies = [
 
 [[package]]
 name = "codex-session-wasm"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "codex-session-core",
  "serde",

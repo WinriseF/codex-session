@@ -1,4 +1,4 @@
-# SDK 接口 · 开发版（基于 0.1.1）
+# SDK 接口 · 0.2.0
 
 [English guide](guide.en.md) · [架构](architecture.md) · [迁移](migration.md) · [验收](validation.md)
 

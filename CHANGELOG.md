@@ -1,11 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 · 2026-12-18
 
 - Add `timeline.importFiles` for independent File and Blob imports with one optional helper Worker, per-file errors and a single resident index. Deploy `timeline-batch.js` and `timeline-worker.js` with the SDK. Existing `timeline.import` remains sequential.
-
 - Resolve bounded, per-input `store` / `load` helper functions by static analysis. Preserve the invocation's byte range and resolved input when inspecting nested tools. No logged JavaScript runs.
 - Preserve namespaced cell IDs, link script waits separately from shell sessions and correlate printed process identifiers with shared batches. Keep ambiguous child outcomes unknown.
+- Report `partialExecs` separately when a stored helper identifies a tool but leaves dynamic arguments unknown. Refresh cached coverage reports for the new field.
+- Reduce repeated scans of long tool outputs and overlap Node.js Zstd decoding with WASM processing.
 - Rebuild cached analysis from the original input. Deploy the matching WASM and JavaScript assets together, including `tool-handles.js`.
 
 ## 0.1.1 · 2026-12-18

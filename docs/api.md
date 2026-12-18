@@ -209,10 +209,11 @@ try {
 - `await timeline.import([{sourceId, input, sizeBytes}])` 按顺序打开输入，逐文件原子替换。返回每个文件的物理大小、解压字节数、记录数、步骤数、回合数和诊断计数。complete 仅表示用量对账完整性，工具投影另看 truncatedFields 等字段。sizeBytes 可省略，默认取实际输入字节数。支持输入工厂、取消、进度及样本上限。失败时保留之前已提交的文件和当前文件的旧版。导入期间查询可见已提交的结果，其他写请求返回 ENGINE_BUSY。
 - `timeline.query(filter).storage` 和 `timeline.storageRanking({...filter, offset, limit})` 使用同一组选中文件。统计口径及分页限制与常驻数据库相同，支持日期范围。日期必须有效且起点不能晚于终点。
 - `storage.top5Bytes` 和 `storage.top10Bytes` 按命中文件从大到小统计。给 `storageRanking` 传入 `order` 可按 largest（默认）、smallest、steps、duration、tokens、newest 或 oldest 排序，排序后再分页。
-- 内置解析器按输入隔离 `store` / `load`，按记录顺序识别 `eval(load('key'))(...)` 中的单个函数表达式。只遍历 Acorn 语法树，不运行 JS。仅保存字符串、数字、布尔值和 null。最多 128 个键，键长上限 256，键和值合计最多 1,048,576 个 UTF-16 码元，非字符串值按 1 计。单个函数字符串最多 16,384 个码元。追加读取的未终止行只在当前快照生效。独立调用 `decodeExecSource` 不共享状态。
+- 内置解析器按输入隔离 `store` / `load`，按记录顺序识别 `eval(load('key'))(...)` 中的单个函数表达式。只遍历 Acorn 语法树，不运行 JS。仅保存标量和带未知片段的字符串模板，达到容量时优先淘汰最久未使用的键。最多 128 个键，键长上限 256，键和值合计最多 1,048,576 个 UTF-16 码元，非字符串值按 1 计。单个函数字符串最多 16,384 个码元。追加读取的未终止行只在当前快照生效。独立调用 `decodeExecSource` 不共享状态。
 - `opaqueExecs` 排除可证明只做数据运算、存取或打印的脚本。外层 exec 仍保留。依赖未记录的运行时值、无法区分的条件分支或超出预算时，不能据此补写命令。`unlinkedContinuations` 统计无法定位原任务的续接，`unlinkedResults` 统计未能关联至执行批次的返回。两个计数可能来自同一组记录，不宜相加当作失败次数。工具覆盖与 `summary.tokenUsage.complete` 独立。
-- `wait` 的 Cell ID 与 `write_stdin` 的进程 ID 分开匹配，保留冒号。并行结果只能归属批次时，子进程状态仍为未知。多任务轮询的共同结果只提供来源，不重复分配耗时。可通过详情轨迹中的 `resolvedInput` 查看由已保存函数还原的输入，原始记录仍以 `refs` 为准。
-- `await timeline.analyze(file)` 单遍分析用量、工具批次、关联来源、步骤窗口和回合。工具结果可先于调用到达，续接任务优先匹配显式标识，未提供标识时只关联同回合唯一运行中的命令。共享批次仅有一份耗时。缺少显式耗时时尝试通过时间戳关联，无法确定则保留 null。超长工具正文字段按 256 KiB 上限跳过，检查 truncatedFields、opaqueExecs 和 unlinkedContinuations 决定是否回退。
+- `partialExecs` 单独统计已识别工具、但所用辅助函数含未知插值的外层 exec。仅在未知片段位于普通字符串字面量内时尝试展开，受影响的参数保持未知。详情用一条 `EXEC_PARTIAL_INPUT` 诊断指向首次出现的位置，具体命令与文件路径仅按已知参数提取。该指标不包含在 `opaqueExecs` 内，也不代表所有动态参数的数量。
+- `wait` 的 Cell ID 与 `write_stdin` 的进程 ID 分开匹配，保留冒号。单条命令依次打印输出和 `session_id` 时，要求脚本完成头、输出、数字 ID 各占一块。输出末行的数字不能单独证明关联。并行结果只能归属批次时，子进程状态仍为未知。多任务轮询的共同结果只提供来源，不重复分配耗时。可通过详情轨迹中的 `resolvedInput` 查看由已保存函数还原的输入，原始记录仍以 `refs` 为准。
+- `await timeline.analyze(file)` 单遍分析用量、工具批次、关联来源、步骤窗口和回合。工具结果可先于调用到达，续接任务优先匹配显式标识，未提供标识时只关联同回合唯一运行中的命令。共享批次仅有一份耗时。缺少显式耗时时尝试通过时间戳关联，无法确定则保留 null。超长工具正文字段按 256 KiB 上限跳过，检查 truncatedFields、opaqueExecs、partialExecs 和 unlinkedContinuations 决定是否回退。
 - 筛选模型时，首响应和回合耗时只统计模型匹配的回合。未知模型回合仍参与未指定模型的统计。文件的末次模型不用于补齐回合。升级时请从源文件重建旧版 `TimelineFile` 缓存。
 - 时间线和详情共用工具耗时证据。工具结果读取 payload、其 `output` 或 `result` 及结果下一层的 `data`、`result`、`output` 中的 `wall_time_seconds` 或 `wallTimeSeconds`，也识别文本行首的 `Wall time`。工具结束事件读取 `duration.secs` 和 `duration.nanos`。显式零值有效，忽略任意嵌套的元数据。步骤统计只计算执行区间与步骤窗口的交集。
 - 单文件 `analysis.activity` 与 `analysis.performance` 给出完整会话的活动及性能汇总。详情步骤的推理条数、助手消息和起始记录按回合分别结算。没有时间证据的批次仍计入执行次数。
@@ -292,7 +293,7 @@ console.log(result.tokenUsage.total.total, result.trajectory.length, coverage)
 
 - `analyzeDetail(input, options)` 单次消费输入，保留选中字段、轨迹与工具关系。需要正文的单行默认最多 64 MiB，可用 maxRecordBytes 调至 512 MiB，超限返回 RESOURCE_LIMIT。压缩流按输入描述声明 compression，建议指定 maxDecodedBytes。source.size 统计原始输入字节，记录位置相对解压数据。内存随记录数和保留字段增长。
 - `parseDetail(file, options)` 在同一次读取中将实际解析的字节独立保存为可随机读取的 snapshot，源文件后续变更不影响下钻。默认解压上限 8 GiB，读取正文时单行上限 512 MiB。以该快照调用 `searchTrace(snapshot, query)`、`inspectTrace(snapshot, event)` 和 `conversation(snapshot, result.trajectory)`。这里的 inspectTrace 与包根入口同名，参数不同。
-- 两个入口都返回 result 和 coverage。检查 truncatedFields、opaqueExecs、unlinkedContinuations 和 unlinkedResults。静态识别有上限，未知状态不能当作执行成功。默认启用 Bash、PowerShell 和 CMD 分析，按需加载本地 Tree-sitter 资源。shellBaseUrl 可指定以斜杠结尾的可信资源目录。设置 shell 为 false 可跳过命令语法解析及相关文件推断。
+- 两个入口都返回 result 和 coverage。检查 truncatedFields、opaqueExecs、partialExecs、unlinkedContinuations 和 unlinkedResults。静态识别有上限，未知状态不能当作执行成功。默认启用 Bash、PowerShell 和 CMD 分析，按需加载本地 Tree-sitter 资源。shellBaseUrl 可指定以斜杠结尾的可信资源目录。设置 shell 为 false 可跳过命令语法解析及相关文件推断。
 - `estimateApiCost(result.tokenUsage, catalog, fallbackModel)` 按调用方提供的 PriceCatalog 估算费用。用量不完整、模型缺价或无法对账时返回 undefined。
 - `scanSessionCompression(file)` 返回的 `sourceFingerprint` 绑定扫描时的文件内容。`prepare(file, scan, edits)` 对同一不可变 File 复用指纹，重新打开文件后流式校验。指纹缺失、文件变化或行范围越界时抛出 `SOURCE_MISMATCH`。请重新扫描并基于新行生成编辑计划。旧版扫描缓存需要重建一次。
 - 精简改写与重复判断保留 JSON 数字原文，包括大整数、高精度小数和负零。运行时缺少保留原文所需的 JSON 接口时，涉及这些数字的操作会抛出 `UNSAFE_INTEGER`。

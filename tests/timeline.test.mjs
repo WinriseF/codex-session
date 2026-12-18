@@ -747,3 +747,54 @@ test('a bare number requires explicit, exclusive printing of the command session
   }
   db.dispose()
 })
+
+test('the helper cache retains recent reads and accepts writes at capacity', async () => {
+  const db = await createTimeline()
+  const a = await db.analyze(
+    bytes(
+      context(),
+      ...Array.from({ length: 128 }, (_, i) =>
+        execRow('s' + i, "store('" + i + "','()=>tools.read" + i + "()')")
+      ),
+      execRow('touch', "load('0')"),
+      execRow('new', "store('fn','()=>tools.latest()')"),
+      execRow('hit', "eval(load('0'))()"),
+      execRow('miss', "eval(load('1'))()"),
+      execRow('fresh', "eval(load('fn'))()"),
+      step(10)
+    )
+  )
+  assert.deepEqual(
+    a.executions.slice(-3).map((e) => e.names[0]),
+    ['read0', 'exec', 'latest']
+  )
+  assert.equal(a.opaqueExecs, 1)
+  db.dispose()
+})
+
+test('data-only discovery excludes unknown callbacks and holes outside strings', async () => {
+  const db = await createTimeline()
+  const scan = (...scripts) =>
+    db.analyze(bytes(context(), ...scripts.map((input, i) => execRow('x' + i, input)), step(10)))
+  const a = await scan(
+    'text(ALL_TOOLS.filter(t=>/git/.test(t.name)).map(t=>t.name))',
+    'await Promise.all([...[1,2]].map(n=>tools.read({n})))'
+  )
+  assert.equal(a.opaqueExecs, 0)
+  assert.deepEqual(a.executions.at(-1).names, ['read', 'read'])
+  for (const input of ['()=>tools.${name}()', "()=>tools['${name}']()", '()=>/*${unknown}*/tools.fake()']) {
+    const b = await scan("store('fn', `" + input + '`)', "eval(load('fn'))()")
+    // Both the unknown initializer and the invocation remain unresolved.
+    assert.equal(b.opaqueExecs, 2)
+    assert.equal(b.partialExecs, 0)
+    assert.equal(b.executions.at(-1).names[0], 'exec')
+  }
+  assert.equal((await scan('ALL_TOOLS.map(t=>tools.fake(t))')).opaqueExecs, 1)
+  const uncertain = await scan(
+    "store('fn','()=>tools.first()')",
+    "load('unknown') && store('fn','()=>tools.second()')",
+    "eval(load('fn'))()"
+  )
+  assert.equal(uncertain.executions.at(-1).names[0], 'exec')
+  db.dispose()
+})

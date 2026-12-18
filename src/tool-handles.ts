@@ -1,7 +1,8 @@
 // A cell identifies a whole script. A session identifies a shell process.
 // Keep namespaces intact, and don't turn a literal null into a reusable ID.
-export type Alias = 'id' | 'sid' | 'number'
-export function resultHandles(body: string, alias?: Alias) {
+export type Alias = 'id' | 'sid' | 'number' | 'outputThenId'
+export function resultHandles(body: string, alias?: Alias, numericTail = false) {
+  if (alias === 'outputThenId') alias = numericTail ? 'number' : undefined
   // Long command output rarely contains an ID. Check the short literal before
   // matching line boundaries and optional prefixes across the entire string.
   const cellId = /cell[_ ]id/i.test(body)

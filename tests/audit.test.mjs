@@ -1063,7 +1063,13 @@ test('saved helper chains preserve resolved parameters, original source, shell e
     step
   )
   const { result: r, coverage, snapshot } = await parseDetail(new File([data], 'demo.jsonl'))
-  assert.deepEqual(Object.values(coverage), [0, 0, 0, 0])
+  assert.deepEqual(coverage, {
+    truncatedFields: 0,
+    opaqueExecs: 0,
+    partialExecs: 0,
+    unlinkedContinuations: 0,
+    unlinkedResults: 0
+  })
   assert.equal(r.processes.length, 1)
   assert.equal(r.processes[0].command, 'git status; cat fixture.txt')
   assert.deepEqual(
@@ -1173,5 +1179,70 @@ test('mixed batches distinguish newly started processes from polled handles and 
     r.activity.tools.filter((t) => t.continuationTargetId).map((t) => [t.callId, t.continuationTargetId]),
     [['poll1', 'tool-mix']]
   )
+  db.dispose()
+})
+
+test('stored functions with unknown string values identify tools without inventing commands', async () => {
+  const exec = (call_id, input) => item('custom_tool_call', { name: 'exec', call_id, input })
+  const data = bytes(
+    context,
+    exec('init', "store('run', `async cmd=>tools.exec_command({cmd:'ROOT=${load('missing')} '+cmd})`)"),
+    result('init', 'Script completed'),
+    exec('a', "eval(load('run'))('git status')"),
+    result('a', 'Process running with session ID 123'),
+    call('write_stdin', 'more', { session_id: 123 }),
+    result('more', { exit_code: 0 }),
+    exec('b', "eval(load('run'))('cat unknown')"),
+    result('b', 'Script completed'),
+    step
+  )
+  const db = await createTimeline()
+  const a = await db.analyze(data)
+  const { coverage, result: r } = await analyzeDetail(data, { shell: false })
+  for (const stats of [a, coverage]) {
+    assert.equal(stats.partialExecs, 2)
+    assert.equal(stats.opaqueExecs, 0)
+    assert.equal(stats.unlinkedContinuations, 0)
+  }
+  assert.equal(r.processes.length, 0)
+  assert.equal(r.diagnostics.filter((d) => d.code === 'EXEC_PARTIAL_INPUT').length, 1)
+  assert.ok(!JSON.stringify(r).includes('\\u0000'))
+  db.dispose()
+})
+
+test('printing output before a process ID requires an independent final text block', async () => {
+  const db = await createTimeline()
+  for (const [lines, field, expected] of [
+    [['Script completed', 'out', '121'], 'session_id', true],
+    [['Script completed', 'out\n121'], 'session_id', false],
+    [['Script completed', 'out', '121'], 'exit_code', false],
+    [['Script completed', 'out', 'x\n121'], 'session_id', false],
+    [['Script completed', 'out', '121', '121'], 'session_id', false],
+    [['Script failed', 'out', '121'], 'session_id', false]
+  ]) {
+    const data = bytes(
+      context,
+      item('custom_tool_call', {
+        name: 'exec',
+        call_id: 'a',
+        input:
+          "const r=await tools.exec_command({cmd:'git status'});text(r.output); if(r.session_id) text(r." +
+          field +
+          ')'
+      }),
+      result(
+        'a',
+        lines.map((text) => ({ text }))
+      ),
+      call('write_stdin', 'more', { session_id: 121 }),
+      result('more', { exit_code: 0 }),
+      step
+    )
+    const a = await db.analyze(data)
+    const { result: r, coverage } = await analyzeDetail(data, { shell: false })
+    assert.equal(a.unlinkedContinuations, expected ? 0 : 1)
+    assert.equal(coverage.unlinkedContinuations, a.unlinkedContinuations)
+    assert.deepEqual(r.processes[0].continuationCallIds, expected ? ['more'] : [])
+  }
   db.dispose()
 })

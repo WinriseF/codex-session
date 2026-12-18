@@ -93,7 +93,14 @@ export function parseToolResult(value: unknown, alias?: Alias) {
     text.match(/(?:exit[_ ]code|exited with code)["'=:\s]+(-?\d+)/i)?.[1] ?? Number.NaN
   )
   const exitCode = structuredExitCode ?? (Number.isFinite(textExitCode) ? textExitCode : undefined)
-  const ids = resultHandles(text, alias)
+  const blocks = asObject(value)?.output ?? value
+  const numericTail =
+    alias === 'outputThenId' &&
+    Array.isArray(blocks) &&
+    blocks.length === 3 &&
+    extractText(blocks[0]).startsWith('Script completed') &&
+    /^\d{1,15}$/.test(extractText(blocks[2]).trim())
+  const ids = resultHandles(text, alias, numericTail)
   const sessionId = objects.map((item) => toolIdentifiers(item).sessionId).find(Boolean) ?? ids.sessionId
   const cellId = objects.map((item) => toolIdentifiers(item).cellId).find(Boolean) ?? ids.cellId
   const explicitStatus = objects.map((item) => asString(item.status)?.toLowerCase()).find(Boolean)

@@ -5,6 +5,15 @@ import type { Alias } from './tool-handles.js'
 import type { AnyNode, Pattern } from 'acorn'
 
 const UNKNOWN = Symbol('unknown')
+// Unknown interpolations may occur in a stored function's *string literals*.
+// Carry holes only while composing source. They never become a runtime value.
+const HOLE = '\0'
+class Incomplete {
+  constructor(readonly pattern: string) {}
+}
+function isUnknown(value: unknown) {
+  return value === UNKNOWN || value instanceof Incomplete
+}
 const MAX_EXPANSION = 128
 const BLOCKED_PROPERTIES = new Set(['__proto__', 'prototype', 'constructor'])
 
@@ -18,9 +27,9 @@ type StaticFunction = {
   env: Map<string, unknown>
 }
 
-type ToolResultRef = {
-  kind: 'tool-result'
-  ordinal: number
+class ToolResultRef {
+  readonly kind = 'tool-result'
+  constructor(readonly ordinal: number) {}
 }
 
 export type DecodedToolCall = {
@@ -39,11 +48,14 @@ export type ExecDecodeResult = {
   calls: DecodedToolCall[]
   diagnostics: string[]
   toolFree?: boolean
+  partial?: boolean
   sessionAlias?: Alias
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
+  return (
+    typeof value === 'object' && value !== null && !Array.isArray(value) && !(value instanceof Incomplete)
+  )
 }
 
 function isStaticFunction(value: unknown): value is StaticFunction {
@@ -59,7 +71,12 @@ function isStaticFunction(value: unknown): value is StaticFunction {
 function memberName(node: LooseNode): string | undefined {
   if (node.type !== 'MemberExpression') return
   if (!node.computed && node.property?.type === 'Identifier') return node.property.name
-  if (node.computed && node.property?.type === 'Literal' && typeof node.property.value === 'string')
+  if (
+    node.computed &&
+    node.property?.type === 'Literal' &&
+    typeof node.property.value === 'string' &&
+    !node.property.value.includes(HOLE)
+  )
     return node.property.value
 }
 
@@ -81,9 +98,12 @@ function isToolsCall(node: LooseNode) {
 
 const parseOptions = { ecmaVersion: 'latest', sourceType: 'module', allowAwaitOutsideFunction: true } as const
 
-// Only primitive values survive a cell boundary. Never retain captured environments,
+// Only scalars and bounded string patterns survive a cell boundary. Never retain captured environments,
 // tool results, or arbitrary object graphs from an earlier record.
-type Stored = string | number | boolean | null
+type Stored = string | number | boolean | null | Incomplete
+function storedSize(value: Stored) {
+  return value instanceof Incomplete ? value.pattern.length : typeof value === 'string' ? value.length : 1
+}
 const MAX_STORED = 1024 * 1024
 const MAX_HELPER = 16 * 1024
 
@@ -112,24 +132,36 @@ export class ExecDecoder {
     }
     const old = this.values.get(key)
     if (old !== undefined) {
-      this.size -= key.length + (typeof old === 'string' ? old.length : 1)
+      this.size -= key.length + storedSize(old)
       this.values.delete(key)
     }
     if (
       value !== null &&
+      !(value instanceof Incomplete) &&
       typeof value !== 'string' &&
       typeof value !== 'boolean' &&
       typeof value !== 'number'
     )
       return
-    const size = key.length + (typeof value === 'string' ? value.length : 1)
-    if (key.length > 256 || this.values.size >= 128 || this.size + size > MAX_STORED) return
+    const size = key.length + storedSize(value)
+    if (key.length > 256 || size > MAX_STORED) return
+    // A long session must still be able to define new helpers after key 128.
+    while (this.values.size >= 128 || this.size + size > MAX_STORED) {
+      const [first, entry] = this.values.entries().next().value!
+      this.size -= first.length + storedSize(entry)
+      this.values.delete(first)
+    }
     this.size += size
     this.values.set(key, value)
   }
 
   load(key: unknown) {
-    return typeof key === 'string' && this.values.has(key) ? this.values.get(key) : UNKNOWN
+    if (typeof key !== 'string') return UNKNOWN
+    const value = this.values.get(key)
+    if (value === undefined) return UNKNOWN
+    this.values.delete(key)
+    this.values.set(key, value)
+    return value
   }
 
   // Only accept a single function expression. Parsing the whole string rules out trailing statements.
@@ -138,7 +170,22 @@ export class ExecDecoder {
     const hit = this.helpers.get(value)
     if (hit) return hit
     try {
-      const { body } = parse('(' + value + '\n)', parseOptions)
+      let holes = 0
+      const partial = value.includes(HOLE)
+      const { body } = parse(
+        '(' + value + '\n)',
+        partial
+          ? {
+              ...parseOptions,
+              onToken(token) {
+                if (token.type.label === 'string')
+                  holes += value.slice(token.start - 1, token.end - 1).split(HOLE).length - 1
+              }
+            }
+          : parseOptions
+      )
+      // Reject dynamic syntax, comments, regexes, or template delimiters.
+      if (partial && holes !== value.split(HOLE).length - 1) return
       if (body.length !== 1 || body[0].type !== 'ExpressionStatement') return
       const fn = body[0].expression
       if (fn.type !== 'ArrowFunctionExpression' && fn.type !== 'FunctionExpression') return
@@ -173,6 +220,7 @@ export function decodeExecSource(source: string, outerCallId: string): ExecDecod
 function decode(source: string, outerCallId: string, state: ExecDecoder): ExecDecodeResult {
   let origin = source
   let invocation: LooseNode | undefined
+  let partial = false
   let remaining = 2 ** 20
   function charge(n = 1) {
     remaining -= n
@@ -185,7 +233,7 @@ function decode(source: string, outerCallId: string, state: ExecDecoder): ExecDe
   function printed(v: unknown): string {
     if (Array.isArray(v)) return join(v, ',')
     if (isRecord(v)) return '[object Object]'
-    if (v === UNKNOWN) throw new RangeError()
+    if (isUnknown(v)) throw new RangeError()
     const value = String(v)
     charge(value.length + 1)
     return value
@@ -196,7 +244,7 @@ function decode(source: string, outerCallId: string, state: ExecDecoder): ExecDe
   }
   function toSerializable(value: unknown): unknown {
     charge(typeof value === 'string' ? value.length + 1 : 1)
-    if (value === UNKNOWN) return undefined
+    if (isUnknown(value)) return undefined
     if (Array.isArray(value)) return value.map(toSerializable)
     if (isRecord(value)) {
       if (value.kind === 'tool-result' || value.kind === 'function') return undefined
@@ -224,6 +272,7 @@ function decode(source: string, outerCallId: string, state: ExecDecoder): ExecDe
   let expansionCount = 0
   let sessionAlias: Alias | undefined
   let printCount = 0
+  let printedOutput = false
   // Some wrappers print {id: result.session_id} instead of the complete result.
   // Only trust an alias bound to the sole statically identified command.
   function observePrint(expr: LooseNode, scope: Map<string, unknown>) {
@@ -235,6 +284,7 @@ function decode(source: string, outerCallId: string, state: ExecDecoder): ExecDe
     )
       return
     printCount++
+    sessionAlias = undefined
     const arg = expr.arguments[0]
     let alias: Alias = 'number'
     let member = arg
@@ -252,13 +302,12 @@ function decode(source: string, outerCallId: string, state: ExecDecoder): ExecDe
     }
     if (member?.type !== 'MemberExpression' || member.object.type !== 'Identifier') return
     const owner = scope.get(member.object.name)
-    if (
-      memberName(member) === 'session_id' &&
-      isRecord(owner) &&
-      owner.kind === 'tool-result' &&
-      owner.ordinal === 0
-    )
-      sessionAlias = alias
+    if (!(owner instanceof ToolResultRef) || owner.ordinal !== 0) return
+    if (memberName(member) === 'output' && printCount === 1 && member === arg) printedOutput = true
+    if (memberName(member) === 'session_id') {
+      if (alias !== 'number' || printCount === 1) sessionAlias = alias
+      else if (printCount === 2 && printedOutput) sessionAlias = 'outputThenId'
+    }
   }
 
   const assignPattern = (pattern: LooseNode, value: unknown, target: Map<string, unknown>) => {
@@ -285,7 +334,7 @@ function decode(source: string, outerCallId: string, state: ExecDecoder): ExecDe
         if (property.type !== 'Property') continue
         const keyNode = property.key as LooseNode
         const key = keyNode.type === 'Identifier' ? keyNode.name : keyNode.value
-        if (typeof key === 'string') assignPattern(property.value, value[key], target)
+        if (typeof key === 'string' && !key.includes(HOLE)) assignPattern(property.value, value[key], target)
       }
     }
   }
@@ -296,7 +345,10 @@ function decode(source: string, outerCallId: string, state: ExecDecoder): ExecDe
     const previous = origin,
       caller = invocation
     origin = fn.origin
-    if (origin !== source) invocation ??= site
+    if (origin !== source) {
+      invocation ??= site
+      if (origin.includes(HOLE)) partial = true
+    }
     try {
       fn.params.forEach((parameter, index) =>
         assignPattern(
@@ -334,13 +386,13 @@ function decode(source: string, outerCallId: string, state: ExecDecoder): ExecDe
         ordinal,
         name: toolName,
         input: toSerializable(values.length <= 1 ? values[0] : values),
-        inputSource: rawInput,
+        inputSource: rawInput?.includes(HOLE) ? undefined : rawInput,
         ...(invocation && { fromStore: true }),
         source: source.slice(site.start, site.end),
         start: site.start,
         end: site.end
       })
-      return { kind: 'tool-result', ordinal } satisfies ToolResultRef
+      return new ToolResultRef(ordinal)
     }
 
     const callee = node.callee as LooseNode
@@ -368,14 +420,15 @@ function decode(source: string, outerCallId: string, state: ExecDecoder): ExecDe
         callee.name === 'eval' &&
         node.arguments[0]?.callee?.name === 'load' &&
         !currentEnv.has('load') &&
-        typeof args[0] === 'string'
+        (typeof args[0] === 'string' || args[0] instanceof Incomplete)
       ) {
-        charge(args[0].length)
-        const fn = state.helper(args[0])
+        const script = args[0] instanceof Incomplete ? args[0].pattern : args[0]
+        charge(script.length)
+        const fn = state.helper(script)
         if (fn)
           return {
             kind: 'function',
-            origin: '(' + args[0] + '\n)',
+            origin: '(' + script + '\n)',
             node: fn,
             params: fn.params,
             body: fn.body,
@@ -409,12 +462,12 @@ function decode(source: string, outerCallId: string, state: ExecDecoder): ExecDe
 
     const owner = evaluate(ownerNode, currentEnv)
     if (name === 'toString' && isStaticFunction(owner) && !args.length)
-      return owner.origin.slice(owner.node.start, owner.node.end)
+      return owner.origin.includes(HOLE) ? UNKNOWN : owner.origin.slice(owner.node.start, owner.node.end)
     if (Array.isArray(owner)) {
       charge(owner.length + 1)
       const callback = args[0]
       if (name === 'join') {
-        if (owner.includes(UNKNOWN) || args[0] === UNKNOWN) return UNKNOWN
+        if (owner.some(isUnknown) || isUnknown(args[0])) return UNKNOWN
         return join(owner, typeof args[0] === 'string' ? args[0] : ',')
       }
       if (name === 'slice')
@@ -430,20 +483,31 @@ function decode(source: string, outerCallId: string, state: ExecDecoder): ExecDe
         return owner
           .slice(0, MAX_EXPANSION)
           .map((value, index) => callFunction(callback, [value, index, owner], node))
-      if (name === 'filter' && isStaticFunction(callback))
-        return owner.filter((value, index) => Boolean(callFunction(callback, [value, index, owner], node)))
+      if (name === 'filter' && isStaticFunction(callback)) {
+        let known = true
+        const filtered = owner.filter((value, index) => {
+          const keep = callFunction(callback, [value, index, owner], node)
+          if (isUnknown(keep)) known = false
+          return Boolean(keep)
+        })
+        return known ? filtered : UNKNOWN
+      }
+    }
+    if (
+      name === 'replace' &&
+      (typeof owner === 'string' || owner instanceof Incomplete) &&
+      typeof args[0] === 'string'
+    ) {
+      const text = owner instanceof Incomplete ? owner.pattern : owner
+      const replacement =
+        args[1] instanceof Incomplete ? args[1].pattern : args[1] === UNKNOWN ? HOLE : args[1]
+      if (typeof replacement !== 'string' || replacement.includes('$')) return UNKNOWN
+      charge(text.length + replacement.length + 1)
+      const next = text.replace(args[0], replacement)
+      return next.includes(HOLE) ? new Incomplete(next) : next
     }
     if (typeof owner === 'string') {
       charge(owner.length + 1)
-      if (
-        name === 'replace' &&
-        typeof args[0] === 'string' &&
-        typeof args[1] === 'string' &&
-        !args[1].includes('$')
-      ) {
-        charge(args[1].length)
-        return owner.replace(args[0], args[1])
-      }
       if (name === 'trim') return owner.trim()
       if (name === 'toLowerCase') return owner.toLowerCase()
       if (name === 'toUpperCase') return owner.toUpperCase()
@@ -462,12 +526,26 @@ function decode(source: string, outerCallId: string, state: ExecDecoder): ExecDe
     if (!node) return undefined
     switch (node.type) {
       case 'Literal':
-        return node.regex || node.bigint ? UNKNOWN : node.value
+        return node.regex || node.bigint || (typeof node.value === 'string' && node.value.includes(HOLE))
+          ? UNKNOWN
+          : node.value
       case 'Identifier':
         if (node.name === 'undefined') return undefined
         return currentEnv.has(node.name) ? currentEnv.get(node.name) : UNKNOWN
-      case 'ArrayExpression':
-        return node.elements.map((element: LooseNode | null) => evaluate(element, currentEnv))
+      case 'ArrayExpression': {
+        const values: unknown[] = []
+        let complete = true
+        for (const el of node.elements) {
+          if (el?.type === 'SpreadElement') {
+            const part = evaluate(el.argument, currentEnv)
+            if (Array.isArray(part)) {
+              charge(part.length)
+              for (const entry of part) values.push(entry)
+            } else complete = false
+          } else values.push(evaluate(el, currentEnv))
+        }
+        return complete ? values : UNKNOWN
+      }
       case 'ObjectExpression': {
         const value: Record<string, unknown> = Object.create(null)
         for (const property of node.properties as LooseNode[]) {
@@ -488,6 +566,7 @@ function decode(source: string, outerCallId: string, state: ExecDecoder): ExecDe
             : keyNode.type === 'Identifier'
               ? keyNode.name
               : keyNode.value
+          if (typeof key === 'string' && key.includes(HOLE)) return UNKNOWN
           if ((typeof key === 'string' || typeof key === 'number') && !BLOCKED_PROPERTIES.has(String(key)))
             value[String(key)] = evaluate(property.value, currentEnv)
         }
@@ -512,16 +591,19 @@ function decode(source: string, outerCallId: string, state: ExecDecoder): ExecDe
           value += raw ? part.raw : (part.cooked ?? part.raw)
           if (index < template.expressions.length) {
             const expression = evaluate(template.expressions[index], currentEnv)
-            if (expression === UNKNOWN) return UNKNOWN
-            value += printed(expression)
+            if (expression instanceof Incomplete) {
+              charge(expression.pattern.length)
+              value += expression.pattern
+            } else if (expression === UNKNOWN) value += HOLE
+            else value += printed(expression)
           }
         }
-        return value
+        return value.includes(HOLE) ? new Incomplete(value) : value
       }
       case 'BinaryExpression': {
         const left = evaluate(node.left, currentEnv)
         const right = evaluate(node.right, currentEnv)
-        if (left === UNKNOWN || right === UNKNOWN) return UNKNOWN
+        if (isUnknown(left) || isUnknown(right)) return UNKNOWN
         if (node.operator === '+')
           return typeof left === 'string' || typeof right === 'string'
             ? printed(left) + printed(right)
@@ -539,14 +621,14 @@ function decode(source: string, outerCallId: string, state: ExecDecoder): ExecDe
       }
       case 'LogicalExpression': {
         const left = evaluate(node.left, currentEnv)
-        if (left === UNKNOWN) return UNKNOWN
+        if (isUnknown(left)) return UNKNOWN
         if (node.operator === '&&') return left ? evaluate(node.right, currentEnv) : left
         if (node.operator === '||') return left ? left : evaluate(node.right, currentEnv)
         return left ?? evaluate(node.right, currentEnv)
       }
       case 'UnaryExpression': {
         const argument = evaluate(node.argument, currentEnv)
-        if (argument === UNKNOWN) return UNKNOWN
+        if (isUnknown(argument)) return UNKNOWN
         if (node.operator === '!') return !argument
         if (node.operator === '+')
           return Array.isArray(argument) ? Number(printed(argument)) : Number(argument)
@@ -558,7 +640,7 @@ function decode(source: string, outerCallId: string, state: ExecDecoder): ExecDe
       }
       case 'ConditionalExpression': {
         const test = evaluate(node.test, currentEnv)
-        return test === UNKNOWN ? UNKNOWN : evaluate(test ? node.consequent : node.alternate, currentEnv)
+        return isUnknown(test) ? UNKNOWN : evaluate(test ? node.consequent : node.alternate, currentEnv)
       }
       case 'MemberExpression': {
         const owner = evaluate(node.object, currentEnv)
@@ -631,9 +713,15 @@ function decode(source: string, outerCallId: string, state: ExecDecoder): ExecDe
         return executeStatements(statement.body, currentEnv)
       case 'IfStatement': {
         const test = evaluate(statement.test, currentEnv)
-        if (test === UNKNOWN) {
-          if (statement.consequent.type === 'ExpressionStatement')
+        if (isUnknown(test)) {
+          if (statement.consequent.type === 'ExpressionStatement') {
             observePrint(statement.consequent.expression, currentEnv)
+            if (
+              sessionAlias === 'outputThenId' &&
+              (statement.alternate || memberName(statement.test) !== 'session_id')
+            )
+              sessionAlias = undefined
+          }
           return UNKNOWN
         }
         const branch = test ? statement.consequent : statement.alternate
@@ -685,20 +773,17 @@ function decode(source: string, outerCallId: string, state: ExecDecoder): ExecDe
     return value
   }
 
+  const result: ExecDecodeResult = { calls, diagnostics }
   try {
     executeStatements(program.body as LooseNode[], env)
-    if (!calls.length && program.body.every(staticStatement)) return { calls, diagnostics, toolFree: true }
+    // Data-only expressions can still contain conditional writes to the helper cache.
+    if (!calls.length && program.body.every((node) => staticStatement(node))) result.toolFree = true
   } catch {
     if (source.includes('store')) state.store(UNKNOWN, UNKNOWN)
     return { calls: [], diagnostics: ['EXEC_LIMIT'] }
   }
-  const result: ExecDecodeResult = { calls, diagnostics }
-  if (
-    sessionAlias &&
-    (sessionAlias !== 'number' || printCount === 1) &&
-    calls.length === 1 &&
-    calls[0].name === 'exec_command'
-  )
+  if (partial && calls.length) result.partial = true
+  if (sessionAlias && calls.length === 1 && calls[0].name === 'exec_command')
     result.sessionAlias = sessionAlias
   // Timeline consumers need counts, not diagnostic strings for individual call sites.
   // Keep the second walk for possible writes in uncertain control flow.
@@ -729,29 +814,65 @@ function decode(source: string, outerCallId: string, state: ExecDecoder): ExecDe
   return result
 }
 
+const dataMethods = new Set([
+  'filter',
+  'find',
+  'map',
+  'join',
+  'split',
+  'indexOf',
+  'slice',
+  'substring',
+  'trim',
+  'includes',
+  'test',
+  'startsWith',
+  'endsWith',
+  'toLowerCase',
+  'toUpperCase'
+])
 // Only suppress the opaque marker for proven data expressions and storage/printing.
 // Unknown callees, conditional execution and computed tool names stay visible.
-function staticStatement(node: LooseNode): boolean {
+function staticStatement(node: LooseNode, names?: Set<string>): boolean {
+  const check = (child: LooseNode): boolean => staticStatement(child, names)
   switch (node.type) {
     case 'EmptyStatement':
     case 'Literal':
       return true
     case 'ExpressionStatement':
-      return staticStatement(node.expression)
+    case 'ChainExpression':
+      return check(node.expression)
+    case 'Identifier':
+      return node.name === 'ALL_TOOLS' || !!names?.has(node.name)
+    case 'UnaryExpression':
+      return node.operator !== 'delete' && check(node.argument)
+    case 'MemberExpression':
+      return check(node.object) && (!node.computed || check(node.property))
     case 'VariableDeclaration':
-      return node.declarations.every((d: LooseNode) => !d.init || staticStatement(d.init))
+      return node.declarations.every((d: LooseNode) => !d.init || check(d.init))
+    case 'LogicalExpression':
     case 'BinaryExpression':
-      return staticStatement(node.left) && staticStatement(node.right)
+      return check(node.left) && check(node.right)
     case 'TemplateLiteral':
-      return node.expressions.every(staticStatement)
+      return node.expressions.every(check)
     case 'ArrayExpression':
-      return node.elements.every((e: LooseNode | null) => !e || staticStatement(e))
+      return node.elements.every((e: LooseNode | null) => !e || check(e))
     case 'ObjectExpression':
       return node.properties.every(
-        (p: LooseNode) =>
-          p.type === 'Property' && !p.computed && p.kind === 'init' && staticStatement(p.value)
+        (p: LooseNode) => p.type === 'Property' && !p.computed && p.kind === 'init' && check(p.value)
       )
     case 'CallExpression':
+      if (
+        node.callee.type === 'MemberExpression' &&
+        dataMethods.has(memberName(node.callee) ?? '') &&
+        check(node.callee.object)
+      ) {
+        return node.arguments.every((arg: LooseNode) =>
+          arg.type === 'ArrowFunctionExpression' && arg.params.every((p) => p.type === 'Identifier')
+            ? staticStatement(arg.body, new Set(arg.params.map((p: LooseNode) => p.name)))
+            : check(arg)
+        )
+      }
       if (
         node.callee.type === 'MemberExpression' &&
         memberName(node.callee) === 'toString' &&
@@ -761,7 +882,7 @@ function staticStatement(node: LooseNode): boolean {
       return (
         node.callee.type === 'Identifier' &&
         ['store', 'load', 'text'].includes(node.callee.name) &&
-        node.arguments.every(staticStatement)
+        node.arguments.every(check)
       )
     default:
       return false

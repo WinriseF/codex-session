@@ -75,6 +75,7 @@ export function parseCodexSession(
   // the adapted turns and requests, so release their source arrays promptly.
   analysis.turns.length = 0
   const diagnostics: ParseDiagnostic[] = []
+  let reportedPartial = false
   const files = new FileEvidenceCollector()
   const decoded = new Map<string, ExecDecodeResult>()
   const facts: unknown[] = []
@@ -163,6 +164,14 @@ export function parseCodexSession(
           const batch = memo.get(seq) ?? decodeExecSource(input, id)
           memo.delete(seq)
           decoded.set(id, batch)
+          if (batch.partial && !reportedPartial) {
+            reportedPartial = true
+            diagnostic(
+              seq,
+              'EXEC_PARTIAL_INPUT',
+              `有 ${analysis.partialExecs} 条 exec 使用了含动态参数的辅助函数，仅保留可确认的工具和参数。`
+            )
+          }
           for (const message of batch.diagnostics) diagnostic(seq, 'EXEC_STATIC_ANALYSIS', message)
           d.children = batch.calls.map((c) => describe(c.name, c.id, c.input ?? c.inputSource, id))
         }

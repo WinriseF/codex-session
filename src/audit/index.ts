@@ -170,6 +170,7 @@ async function finishDetail(
     coverage: {
       truncatedFields: analysis.truncatedFields,
       opaqueExecs: analysis.opaqueExecs,
+      partialExecs: analysis.partialExecs,
       unlinkedContinuations: analysis.unlinkedContinuations,
       unlinkedResults: analysis.unlinkedResults
     }

@@ -70,6 +70,7 @@ export interface TimelineAnalysis {
   truncatedFields: number
   execCount: number
   opaqueExecs: number
+  partialExecs: number
   sizeBytes: number
 }
 type Usage = Omit<Counts, 'visibleOutput'>
@@ -116,6 +117,7 @@ export interface TimelineImport {
   truncatedFields: number
   execCount: number
   opaqueExecs: number
+  partialExecs: number
   unlinkedResults: number
   unlinkedContinuations: number
   complete: boolean
@@ -193,7 +195,7 @@ function result(p: Record<string, unknown>, alias?: Alias, projected?: string) {
       .map((v) => positive(v.wall_time_seconds ?? v.wallTimeSeconds))
       .find((v) => v !== undefined) ??
     positive(Number(body.match(/(?:^|\n)Wall time\s*:?\s+([0-9]+(?:\.[0-9]+)?)\s+seconds?\b/i)?.[1]))
-  const ids = resultHandles(body, alias)
+  const ids = resultHandles(body, alias, data._numericTail === true && !data._truncated)
   const cell =
     identifier(p, 'cell') ?? identifier(data, 'cell') ?? (ids.cellId ? 'cell:' + ids.cellId : undefined)
   const linked =
@@ -220,8 +222,8 @@ function evidence(
     source: string,
     id: string,
     sequence: number
-  ) => { calls: readonly ToolCall[]; toolFree?: boolean } | undefined,
-  stats: Pick<TimelineAnalysis, 'truncatedFields' | 'execCount' | 'opaqueExecs'>,
+  ) => { calls: readonly ToolCall[]; toolFree?: boolean; partial?: boolean } | undefined,
+  stats: Pick<TimelineAnalysis, 'truncatedFields' | 'execCount' | 'opaqueExecs' | 'partialExecs'>,
   decoder?: import('./exec.js').ExecDecoder,
   detail?: DetailJob
 ) {
@@ -283,8 +285,10 @@ function evidence(
       typeof input === 'string'
         ? decode(input, call ?? String(row.source.sequence), row.source.sequence)
         : undefined
-    if (batch?.calls.length) calls = batch.calls
-    else if (!batch?.toolFree) stats.opaqueExecs++
+    if (batch?.calls.length) {
+      calls = batch.calls
+      if (batch.partial) stats.partialExecs++
+    } else if (!batch?.toolFree) stats.opaqueExecs++
   }
   return {
     ...base,
@@ -466,7 +470,7 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
       if (options.decodeExec) return { calls: options.decodeExec(source, id) }
       return decoder?.decode(source, id)
     }
-    const stats = { truncatedFields: 0, execCount: 0, opaqueExecs: 0 }
+    const stats = { truncatedFields: 0, execCount: 0, opaqueExecs: 0, partialExecs: 0 }
     let parser: ReturnType<typeof bind> | undefined = bind(
       module,
       opts,
@@ -570,7 +574,10 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
           }))
           if (!store) throw new SessionError('DISPOSED')
           const analysis = (stage ? reader : store).analyzeEvents<
-            Omit<TimelineAnalysis, 'summary' | 'sizeBytes' | 'truncatedFields' | 'execCount' | 'opaqueExecs'>
+            Omit<
+              TimelineAnalysis,
+              'summary' | 'sizeBytes' | 'truncatedFields' | 'execCount' | 'opaqueExecs' | 'partialExecs'
+            >
           >(events, samples, !!detail)
           const answer = { ...analysis, ...stats, summary, sizeBytes: size + scheduler.sourceBytes }
           if (live) {
@@ -644,6 +651,7 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
             truncatedFields,
             execCount,
             opaqueExecs,
+            partialExecs: a.partialExecs,
             unlinkedResults,
             unlinkedContinuations,
             complete: tokenUsage.complete

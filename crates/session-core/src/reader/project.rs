@@ -31,6 +31,18 @@ enum Phase {
     AfterValue,
 }
 
+// Preserve the boundaries needed to distinguish an explicitly printed process
+// ID from a number inside command output, without retaining the whole array.
+#[derive(Clone, Copy, Default)]
+enum BlockStage {
+    #[default]
+    Start,
+    Header,
+    Output,
+    NumericTail,
+    Other,
+}
+
 #[derive(Clone)]
 struct Frame {
     scope: Scope,
@@ -38,6 +50,7 @@ struct Frame {
     phase: Phase,
     key: Option<&'static str>,
     fields: Fields,
+    block_stage: BlockStage,
     path: Option<String>,
 }
 
@@ -128,7 +141,22 @@ impl Projection {
                         value["type"].as_str(),
                         None | Some("text" | "input_text" | "output_text")
                     );
-                if visible && let Some(text) = value["text"].as_str().or(value.as_str()) {
+                let text = value["text"].as_str().or(value.as_str());
+                if self.selection == Selection::Timeline {
+                    use BlockStage::*;
+                    parent.block_stage = match (parent.block_stage, text) {
+                        (Start, Some(s)) if s.starts_with("Script completed") => Header,
+                        (Header, Some(_)) => Output,
+                        (Output, Some(s))
+                            if (1..=15).contains(&s.trim().len())
+                                && s.trim().bytes().all(|b| b.is_ascii_digit()) =>
+                        {
+                            NumericTail
+                        }
+                        _ => Other,
+                    };
+                }
+                if visible && let Some(text) = text {
                     parent.fields.append_text(text, MAX_TOOL_TEXT);
                 }
                 if value.get("_truncated").is_some() {
@@ -427,7 +455,13 @@ impl Projection {
             }
             match (phase, ch) {
                 (ObjectStart | ArrayStart | AfterValue, b'}' | b']') => {
-                    let f = self.stack.pop().ok_or(Syntax)?;
+                    let mut f = self.stack.pop().ok_or(Syntax)?;
+                    if matches!(f.block_stage, BlockStage::NumericTail) {
+                        f.fields.insert(
+                            "_numericTail",
+                            FieldValue::Scalar(serde_json::Value::Bool(true)),
+                        );
+                    }
                     if f.array != (ch == b']') {
                         return Err(Syntax);
                     }
@@ -497,6 +531,7 @@ impl Projection {
                         phase: if array { ArrayStart } else { ObjectStart },
                         key: None,
                         fields: Fields::default(),
+                        block_stage: BlockStage::Start,
                         path: None,
                     });
                 }

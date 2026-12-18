@@ -166,7 +166,16 @@ Keep source access, cache invalidation, time zones, pricing and presentation in 
 
 ## Measurements
 
-On Apple M6 with Chrome 158.0.8127.108, `npm run bench:js` compares a streaming JSON.parse index to SDK scanning over identical synthetic files. The benchmark verifies each record position, alternates order, warms twice and measures 12 rounds. Each 64 KiB round averages 20 operations. The [README](../README.md) reports medians for this index workload only.
+The [README](../README.md#measured-performance) compares v0.2.0 with the [previous TypeScript parser](https://github.com/WinriseF/2025-blog-public/tree/6e4cc131498edea36d2181e00b0c95b8969329ea/src/lib/codex-session). All inputs are synthetic. The two tests on Apple M6 measure different parts of summary parsing.
+
+- **In-memory parsing** uses Chrome 159.0.8154.110 in a module Worker. The benchmark rotates execution order, warms up twice and times 12 rounds. It compares the old summary pipeline (`full`), a streaming reader that keeps only metadata and usage (`jsUsage`) and `engine.summarize` (`summary`). The three paths agree on record counts, usage totals and per-step token fields. Speedup is the median baseline time divided by the median SDK time. The separate `jsIndex` and `wasmIndex` timings measure record offsets only.
+- **Disk reads and memory** use Node.js 24.22.1 with a 64 KiB log and one extra record containing a simulated inline image. Each method runs in a fresh process with both implementations loaded. The test alternates order, discards the first pair and takes the median of five runs. Elapsed time includes reading the file. Peak RSS covers the whole process, including JS, WASM and I/O buffers. With a 200 MiB field, elapsed time fell from 181.07 to 64.13 ms and peak RSS from 836.17 to 118.64 MiB. The SDK streams past the image string when computing usage.
+
+To reproduce, run `npm run build` in the SDK checkout. Run `npm run bench:js` to compare indexing times. For both summary tests, [bundle the reference parser](validation.md#复现) and pass the same trusted module to `npm run bench:js -- /path/to/baseline.mjs` and `node scripts/compare-blob.mjs /path/to/baseline.mjs`. See the [full results](validation.md#摘要解析速度与峰值内存).
+
+### Resident queries
+
+The following query measurements come from a separate Chrome 158 run.
 
 `npm run bench:database` opens 100 synthetic sources once, with 1,000 steps and four models per source. After 10 warm-up queries, 100 filters each counted 25,000 matching steps. Worker import took 35.9 ms, queries took 0.2 ms median and 0.3 ms P95. WASM linear memory was 22,740,992 bytes both after import and after querying. This excludes JS memory, disk and rendering. See [validation](validation.md) for additional workloads and [contributing](../CONTRIBUTING.md) for verification commands.
 

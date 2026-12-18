@@ -84,15 +84,19 @@ The host owns file access, scheduling and presentation. Browser Zstandard loads 
 
 ## Measured performance
 
-Desktop Chrome 158 Worker on Apple M6, synthetic in-memory files, median index time over 12 measured rounds. Both readers returned matching record positions. Run `npm run bench:js` after building.
+On a 100 MiB synthetic log, v0.2.0 produced a session summary in **15.20 ms** in a Chrome 159 Worker. That is **4.69× the throughput** of the previous TypeScript parser and **3.42×** that of a streaming JS reader limited to metadata and token usage.
 
-| Input · records | Streaming JS | WASM SDK |
-| --- | ---: | ---: |
-| 64 KiB · 16 | 0.083 ms | 0.113 ms |
-| 10 MiB · 81,920 | 18.95 ms | 12.40 ms |
-| 100 MiB · 25,600 | 47.85 ms | 16.50 ms |
+| In-memory log | Previous TS | Minimal JS | WASM SDK | Speedup vs TS |
+| --- | ---: | ---: | ---: | ---: |
+| 10 MiB · 81,920 short records | 80.15 ms | 24.60 ms | 15.00 ms | 5.34× |
+| 100 MiB · 25,600 records | 71.25 ms | 52.05 ms | 15.20 ms | 4.69× |
+| 5,000 turns with paired usage events | 37.55 ms | 13.95 ms | 14.55 ms | 2.58× |
 
-With 100 synthetic files and 100,000 steps, median model filtering took 0.2 ms after import. These measurements exclude disk and rendering. See [methodology](docs/guide.en.md#measurements) and [full results in Chinese](docs/validation.md).
+Times are medians of 12 runs on Apple M6 after warm-up. Each parser reads the same in-memory file and produces matching token counts.
+
+**Peak memory.** In the Node.js 24 disk test, the SDK streamed past a 200 MiB inline Base64 field while building the summary. Peak process RSS fell **85.8%**, from **836.17 to 118.64 MiB**. The reduction was 1.8% for a 1 MiB field.
+
+Indexing the record offsets in the 100 MiB file took 46.45 ms with streaming JS and 13.05 ms with the SDK. See [how to reproduce the measurements](docs/guide.en.md#measurements) and [all sample sizes](docs/validation.md#摘要解析速度与峰值内存).
 
 ## Scope and verification
 

@@ -1083,3 +1083,38 @@ test('saved helper chains preserve resolved parameters, original source, shell e
   assert.equal(a.unlinkedContinuations, 0)
   db.dispose()
 })
+
+test('printed session IDs link to a parallel batch without assigning shared output to a child', async () => {
+  const data = bytes(
+    context,
+    item('custom_tool_call', {
+      name: 'exec',
+      call_id: 'many',
+      input: 'await Promise.all(["a","b"].map(cmd=>tools.exec_command({cmd})))'
+    }),
+    result('many', [{ text: '[{"session_id":12},{"session_id":13,"output":"session_id:99"}]' }]),
+    call('write_stdin', 'again', { session_id: 13 }),
+    result('again', 'Process exited with code 0'),
+    call('write_stdin', 'unknown', { session_id: 99 }),
+    step
+  )
+  const db = await createTimeline()
+  const a = await db.analyze(data)
+  assert.equal(a.unlinkedContinuations, 1)
+  assert.equal(a.unlinkedResults, 0)
+  assert.equal(a.executions.length, 1)
+  assert.deepEqual(
+    a.executions[0].sourceRefs.map((r) => r.line),
+    [2, 3, 4, 5]
+  )
+  db.dispose()
+  const { result: r, coverage } = await analyzeDetail(data, { shell: false })
+  assert.equal(coverage.unlinkedContinuations, 1)
+  assert.equal(r.activity.tools.find((t) => t.callId === 'again').continuationTargetId, 'tool-many')
+  assert.equal(r.activity.tools.find((t) => t.callId === 'unknown').continuationTargetId, undefined)
+  assert.deepEqual(
+    r.processes.map((p) => p.status),
+    ['unknown', 'unknown']
+  )
+  assert.ok(r.processes.every((p) => !p.continuationCallIds.length && !p.output))
+})

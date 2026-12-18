@@ -210,6 +210,7 @@ function result(p: Record<string, unknown>) {
     running,
     duration: seconds === undefined ? undefined : positive(seconds * 1000),
     cell,
+    sessions: ids.sessions?.map((id) => 'session:' + id),
     handle: linked
   }
 }

@@ -21,6 +21,8 @@ pub struct Event {
     handle: Option<String>,
     cell: Option<String>,
     #[serde(default)]
+    sessions: Vec<String>,
+    #[serde(default)]
     calls: Vec<(String, Option<String>)>,
     #[serde(default)]
     web: bool,
@@ -150,6 +152,8 @@ struct Execution {
     #[serde(skip)]
     shared: bool,
     #[serde(skip)]
+    command_batch: bool,
+    #[serde(skip)]
     resumes: Vec<(u64, Option<String>)>,
 }
 impl Execution {
@@ -250,10 +254,15 @@ impl<'a> Tools<'a> {
         if let Some(cell) = e.cell.as_deref() {
             self.handles.insert(cell, i);
         }
-        if !self.units[i].shared
-            && self.units[i].names.len() == 1
-            && command(leaf(&self.units[i].names[0].trim().to_ascii_lowercase()))
-        {
+        if self.units[i].command_batch {
+            if self.units[i].shared {
+                // Identifiable at batch level only. Never split a shared result
+                // into synthetic per-process successes or timings.
+                for handle in &e.sessions {
+                    self.handles.entry(handle).or_insert(i);
+                }
+                return;
+            }
             let running = self.running.entry(self.owners[i]).or_default();
             if e.running {
                 running.insert(i);
@@ -294,6 +303,8 @@ impl<'a> Tools<'a> {
         let mut linked = None;
         let mut names = e.names.clone();
         let mut resumes = 0;
+        let mut resolved = 0;
+        let mut distinct = false;
         for (name, link) in &e.calls {
             if !continuation(leaf(&name.trim().to_ascii_lowercase())) {
                 names.push(name.clone());
@@ -312,6 +323,11 @@ impl<'a> Tools<'a> {
                 self.continuations += 1;
                 continue;
             };
+            resolved += 1;
+            if linked == Some(i) && !distinct {
+                continue;
+            }
+            distinct |= linked.is_some();
             self.units[i].source_refs.push(e.source);
             self.units[i]
                 .resumes
@@ -321,7 +337,7 @@ impl<'a> Tools<'a> {
         let continued = resumes > 0 && names.is_empty();
         let i = if continued {
             // A shared response cannot settle several independent processes.
-            let Some(i) = linked.filter(|_| resumes == 1) else {
+            let Some(i) = linked.filter(|_| !distinct && resolved == resumes) else {
                 return;
             };
             i
@@ -331,6 +347,11 @@ impl<'a> Tools<'a> {
                 call_id: e.call.clone(),
                 turn_id: turn.map(str::to_owned),
                 shared: names.len() + resumes > 1,
+                command_batch: resumes == 0
+                    && !names.is_empty()
+                    && names
+                        .iter()
+                        .all(|n| command(leaf(&n.trim().to_ascii_lowercase()))),
                 names,
                 ..Default::default()
             };

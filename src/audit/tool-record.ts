@@ -109,5 +109,5 @@ export function parseToolResult(value: unknown) {
     status = 'completed'
   else if (/^(?:error|failed)\b|\n(?:error|failed):/i.test(text)) status = 'failed'
   else if (/\b(?:script completed|completed successfully)\b/i.test(text)) status = 'completed'
-  return { output: text, exitCode, sessionId, cellId, status }
+  return { output: text, exitCode, sessionId, cellId, sessions: ids.sessions, status }
 }

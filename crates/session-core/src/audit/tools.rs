@@ -32,6 +32,7 @@ impl Status {
 struct Handle {
     session: Option<Id>,
     cell: Option<Id>,
+    sessions: Vec<Id>,
 }
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -439,6 +440,11 @@ impl State {
         }
         if !result {
             return;
+        }
+        if children > 1 && tools[i + 1..i + 1 + children].iter().all(|t| t.command) {
+            for id in &e.call.handle.sessions {
+                self.links.sessions.entry(*id).or_insert(i);
+            }
         }
         let exec = &tools[execution];
         if exec.logical && exec.command {

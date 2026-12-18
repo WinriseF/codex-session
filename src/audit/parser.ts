@@ -88,8 +88,8 @@ export function parseCodexSession(
     ids.set(s, id)
     return id
   }
-  function handle(h: { sessionId?: string; cellId?: string }) {
-    return { session: intern(h.sessionId), cell: intern(h.cellId) }
+  function handle(h: { sessionId?: string; cellId?: string; sessions?: string[] }) {
+    return { session: intern(h.sessionId), cell: intern(h.cellId), sessions: h.sessions?.map(intern) }
   }
   function wire(d: Descriptor) {
     return {

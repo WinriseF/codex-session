@@ -132,6 +132,8 @@ struct Tool {
     #[serde(skip)]
     command: bool,
     #[serde(skip)]
+    input_session: Option<Id>,
+    #[serde(skip)]
     call: Id,
     #[serde(skip)]
     result_count: usize,
@@ -321,6 +323,7 @@ impl State {
             logical,
             category: category(&lower, leaf),
             command: command(leaf),
+            input_session: c.handle.session,
             refs: vec![e.seq],
             at: if direct { e.at } else { None },
             status: e.status,
@@ -441,9 +444,12 @@ impl State {
         if !result {
             return;
         }
-        if children > 1 && tools[i + 1..i + 1 + children].iter().all(|t| t.command) {
+        let nested = &tools[i + 1..i + 1 + children];
+        if children > 1 && nested.iter().any(|t| t.command) {
             for id in &e.call.handle.sessions {
-                self.links.sessions.entry(*id).or_insert(i);
+                if !nested.iter().any(|t| t.input_session == Some(*id)) {
+                    self.links.sessions.entry(*id).or_insert(i);
+                }
             }
         }
         let exec = &tools[execution];

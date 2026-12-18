@@ -237,8 +237,9 @@ fn union(mut intervals: Vec<(f64, f64)>, start: Option<f64>, end: Option<f64>) -
 struct Tools<'a> {
     units: Vec<Execution>,
     calls: HashMap<&'a str, (usize, bool)>,
+    shared_polls: HashMap<&'a str, Vec<usize>>,
     handles: HashMap<&'a str, usize>,
-    owners: Vec<Option<&'a str>>,
+    owners: Vec<(Option<&'a str>, &'a Event)>,
     running: HashMap<Option<&'a str>, HashSet<usize>>,
     pending: HashMap<&'a str, Vec<&'a Event>>,
     web: HashMap<Option<&'a str>, Vec<usize>>,
@@ -259,11 +260,19 @@ impl<'a> Tools<'a> {
                 // Identifiable at batch level only. Never split a shared result
                 // into synthetic per-process successes or timings.
                 for handle in &e.sessions {
-                    self.handles.entry(handle).or_insert(i);
+                    // A mixed call may also print the ID of a process it only polled.
+                    if !self.owners[i]
+                        .1
+                        .calls
+                        .iter()
+                        .any(|(_, key)| key.as_ref() == Some(handle))
+                    {
+                        self.handles.entry(handle).or_insert(i);
+                    }
                 }
                 return;
             }
-            let running = self.running.entry(self.owners[i]).or_default();
+            let running = self.running.entry(self.owners[i].0).or_default();
             if e.running {
                 running.insert(i);
             } else {
@@ -274,11 +283,25 @@ impl<'a> Tools<'a> {
             }
         }
     }
+    fn shared_result(&mut self, id: &str, e: &Event) -> bool {
+        // The response belongs to the poll group. Keep its source for inspection
+        // without assigning its entire duration to each independent command.
+        let Some(indices) = self.shared_polls.remove(id) else {
+            return false;
+        };
+        for index in indices {
+            self.units[index].source_refs.push(e.source);
+        }
+        true
+    }
     fn observe(&mut self, e: &'a Event, turn: Option<&'a str>) {
         let id = e.call.as_deref();
         if e.kind != Kind::Call {
             if let Some((i, c)) = id.and_then(|k| self.calls.get(k)).copied() {
                 self.result(i, c, e);
+                return;
+            }
+            if e.kind == Kind::Result && id.is_some_and(|id| self.shared_result(id, e)) {
                 return;
             }
             if e.web
@@ -300,11 +323,10 @@ impl<'a> Tools<'a> {
                 return;
             }
         }
-        let mut linked = None;
+        let mut linked = Vec::new();
         let mut names = e.names.clone();
         let mut resumes = 0;
         let mut resolved = 0;
-        let mut distinct = false;
         for (name, link) in &e.calls {
             if !continuation(leaf(&name.trim().to_ascii_lowercase())) {
                 names.push(name.clone());
@@ -324,34 +346,46 @@ impl<'a> Tools<'a> {
                 continue;
             };
             resolved += 1;
-            if linked == Some(i) && !distinct {
+            if self.units[i]
+                .source_refs
+                .last()
+                .is_some_and(|r| r.sequence == e.source.sequence)
+            {
                 continue;
             }
-            distinct |= linked.is_some();
+            linked.push(i);
             self.units[i].source_refs.push(e.source);
             self.units[i]
                 .resumes
                 .push((e.source.sequence, turn.map(str::to_owned)));
-            linked = Some(i)
         }
         let continued = resumes > 0 && names.is_empty();
         let i = if continued {
-            // A shared response cannot settle several independent processes.
-            let Some(i) = linked.filter(|_| !distinct && resolved == resumes) else {
+            if resolved != resumes {
                 return;
-            };
-            i
+            }
+            if linked.len() != 1 {
+                if let Some(id) = id {
+                    self.shared_polls.insert(id, linked);
+                    if let Some(pending) = self.pending.get_mut(id)
+                        && let Some(index) = pending.iter().position(|r| r.kind == Kind::Result)
+                    {
+                        let result = pending.remove(index);
+                        self.shared_result(id, result);
+                    }
+                }
+                return;
+            }
+            linked[0]
         } else {
             let i = self.units.len();
             let mut unit = Execution {
                 call_id: e.call.clone(),
                 turn_id: turn.map(str::to_owned),
                 shared: names.len() + resumes > 1,
-                command_batch: resumes == 0
-                    && !names.is_empty()
-                    && names
-                        .iter()
-                        .all(|n| command(leaf(&n.trim().to_ascii_lowercase()))),
+                command_batch: names
+                    .iter()
+                    .any(|n| command(leaf(&n.trim().to_ascii_lowercase()))),
                 names,
                 ..Default::default()
             };
@@ -365,7 +399,7 @@ impl<'a> Tools<'a> {
                     unit.start = e.at;
                 }
             }
-            self.owners.push(turn);
+            self.owners.push((turn, e));
             self.units.push(unit);
             i
         };

@@ -3,7 +3,7 @@ function stripAnsi(text: string) {
   return text.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g, '')
 }
 import { asBoolean, asNumber, asObject, asString, extractText, parseJsonObject } from './record-utils.js'
-import { resultHandles } from '../tool-handles.js'
+import { resultHandles, type Alias } from '../tool-handles.js'
 import type { EventStatus } from './types.js'
 
 const COMMAND_TOOLS = new Set(['exec_command', 'shell_command', 'local_shell_call'])
@@ -79,7 +79,7 @@ export function processOutputPreview(output: string) {
   return output.length > limit ? `${output.slice(0, limit)}\n... 批次输出过长，已截断` : output
 }
 
-export function parseToolResult(value: unknown) {
+export function parseToolResult(value: unknown, alias?: Alias) {
   const objects = resultObjects(value)
   const text = stripAnsi(extractText(value))
   const explicitError = objects
@@ -93,7 +93,7 @@ export function parseToolResult(value: unknown) {
     text.match(/(?:exit[_ ]code|exited with code)["'=:\s]+(-?\d+)/i)?.[1] ?? Number.NaN
   )
   const exitCode = structuredExitCode ?? (Number.isFinite(textExitCode) ? textExitCode : undefined)
-  const ids = resultHandles(text)
+  const ids = resultHandles(text, alias)
   const sessionId = objects.map((item) => toolIdentifiers(item).sessionId).find(Boolean) ?? ids.sessionId
   const cellId = objects.map((item) => toolIdentifiers(item).cellId).find(Boolean) ?? ids.cellId
   const explicitStatus = objects.map((item) => asString(item.status)?.toLowerCase()).find(Boolean)

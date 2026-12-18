@@ -83,6 +83,8 @@ async function readDetail(input: Input, options: StreamOptions, parts?: Blob[]) 
   const job: DetailJob = {
     consume: sink.consume,
     execAt: (sequence) => memo.get(sequence),
+    sessionAt: (sequence) =>
+      (records[sequence - 1].record?.payload as { parsed?: { sessionId?: string } })?.parsed?.sessionId,
     recordTiming(sequence, ms) {
       records[sequence - 1].toolDurationMs = ms
     }

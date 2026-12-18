@@ -679,3 +679,71 @@ test('a provisional store is rolled back if an append invalidates the line', asy
   live.dispose()
   db.dispose()
 })
+
+test('one response to concurrent polls has source links but cannot settle two independent commands', async () => {
+  const db = await createTimeline()
+  for (const early of [false, true]) {
+    const answer = result(8, 'poll', 'Process exited with code 0')
+    const a = await db.analyze(
+      bytes(
+        context(),
+        call(1, 'one'),
+        result(2, 'one', { session_id: 1 }),
+        call(3, 'two'),
+        result(4, 'two', { session_id: 2 }),
+        ...(early ? [answer] : []),
+        execRow('poll', 'await Promise.all([1,2].map(session_id=>tools.write_stdin({session_id})))'),
+        ...(!early ? [answer] : []),
+        step(10)
+      )
+    )
+    assert.equal(a.unlinkedContinuations, 0)
+    assert.equal(a.unlinkedResults, 0)
+    assert.equal(a.executions.length, 2)
+    for (const e of a.executions) {
+      assert.equal(e.sourceRefs.length, 4)
+      assert.equal(e.sourceRefs.at(-1).line, early ? 6 : 7)
+      assert.equal(e.durationMs, 1)
+    }
+  }
+  db.dispose()
+})
+
+test('uncertain overwrites, missing helpers and oversized helper bodies never become commands', async () => {
+  const db = await createTimeline()
+  const a = await db.analyze(
+    bytes(
+      context(),
+      execRow('set', "store('fn','cmd=>tools.exec_command({cmd})')"),
+      execRow('conditional', "if(unknown)store('fn','cmd=>tools.fake()')"),
+      execRow('unresolved', "eval(load('fn'))('never')"),
+      execRow('big', `store("fn", "${' '.repeat(17000)}()=>tools.fake()")`),
+      execRow('limited', "eval(load('fn'))()"),
+      execRow('print', 'text(2+3)'),
+      step(10)
+    )
+  )
+  assert.equal(a.opaqueExecs, 3)
+  assert.equal(
+    a.executions.some((e) => e.names.some((n) => n !== 'exec')),
+    false
+  )
+  db.dispose()
+})
+
+test('a bare number requires explicit, exclusive printing of the command session ID', async () => {
+  const db = await createTimeline()
+  for (const field of ['output', 'session_id']) {
+    const a = await db.analyze(
+      bytes(
+        context(),
+        execRow('run', `const r = await tools.exec_command({cmd:'git status'}); text(r.${field})`),
+        result(2, 'run', 'Script completed\n321'),
+        call(3, 'more', 'write_stdin', '{"session_id":321}'),
+        step(5)
+      )
+    )
+    assert.equal(a.unlinkedContinuations, field === 'output' ? 1 : 0)
+  }
+  db.dispose()
+})

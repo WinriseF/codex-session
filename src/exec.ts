@@ -1,6 +1,7 @@
 // Adapted from the MIT reference implementation. See vendor/README.md.
 // Only interpret a small data-expression subset. Never run source or call host functions.
 import { parse } from './acorn.js'
+import type { Alias } from './tool-handles.js'
 import type { AnyNode, Pattern } from 'acorn'
 
 const UNKNOWN = Symbol('unknown')
@@ -38,6 +39,7 @@ export type ExecDecodeResult = {
   calls: DecodedToolCall[]
   diagnostics: string[]
   toolFree?: boolean
+  sessionAlias?: Alias
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -85,15 +87,20 @@ type Stored = string | number | boolean | null
 const MAX_STORED = 1024 * 1024
 const MAX_HELPER = 16 * 1024
 
+/** @internal Per-source state for timeline and detail readers. */
 export class ExecDecoder {
   private values = new Map<string, Stored>()
   private helpers = new Map<string, LooseNode>()
   private size = 0
+  private aliases = new Map<string, Alias>()
+
+  constructor(readonly diagnostics = true) {}
 
   fork() {
-    const copy = new ExecDecoder()
+    const copy = new ExecDecoder(this.diagnostics)
     copy.values = new Map(this.values)
     copy.size = this.size
+    copy.aliases = new Map(this.aliases)
     return copy
   }
 
@@ -145,7 +152,17 @@ export class ExecDecoder {
   }
 
   decode(source: string, id: string) {
-    return decode(source, id, this)
+    const result = decode(source, id, this)
+    if (result.sessionAlias && id.length <= 256 && this.aliases.size < 128)
+      this.aliases.set(id, result.sessionAlias)
+    else this.aliases.delete(id)
+    return result
+  }
+
+  takeAlias(id: string) {
+    const alias = this.aliases.get(id)
+    if (alias) this.aliases.delete(id)
+    return alias
   }
 }
 
@@ -175,7 +192,7 @@ function decode(source: string, outerCallId: string, state: ExecDecoder): ExecDe
   }
   function join(values: unknown[], sep: string) {
     charge(values.length + sep.length * Math.max(0, values.length - 1))
-    return values.map(printed).join(sep)
+    return values.map((v) => (v == null ? '' : printed(v))).join(sep)
   }
   function toSerializable(value: unknown): unknown {
     charge(typeof value === 'string' ? value.length + 1 : 1)
@@ -189,6 +206,7 @@ function decode(source: string, outerCallId: string, state: ExecDecoder): ExecDe
   }
 
   const diagnostics: string[] = []
+  let writes: Set<LooseNode> | undefined
   const calls: DecodedToolCall[] = []
   if (source.length > 256 * 1024) {
     if (source.includes('store')) state.store(UNKNOWN, UNKNOWN)
@@ -204,6 +222,44 @@ function decode(source: string, outerCallId: string, state: ExecDecoder): ExecDe
 
   const env = new Map<string, unknown>()
   let expansionCount = 0
+  let sessionAlias: Alias | undefined
+  let printCount = 0
+  // Some wrappers print {id: result.session_id} instead of the complete result.
+  // Only trust an alias bound to the sole statically identified command.
+  function observePrint(expr: LooseNode, scope: Map<string, unknown>) {
+    if (
+      expr.type !== 'CallExpression' ||
+      expr.callee.type !== 'Identifier' ||
+      expr.callee.name !== 'text' ||
+      scope.has('text')
+    )
+      return
+    printCount++
+    const arg = expr.arguments[0]
+    let alias: Alias = 'number'
+    let member = arg
+    if (arg?.type === 'ObjectExpression' && arg.properties.length === 1) {
+      const prop = arg.properties[0]
+      if (
+        prop.type !== 'Property' ||
+        prop.computed ||
+        prop.key.type !== 'Identifier' ||
+        !['id', 'sid'].includes(prop.key.name)
+      )
+        return
+      alias = prop.key.name as Alias
+      member = prop.value
+    }
+    if (member?.type !== 'MemberExpression' || member.object.type !== 'Identifier') return
+    const owner = scope.get(member.object.name)
+    if (
+      memberName(member) === 'session_id' &&
+      isRecord(owner) &&
+      owner.kind === 'tool-result' &&
+      owner.ordinal === 0
+    )
+      sessionAlias = alias
+  }
 
   const assignPattern = (pattern: LooseNode, value: unknown, target: Map<string, unknown>) => {
     if (pattern.type === 'RestElement') {
@@ -299,8 +355,14 @@ function decode(source: string, outerCallId: string, state: ExecDecoder): ExecDe
         const fn = currentEnv.get(callee.name)
         return isStaticFunction(fn) ? callFunction(fn, args, node) : UNKNOWN
       }
-      if (callee.name === 'text') return undefined
-      if (callee.name === 'store') return state.store(args[0], args[1])
+      if (callee.name === 'text') {
+        observePrint(node, currentEnv)
+        return undefined
+      }
+      if (callee.name === 'store') {
+        ;(writes ??= new Set()).add(node)
+        return state.store(args[0], args[1])
+      }
       if (callee.name === 'load') return state.load(args[0])
       if (
         callee.name === 'eval' &&
@@ -351,7 +413,10 @@ function decode(source: string, outerCallId: string, state: ExecDecoder): ExecDe
     if (Array.isArray(owner)) {
       charge(owner.length + 1)
       const callback = args[0]
-      if (name === 'join') return join(owner, typeof args[0] === 'string' ? args[0] : ',')
+      if (name === 'join') {
+        if (owner.includes(UNKNOWN) || args[0] === UNKNOWN) return UNKNOWN
+        return join(owner, typeof args[0] === 'string' ? args[0] : ',')
+      }
       if (name === 'slice')
         return owner.slice(
           typeof args[0] === 'number' ? args[0] : undefined,
@@ -566,7 +631,11 @@ function decode(source: string, outerCallId: string, state: ExecDecoder): ExecDe
         return executeStatements(statement.body, currentEnv)
       case 'IfStatement': {
         const test = evaluate(statement.test, currentEnv)
-        if (test === UNKNOWN) return UNKNOWN
+        if (test === UNKNOWN) {
+          if (statement.consequent.type === 'ExpressionStatement')
+            observePrint(statement.consequent.expression, currentEnv)
+          return UNKNOWN
+        }
         const branch = test ? statement.consequent : statement.alternate
         return branch ? executeStatement(branch as LooseNode, currentEnv) : undefined
       }
@@ -623,12 +692,33 @@ function decode(source: string, outerCallId: string, state: ExecDecoder): ExecDe
     if (source.includes('store')) state.store(UNKNOWN, UNKNOWN)
     return { calls: [], diagnostics: ['EXEC_LIMIT'] }
   }
+  const result: ExecDecodeResult = { calls, diagnostics }
+  if (
+    sessionAlias &&
+    (sessionAlias !== 'number' || printCount === 1) &&
+    calls.length === 1 &&
+    calls[0].name === 'exec_command'
+  )
+    result.sessionAlias = sessionAlias
+  // Timeline consumers need counts, not diagnostic strings for individual call sites.
+  // Keep the second walk for possible writes in uncertain control flow.
+  if (!state.diagnostics && !source.includes('store') && !source.includes('\\u')) return result
   const seen = new Set(calls.map((c) => c.start))
   const stack: LooseNode[] = [program as LooseNode]
   let unresolved = 0
   while (stack.length) {
     const node = stack.pop()!
     if (isToolsCall(node) && !seen.has(node.start)) unresolved++
+    // A conditional overwrite that depends on live data invalidates the previous binding.
+    if (
+      node.type === 'CallExpression' &&
+      node.callee.type === 'Identifier' &&
+      node.callee.name === 'store' &&
+      !writes?.has(node)
+    ) {
+      const key = node.arguments[0]
+      state.store(key?.type === 'Literal' ? key.value : UNKNOWN, UNKNOWN)
+    }
     for (const item of Object.values(node)) {
       if (Array.isArray(item)) {
         for (const child of item) if (child?.type) stack.push(child)
@@ -636,7 +726,7 @@ function decode(source: string, outerCallId: string, state: ExecDecoder): ExecDe
     }
   }
   if (unresolved) diagnostics.push('EXEC_UNRESOLVED:' + unresolved)
-  return { calls, diagnostics }
+  return result
 }
 
 // Only suppress the opaque marker for proven data expressions and storage/printing.

@@ -17,7 +17,7 @@ import {
   toolResultValue
 } from './tool-record.js'
 
-function auditPayload(record: CodexRecord) {
+function auditPayload(record: CodexRecord, decoder: ExecDecoder, sequence: number) {
   const payload = recordPayload(record)
   const type = asString(payload.type)
   if (hasTraceText(record.type, type)) return projectMessage(record)
@@ -59,7 +59,7 @@ function auditPayload(record: CodexRecord) {
   if (isResponseToolCallType(type) || type === 'tool_search_call') return payload
   if (isResponseToolOutputType(type) || type === 'tool_search_output') {
     const value = toolResultValue(payload)
-    const parsed = parseToolResult(value)
+    const parsed = parseToolResult(value, decoder.takeAlias(toolCallId(payload, sequence)))
     parsed.output = processOutputPreview(parsed.output)
     return { type, call_id: payload.call_id, id: payload.id, parsed }
   }
@@ -106,7 +106,11 @@ export function detailCollector(records: RecordEnvelope[]) {
   function visit(row: RecordEnvelope) {
     const { record, sourceRef } = row
     if (record) {
-      const projected = { type: record.type, timestamp: record.timestamp, payload: auditPayload(record) }
+      const projected = {
+        type: record.type,
+        timestamp: record.timestamp,
+        payload: auditPayload(record, decoder, row.sequence)
+      }
       if (projected.type === 'response_item' && projected.payload) trimResult(projected.payload, row.sequence)
       // Detach strings from their large input line after trimming unused output.
       row.record = sourceRef.byteEnd - sourceRef.byteStart > 16384 ? structuredClone(projected) : projected

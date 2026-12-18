@@ -202,6 +202,7 @@ type DetailRow = {
 
 export type DetailJob = {
   consume: DetailPage
+  sessionAt(sequence: number): string | undefined
   execAt(sequence: number): import('./exec.js').ExecDecodeResult | undefined
   recordTiming(sequence: number, milliseconds: number): void
   completed?: ReturnType<typeof bind>

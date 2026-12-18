@@ -1,4 +1,4 @@
-import { resultHandles } from './tool-handles.js'
+import { resultHandles, type Alias } from './tool-handles.js'
 import { filter as baseFilter, key, page } from './database.js'
 import { bind, limit, loadModule, type DetailJob } from './wasm.js'
 import { check, combineSignals, createScheduler, pump } from './input.js'
@@ -184,7 +184,7 @@ function handle(value: unknown) {
   const obj = object(v)
   return identifier(obj, 'session') ?? identifier(obj, 'cell')
 }
-function result(p: Record<string, unknown>) {
+function result(p: Record<string, unknown>, alias?: Alias, projected?: string) {
   const out = p.output ?? p.result
   const data = object(out)
   const body = text(out) ?? text(data.text) ?? text(data.output) ?? ''
@@ -193,13 +193,13 @@ function result(p: Record<string, unknown>) {
       .map((v) => positive(v.wall_time_seconds ?? v.wallTimeSeconds))
       .find((v) => v !== undefined) ??
     positive(Number(body.match(/(?:^|\n)Wall time\s*:?\s+([0-9]+(?:\.[0-9]+)?)\s+seconds?\b/i)?.[1]))
-  const ids = resultHandles(body)
+  const ids = resultHandles(body, alias)
   const cell =
     identifier(p, 'cell') ?? identifier(data, 'cell') ?? (ids.cellId ? 'cell:' + ids.cellId : undefined)
   const linked =
     identifier(p, 'session') ??
     identifier(data, 'session') ??
-    (ids.sessionId ? 'session:' + ids.sessionId : undefined)
+    (ids.sessionId ? 'session:' + ids.sessionId : projected ? 'session:' + projected : undefined)
   const running =
     !/[\s"']?(?:exit[_ ]code|exited with code)["'=:\s]+-?\d+/i.test(body) &&
     data.exit_code === undefined &&
@@ -221,7 +221,9 @@ function evidence(
     id: string,
     sequence: number
   ) => { calls: readonly ToolCall[]; toolFree?: boolean } | undefined,
-  stats: Pick<TimelineAnalysis, 'truncatedFields' | 'execCount' | 'opaqueExecs'>
+  stats: Pick<TimelineAnalysis, 'truncatedFields' | 'execCount' | 'opaqueExecs'>,
+  decoder?: import('./exec.js').ExecDecoder,
+  detail?: DetailJob
 ) {
   const p = object(row.payload)
   const type = text(p.type) ?? ''
@@ -265,7 +267,13 @@ function evidence(
     return p.role === 'assistant' || p.role === 'user' ? { ...base, kind: p.role } : undefined
   const call = text(p.call_id) ?? text(p.id)
   if (p._truncated || object(p.output)._truncated || object(p.result)._truncated) stats.truncatedFields++
-  if (type.endsWith('_output')) return { ...base, kind: 'result', call, ...result(p) }
+  if (type.endsWith('_output'))
+    return {
+      ...base,
+      kind: 'result',
+      call,
+      ...result(p, call ? decoder?.takeAlias(call) : undefined, detail?.sessionAt(row.source.sequence))
+    }
   const name = text(p.name) ?? type
   const input = p.arguments ?? p.input ?? p.params
   let calls: readonly ToolCall[] = [{ name, input }]
@@ -452,7 +460,7 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
     // able to undo the last provisional record and replay earlier evidence.
     const stage = !live && exports.has('timeline_v2')
     let staged = 0
-    let decoder = Decoder && new Decoder()
+    let decoder = Decoder && new Decoder(false)
     const decode = (source: string, id: string, sequence: number) => {
       if (detail) return detail.execAt(sequence)
       if (options.decodeExec) return { calls: options.decodeExec(source, id) }
@@ -464,7 +472,7 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
       opts,
       'events',
       (row) => {
-        const event = evidence(row as Row, decode, stats)
+        const event = evidence(row as Row, decode, stats, decoder, detail)
         if (event) {
           // Reuse evidence from the bounded Rust projection. Arbitrary nested
           // metadata in a tool response may describe a different operation.

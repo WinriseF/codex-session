@@ -1118,3 +1118,60 @@ test('printed session IDs link to a parallel batch without assigning shared outp
   )
   assert.ok(r.processes.every((p) => !p.continuationCallIds.length && !p.output))
 })
+
+test('a printed id requires an explicit mapping to the command result', async () => {
+  const timeline = await createTimeline()
+  for (const alias of ['session_id', 'exit_code']) {
+    const data = bytes(
+      context,
+      item('custom_tool_call', {
+        name: 'exec',
+        call_id: 'a',
+        input: `const r=await tools.exec_command({cmd:'git status'});if (r.session_id) text({id:r.${alias}})`
+      }),
+      result('a', [{ text: 'Script completed' }, { text: '{"id":121}' }]),
+      call('write_stdin', 'b', { session_id: 121 }),
+      result('b', { exit_code: 0 }),
+      step
+    )
+    const a = await timeline.analyze(data)
+    const { result: r, coverage } = await analyzeDetail(data, { shell: false })
+    assert.equal(a.unlinkedContinuations, alias === 'session_id' ? 0 : 1)
+    assert.equal(coverage.unlinkedContinuations, a.unlinkedContinuations)
+    assert.deepEqual(r.processes[0].continuationCallIds, alias === 'session_id' ? ['b'] : [])
+  }
+  timeline.dispose()
+})
+
+test('mixed batches distinguish newly started processes from polled handles and arbitrary metadata', async () => {
+  const data = bytes(
+    context,
+    item('custom_tool_call', {
+      name: 'exec',
+      call_id: 'mix',
+      input: 'tools.exec_command({cmd:"git status"});tools.write_stdin({session_id:2})'
+    }),
+    result('mix', [
+      {
+        text: JSON.stringify([
+          { label: 'a', result: { chunk_id: 'chunk', session_id: 1, output: '', wall_time_seconds: 0 } },
+          { label: 'b', result: { chunk_id: 'chunk', session_id: 2, output: '', wall_time_seconds: 0 } },
+          { metadata: { session_id: 3 } },
+          { output: { session_id: 4 } }
+        ])
+      }
+    ]),
+    ...[1, 2, 3, 4].map((session_id) => call('write_stdin', 'poll' + session_id, { session_id })),
+    step
+  )
+  const db = await createTimeline()
+  const a = await db.analyze(data)
+  assert.equal(a.unlinkedContinuations, 4)
+  const { result: r, coverage } = await analyzeDetail(data, { shell: false })
+  assert.equal(coverage.unlinkedContinuations, 4)
+  assert.deepEqual(
+    r.activity.tools.filter((t) => t.continuationTargetId).map((t) => [t.callId, t.continuationTargetId]),
+    [['poll1', 'tool-mix']]
+  )
+  db.dispose()
+})

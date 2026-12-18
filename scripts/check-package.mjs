@@ -34,6 +34,7 @@ try {
     ...auditPackage,
     'dist/acorn.js',
     'dist/exec.js',
+    'dist/tool-handles.js',
     'dist/images.js',
     'dist/images.wasm',
     'dist/images.d.ts',
@@ -46,7 +47,7 @@ try {
     if (path === builder || auditPackage.has(path)) continue
     assert.match(
       path,
-      /^(dist\/(index|types|input|database|compression|timeline|archive|wasm|images|exec)\.(js|d\.ts)|dist\/acorn\.js|dist\/(session|images|zstd)\.wasm|examples\/worker\/(index\.html|worker\.js)|README(\.zh-CN)?\.md|(GOALS|ROADMAP|CONTRIBUTING|CHANGELOG)\.md|docs\/(api|architecture|validation|migration|guide\.en)\.md|package\.json|LICENSE|THIRD_PARTY_NOTICES\.txt)$/
+      /^(dist\/(index|types|input|database|compression|timeline|archive|wasm|images|exec|tool-handles)\.(js|d\.ts)|dist\/acorn\.js|dist\/(session|images|zstd)\.wasm|examples\/worker\/(index\.html|worker\.js)|README(\.zh-CN)?\.md|(GOALS|ROADMAP|CONTRIBUTING|CHANGELOG)\.md|docs\/(api|architecture|validation|migration|guide\.en)\.md|package\.json|LICENSE|THIRD_PARTY_NOTICES\.txt)$/
     )
   }
   writeFileSync(join(cwd, 'package.json'), '{"type":"module","private":true}')
@@ -193,6 +194,9 @@ try {
           const timeline = await createTimeline()
           const nested=await timeline.analyze(new Blob([JSON.stringify({type:'response_item',payload:{type:'custom_tool_call',name:'exec',input:'await tools.read_file({})'}})]))
           if(nested.execCount!==1||nested.executions[0].names[0]!=='read_file')throw Error('exec')
+          const stored=["store('fn','cmd=>tools.exec_command({cmd})')","eval(load('fn'))('git status')"].map((input,i)=>JSON.stringify({type:'response_item',payload:{type:'custom_tool_call',call_id:'c'+i,name:'exec',input}})).join('\\n')
+          const script=await timeline.analyze(new Blob([stored]))
+          if(script.opaqueExecs!==0||script.executions[1].names[0]!=='exec_command')throw Error('stored helper')
           const single=await timeline.analyze(file)
           timeline.put(timelineFile('one',single))
           const dashboard=timeline.query()

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Resolve bounded, per-input `store` / `load` helper functions by static analysis. Preserve the invocation's byte range and resolved input when inspecting nested tools. No logged JavaScript runs.
+- Preserve namespaced cell IDs, link script waits separately from shell sessions and correlate printed process identifiers with shared batches. Keep ambiguous child outcomes unknown.
+- Rebuild cached analysis from the original input. Deploy the matching WASM and JavaScript assets together, including `tool-handles.js`.
+
 ## 0.1.1 · 2026-12-18
 
 - Add `npm run build:static` and a standalone deployment script to generate Brotli 11 copies of JS and WASM. The npm package contains the script and the original assets only.

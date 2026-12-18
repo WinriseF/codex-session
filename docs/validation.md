@@ -6,6 +6,12 @@
 
 [15 项计算职责](migration.md)按功能列出对应测试。下表 A01–A14 是跨功能的边界用例。安装包测试还在浏览器 Worker 中以同一份合成样本核对单文件活动、筛选比率、重复搜索分页接口、精简候选及跨文件图片复用。搜索索引的跨页、取消和释放由 audit.test.mjs 单独验证。
 
+## 跨记录工具关联
+
+- `timeline.test.mjs` 覆盖带冒号的 Cell ID、同名前缀、非命令任务、同名键覆盖、输入隔离、临时末行回滚、递归和超限函数、未执行脚本及多进程轮询乱序返回。
+- `audit.test.mjs` 对照时间线与详情，核验静态还原的参数、源行、文件读取、续接、混合批次、投影字段与歧义结果。共享输出不能证明子命令成功，普通数字或嵌套元数据不能充当任务标识。
+- `scripts/check-package.mjs` 从已安装的本地 tarball 加载静态模块，检查浏览器 Worker 能跨两条记录还原辅助函数。
+
 ## 核心 WASM 构建对照 · 2026-12-18
 
 对照 `v0.1.0`，保留 Release、LTO 和 SIMD128。仅构建 `codex-session-wasm` 及其依赖时增加 `-Clink-arg=--compress-relocations` 和 `-Cllvm-args=-inline-threshold=100`。Zstd 和图片模块单独构建。Rust 1.99.1 下对比两份 dist，只有 session.wasm 发生变化。升级 Rust 时应重新测量，LLVM 内联阈值依赖工具链。

@@ -1,4 +1,4 @@
-# SDK 接口 · 0.1.1
+# SDK 接口 · 开发版（基于 0.1.1）
 
 [English guide](guide.en.md) · [架构](architecture.md) · [迁移](migration.md) · [验收](validation.md)
 
@@ -209,6 +209,9 @@ try {
 - `await timeline.import([{sourceId, input, sizeBytes}])` 按顺序打开输入，逐文件原子替换。返回每个文件的物理大小、解压字节数、记录数、步骤数、回合数和诊断计数。complete 仅表示用量对账完整性，工具投影另看 truncatedFields 等字段。sizeBytes 可省略，默认取实际输入字节数。支持输入工厂、取消、进度及样本上限。失败时保留之前已提交的文件和当前文件的旧版。导入期间查询可见已提交的结果，其他写请求返回 ENGINE_BUSY。
 - `timeline.query(filter).storage` 和 `timeline.storageRanking({...filter, offset, limit})` 使用同一组选中文件。统计口径及分页限制与常驻数据库相同，支持日期范围。日期必须有效且起点不能晚于终点。
 - `storage.top5Bytes` 和 `storage.top10Bytes` 按命中文件从大到小统计。给 `storageRanking` 传入 `order` 可按 largest（默认）、smallest、steps、duration、tokens、newest 或 oldest 排序，排序后再分页。
+- 内置解析器按输入隔离 `store` / `load`，按记录顺序识别 `eval(load('key'))(...)` 中的单个函数表达式。只遍历 Acorn 语法树，不运行 JS。仅保存字符串、数字、布尔值和 null。最多 128 个键，键长上限 256，键和值合计最多 1,048,576 个 UTF-16 码元，非字符串值按 1 计。单个函数字符串最多 16,384 个码元。追加读取的未终止行只在当前快照生效。独立调用 `decodeExecSource` 不共享状态。
+- `opaqueExecs` 排除可证明只做数据运算、存取或打印的脚本。外层 exec 仍保留。依赖未记录的运行时值、无法区分的条件分支或超出预算时，不能据此补写命令。`unlinkedContinuations` 统计无法定位原任务的续接，`unlinkedResults` 统计未能关联至执行批次的返回。两个计数可能来自同一组记录，不宜相加当作失败次数。工具覆盖与 `summary.tokenUsage.complete` 独立。
+- `wait` 的 Cell ID 与 `write_stdin` 的进程 ID 分开匹配，保留冒号。并行结果只能归属批次时，子进程状态仍为未知。多任务轮询的共同结果只提供来源，不重复分配耗时。可通过详情轨迹中的 `resolvedInput` 查看由已保存函数还原的输入，原始记录仍以 `refs` 为准。
 - `await timeline.analyze(file)` 单遍分析用量、工具批次、关联来源、步骤窗口和回合。工具结果可先于调用到达，续接任务优先匹配显式标识，未提供标识时只关联同回合唯一运行中的命令。共享批次仅有一份耗时。缺少显式耗时时尝试通过时间戳关联，无法确定则保留 null。超长工具正文字段按 256 KiB 上限跳过，检查 truncatedFields、opaqueExecs 和 unlinkedContinuations 决定是否回退。
 - 筛选模型时，首响应和回合耗时只统计模型匹配的回合。未知模型回合仍参与未指定模型的统计。文件的末次模型不用于补齐回合。升级时请从源文件重建旧版 `TimelineFile` 缓存。
 - 时间线和详情共用工具耗时证据。工具结果读取 payload、其 `output` 或 `result` 及结果下一层的 `data`、`result`、`output` 中的 `wall_time_seconds` 或 `wallTimeSeconds`，也识别文本行首的 `Wall time`。工具结束事件读取 `duration.secs` 和 `duration.nanos`。显式零值有效，忽略任意嵌套的元数据。步骤统计只计算执行区间与步骤窗口的交集。

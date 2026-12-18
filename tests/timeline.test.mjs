@@ -596,3 +596,29 @@ test('model filtering never assigns an unknown turn to the last model, including
     db.dispose()
   }
 })
+
+test('cell IDs retain namespaces and refer to whole scripts, even for non-shell and shared calls', async () => {
+  const db = await createTimeline()
+  const a = await db.analyze(
+    bytes(
+      context(),
+      item(1, 'custom_tool_call', { name: 'exec', call_id: 'one', input: 'tools.lookup({})' }),
+      result(2, 'one', [{ text: 'Script running with cell ID ab:1' }]),
+      item(3, 'custom_tool_call', { name: 'exec', call_id: 'two', input: 'tools.a(); tools.b()' }),
+      result(4, 'two', { cell_id: 'ab:2' }),
+      call(5, 'first', 'wait', '{"cell_id":"ab:1"}'),
+      result(6, 'first', 'Script completed'),
+      call(7, 'second', 'wait', '{"cell_id":"ab:2"}'),
+      result(8, 'second', 'Script completed'),
+      call(9, 'wrong', 'wait', '{"cell_id":"ab"}'),
+      step(10)
+    )
+  )
+  assert.equal(a.unlinkedContinuations, 1)
+  assert.equal(a.unlinkedResults, 0)
+  assert.deepEqual(
+    a.executions.map((e) => e.end),
+    [6, 8].map((ms) => Date.parse(stamp(ms)))
+  )
+  db.dispose()
+})

@@ -1015,3 +1015,30 @@ test('adjacent distinct large IDs are not duplicate developer records', async ()
     [false, false, true]
   )
 })
+
+test('wait links a namespaced cell, then write_stdin links the separate process handle', async () => {
+  const data = bytes(
+    context,
+    call('exec_command', 'a', { cmd: 'cat demo.txt' }),
+    result('a', [{ text: 'Script running with cell ID tab:7' }]),
+    call('wait', 'w', { cell_id: 'tab:7' }),
+    result('w', 'Process running with session ID proc:7'),
+    call('write_stdin', 's', { session_id: 'proc:7' }),
+    result('s', 'Process exited with code 0'),
+    item('custom_tool_call', {
+      name: 'exec',
+      call_id: 'pair',
+      input: 'tools.lookup();tools.read_file({path:"demo.txt"})'
+    }),
+    result('pair', 'Script running with cell ID tab:8'),
+    call('wait', 'end', { cell_id: 'tab:8' }),
+    result('end', 'Script completed'),
+    step
+  )
+  const { result: r, coverage } = await analyzeDetail(data, { shell: false })
+  assert.equal(coverage.unlinkedContinuations, 0)
+  assert.equal(coverage.unlinkedResults, 0)
+  assert.equal(r.processes[0].status, 'completed')
+  assert.deepEqual(r.processes[0].continuationCallIds, ['w', 's'])
+  assert.equal(r.activity.tools.find((t) => t.callId === 'end').continuationTargetId, 'tool-pair')
+})

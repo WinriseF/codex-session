@@ -1,3 +1,4 @@
+import { resultHandles } from './tool-handles.js'
 import { filter as baseFilter, key, page } from './database.js'
 import { bind, limit, loadModule, type DetailJob } from './wasm.js'
 import { check, combineSignals, createScheduler, pump } from './input.js'
@@ -169,6 +170,10 @@ function instant(s?: string) {
   const n = s ? Date.parse(s) : NaN
   return Number.isFinite(n) ? n : undefined
 }
+function identifier(obj: Record<string, unknown>, key: 'session' | 'cell') {
+  const id = obj[key + '_id'] ?? obj[key + 'Id']
+  if ((typeof id === 'string' && id) || typeof id === 'number') return key + ':' + id
+}
 function handle(value: unknown) {
   let v = value
   if (typeof value === 'string' && value.trimStart().startsWith('{')) {
@@ -177,10 +182,7 @@ function handle(value: unknown) {
     } catch {}
   }
   const obj = object(v)
-  for (const key of ['session', 'cell']) {
-    const id = obj[key + '_id'] ?? obj[key + 'Id']
-    if ((typeof id === 'string' && id) || typeof id === 'number') return key + ':' + id
-  }
+  return identifier(obj, 'session') ?? identifier(obj, 'cell')
 }
 function result(p: Record<string, unknown>) {
   const out = p.output ?? p.result
@@ -191,26 +193,24 @@ function result(p: Record<string, unknown>) {
       .map((v) => positive(v.wall_time_seconds ?? v.wallTimeSeconds))
       .find((v) => v !== undefined) ??
     positive(Number(body.match(/(?:^|\n)Wall time\s*:?\s+([0-9]+(?:\.[0-9]+)?)\s+seconds?\b/i)?.[1]))
-  const cell = body.match(/cell[_ ]id["'=:\s]+([\w.-]+)/i)
-  const linked = body.match(/(session)[_ ]id["'=:\s]+([\w.-]+)/i)
+  const ids = resultHandles(body)
+  const cell =
+    identifier(p, 'cell') ?? identifier(data, 'cell') ?? (ids.cellId ? 'cell:' + ids.cellId : undefined)
+  const linked =
+    identifier(p, 'session') ??
+    identifier(data, 'session') ??
+    (ids.sessionId ? 'session:' + ids.sessionId : undefined)
   const running =
     !/[\s"']?(?:exit[_ ]code|exited with code)["'=:\s]+-?\d+/i.test(body) &&
     data.exit_code === undefined &&
     data.exitCode === undefined &&
     data.status !== 'failed' &&
-    Boolean(
-      handle(p) ||
-      handle(data) ||
-      linked ||
-      cell ||
-      data.status === 'running' ||
-      /process running|script running/i.test(body)
-    )
+    Boolean(linked || cell || data.status === 'running' || /process running|script running/i.test(body))
   return {
     running,
     duration: seconds === undefined ? undefined : positive(seconds * 1000),
-    cell: cell ? 'cell:' + cell[1] : undefined,
-    handle: handle(p) ?? handle(data) ?? (linked ? linked[1].toLowerCase() + ':' + linked[2] : undefined)
+    cell,
+    handle: linked
   }
 }
 function evidence(

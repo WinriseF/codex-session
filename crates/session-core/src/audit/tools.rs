@@ -443,6 +443,11 @@ impl State {
         let exec = &tools[execution];
         if exec.logical && exec.command {
             self.links.remember(execution, &e.call.handle)
+        } else if exec.target.is_none()
+            && let Some(cell) = e.call.handle.cell
+        {
+            // For multiple children, execution is the wrapper, not an arbitrary child.
+            self.links.cells.insert(cell, execution);
         }
         if let Some(k) = exec.target {
             let parent = &mut tools[k];
@@ -455,8 +460,12 @@ impl State {
                 parent.stop = e.at
             }
             parent.correlate();
-            self.links.remember(k, &e.call.handle);
-            self.links.update(k, parent.turn, parent.status);
+            if parent.command {
+                self.links.remember(k, &e.call.handle);
+                self.links.update(k, parent.turn, parent.status);
+            } else if let Some(cell) = e.call.handle.cell {
+                self.links.cells.insert(cell, k);
+            }
         }
         if let Some(&first) = self.direct.get(&e.call.id) {
             self.evidence(first, e, false);

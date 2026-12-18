@@ -246,6 +246,10 @@ struct Tools<'a> {
 impl<'a> Tools<'a> {
     fn result(&mut self, i: usize, continued: bool, e: &'a Event) {
         self.units[i].apply(e, continued);
+        // A cell identifies the outer execution, including non-shell and shared batches.
+        if let Some(cell) = e.cell.as_deref() {
+            self.handles.insert(cell, i);
+        }
         if !self.units[i].shared
             && self.units[i].names.len() == 1
             && command(leaf(&self.units[i].names[0].trim().to_ascii_lowercase()))
@@ -256,10 +260,7 @@ impl<'a> Tools<'a> {
             } else {
                 running.remove(&i);
             }
-            for handle in [e.handle.as_deref(), e.cell.as_deref()]
-                .into_iter()
-                .flatten()
-            {
+            if let Some(handle) = e.handle.as_deref() {
                 self.handles.insert(handle, i);
             }
         }

@@ -3,7 +3,7 @@
 use super::{
     ast::{Layout, Op, Program, Tree},
     eval::{Evaluation, Execution, MAX_EXPANSION, Stop},
-    values::{Scope, Value, units},
+    values::{Fields, Value, units},
 };
 use crate::Error;
 use indexmap::IndexMap;
@@ -17,7 +17,7 @@ pub(super) type Helpers = IndexMap<Rc<str>, Option<Rc<Program>>>;
 
 #[derive(Clone, Default)]
 pub(super) struct Store {
-    data: Scope,
+    data: Fields,
     size: usize,
 }
 fn cost(key: &str, value: &Value) -> usize {

@@ -1293,3 +1293,28 @@ test('custom decoder IDs stay conservative without serializing cyclic inputs', a
     }
   }
 })
+
+test('unreachable stores and local names cannot erase a saved helper in the next record', async () => {
+  const db = await createTimeline()
+  const init = execRow('save', "store('job','()=>tools.demo()')")
+  const read = execRow('use', "eval(load('job'))()")
+  try {
+    for (const script of [
+      "if(false)store('job',99)",
+      "true||store('job',99)",
+      "false?store('job',99):0",
+      "const store=()=>{};store('job',99)",
+      "for(const x of [])store('job',99)",
+      "const f=()=>{if(true)return;store('job',99)};f()"
+    ]) {
+      const a = await db.analyze(bytes(context(), init, execRow('skip', script), read, step(5)))
+      assert.deepEqual(a.executions.at(-1).names, ['demo'], script)
+    }
+    const b = await db.analyze(
+      bytes(context(), init, execRow('possible', "if(ext)store('job',99)"), read, step(5))
+    )
+    assert.deepEqual(b.executions.at(-1).names, ['exec'])
+  } finally {
+    db.dispose()
+  }
+})

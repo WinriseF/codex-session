@@ -59,8 +59,9 @@ pub(super) struct Evaluation<'a> {
     pub store: &'a mut Store,
     pub helpers: &'a Helpers,
     pub result: Execution,
+    pub slots: Vec<Value>,
     pub invocation: Option<(u32, u32)>,
-    pub writes: HashSet<usize>,
+    writes: HashSet<usize>,
     pub expansions: usize,
     pub prints: usize,
     pub printed_output: bool,
@@ -75,6 +76,7 @@ impl<'a> Evaluation<'a> {
             store,
             helpers,
             result: Execution::default(),
+            slots: Vec::new(),
             invocation: None,
             writes: HashSet::new(),
             expansions: 0,
@@ -86,15 +88,17 @@ impl<'a> Evaluation<'a> {
     }
     pub fn run(mut self, diagnostics: bool) -> Result<Execution> {
         let root = self.main.root();
-        self.statements(root, &mut Scope::new())?;
+        let mut env = Scope::new();
+        self.hoist_vars(root, &mut env)?;
+        self.statements(root, &mut env)?;
         let calls = &self.result.calls;
         self.result.tool_free = calls.is_empty() && root.children().all(|n| data_only(n, &[], 0));
         self.result.partial &= !calls.is_empty();
         if calls.len() != 1 || calls[0].name.as_ref() != "exec_command" {
             self.result.session_alias = None;
         }
-        // Writes in unresolved conditional branches invalidate a former
-        // binding. Walking all syntactic calls also finds uninvoked helpers.
+        // Retain a conservative fallback for syntactic writes inside
+        // unsupported callbacks, excluding branches proven unreachable.
         if diagnostics || self.main.source.contains("store") || self.main.source.contains("\\u") {
             let seen: HashSet<_> = calls.iter().map(|c| c.start).collect();
             let mut unresolved = 0;
@@ -117,13 +121,37 @@ impl<'a> Evaluation<'a> {
         }
         Ok(self.result)
     }
+    pub(super) fn note_write(&mut self, n: Expr<'_>) {
+        if n.child(0).named("store") && Rc::ptr_eq(self.main, n.program) {
+            self.writes.insert(n.index);
+        }
+    }
+    // Only the main script has a final pass for unclassified writes.
+    // A skipped store cannot invalidate a binding in the next record.
+    pub(super) fn skipped(&mut self, n: Expr<'_>) -> Result<()> {
+        if !Rc::ptr_eq(self.main, n.program)
+            || (!n.text().contains("store") && !n.text().contains("\\u"))
+        {
+            return Ok(());
+        }
+        let mut pending = vec![n];
+        while let Some(expr) = pending.pop() {
+            self.charge(1)?;
+            if expr.op() == Op::CallExpression {
+                self.note_write(expr)
+            }
+            pending.extend(expr.children());
+        }
+        Ok(())
+    }
+
     fn invalidate_write(&mut self, n: Expr<'_>, env: Option<&Scope>) {
         // Reading a known local is safe. Never evaluate a key expression in
         // a branch that may not have run: it may contain calls or assignments.
         let scalar = |expr: Expr<'_>| match expr.op() {
             Op::Literal => expr.literal(),
             Op::Identifier => env
-                .and_then(|scope| scope.get(expr.word()))
+                .and_then(|scope| self.lookup(scope, expr.word()))
                 .cloned()
                 .unwrap_or(Value::Unknown),
             _ => Value::Unknown,
@@ -153,18 +181,74 @@ impl<'a> Evaluation<'a> {
 
     // Do this at the branch, before a later load can consume a stale
     // value. The end-of-script check cannot see inside a stored helper.
-    pub(super) fn uncertain_writes(&mut self, branch: Expr<'_>, env: &Scope) -> Result<()> {
-        let mut pending = vec![branch];
-        while let Some(n) = pending.pop() {
-            self.charge(1)?;
-            if n.op() == Op::CallExpression && n.child(0).named("store") {
-                self.invalidate_write(n, Some(env));
-                if Rc::ptr_eq(self.main, n.program) {
-                    self.writes.insert(n.index);
+    pub(super) fn uncertain_writes(&mut self, n: Expr<'_>, env: &mut Scope) -> Result<()> {
+        use Op::*;
+        if n.op() == Missing {
+            return Ok(());
+        }
+        self.enter()?;
+        let mut local;
+        let env = match n.op() {
+            BlockStatement => {
+                local = self.capture(env)?;
+                self.declare_block(n, &mut local)?;
+                &mut local
+            }
+            ForOfStatement => {
+                local = self.capture(env)?;
+                let left = n.child(0);
+                if left.op() == VariableDeclaration {
+                    let pat = left.child(0).child(0);
+                    if left.text().starts_with("var") {
+                        self.assign(pat, Value::Unknown, &mut local)?;
+                    } else {
+                        self.declare(pat, &mut local)?;
+                    }
+                } else {
+                    self.assign(left, Value::Unknown, &mut local)?;
+                }
+                &mut local
+            }
+            FunctionDeclaration | FunctionExpression | ArrowFunctionExpression => {
+                local = self.capture(env)?;
+                for p in n.children().skip(2) {
+                    self.declare(p, &mut local)?;
+                }
+                &mut local
+            }
+            _ => env,
+        };
+        match n.op() {
+            CallExpression if n.child(0).op() == Identifier => {
+                self.note_write(n);
+                if n.child(0).named("store") && !env.contains_key("store") {
+                    self.invalidate_write(n, Some(env));
+                } else if let Some(Value::Function(f)) =
+                    self.lookup(env, n.child(0).word()).cloned()
+                {
+                    let mut local = self.capture(&f.env)?;
+                    self.uncertain_writes(f.program.at(f.node), &mut local)?;
                 }
             }
-            pending.extend(n.children());
+            VariableDeclaration if n.text().starts_with("var") => {
+                for d in n.children() {
+                    if d.child(1).op() != Missing {
+                        self.assign(d.child(0), Value::Unknown, env)?;
+                    }
+                }
+            }
+            AssignmentExpression | UpdateExpression => {
+                self.assign(n.child(0), Value::Unknown, env)?
+            }
+            UnaryExpression if n.word() == "delete" => {
+                self.assign(n.child(0), Value::Unknown, env)?
+            }
+            _ => {}
         }
+        for c in n.children() {
+            self.uncertain_writes(c, env)?;
+        }
+        self.depth -= 1;
         Ok(())
     }
     pub fn charge(&mut self, n: usize) -> Result<()> {
@@ -178,6 +262,9 @@ impl<'a> Evaluation<'a> {
             return Err(Stop::Limit);
         }
         Ok(())
+    }
+    pub fn lookup(&self, env: &Scope, name: &str) -> Option<&Value> {
+        env.get(name).map(|&slot| &self.slots[slot])
     }
     pub fn capture(&mut self, scope: &Scope) -> Result<Scope> {
         self.charge(scope.len() + 1)?;
@@ -223,6 +310,22 @@ impl<'a> Evaluation<'a> {
         Ok(s)
     }
 
+    fn add(&mut self, left: &Value, right: &Value) -> Result<Value> {
+        use Value::*;
+        if left.unknown() || right.unknown() {
+            return Ok(Unknown);
+        }
+        if matches!(left, Text(_) | Array(_) | Object(..))
+            || matches!(right, Text(_) | Array(_) | Object(..))
+        {
+            let a = self.print(left)?;
+            let b = self.print(right)?;
+            Ok(Value::text(a + &b))
+        } else {
+            Ok(Number(left.scalar_number() + right.scalar_number()))
+        }
+    }
+
     pub fn eval(&mut self, n: Expr<'_>, env: &mut Scope) -> Result<Value> {
         self.enter()?;
         let result = self.eval_inner(n, env);
@@ -236,7 +339,7 @@ impl<'a> Evaluation<'a> {
             Missing => Undefined,
             Literal => n.literal(),
             Identifier if n.word() == "undefined" => Undefined,
-            Identifier => env.get(n.word()).cloned().unwrap_or(Unknown),
+            Identifier => self.lookup(env, n.word()).cloned().unwrap_or(Unknown),
             ArrayExpression => {
                 let mut list = Vec::new();
                 let mut complete = true;
@@ -267,15 +370,7 @@ impl<'a> Evaluation<'a> {
                     return Ok(Unknown);
                 }
                 match n.word() {
-                    "+" => {
-                        let a = self.print(&left)?;
-                        let b = self.print(&right)?;
-                        if matches!(left, Text(_)) || matches!(right, Text(_)) {
-                            Value::text(a + &b)
-                        } else {
-                            Number(to_number(&a) + to_number(&b))
-                        }
-                    }
+                    "+" => self.add(&left, &right)?,
                     "===" => Bool(left.strict_eq(&right)),
                     "!==" => Bool(!left.strict_eq(&right)),
                     "==" | "!=" if matches!(left, Array(_)) || matches!(right, Array(_)) => Unknown,
@@ -299,8 +394,17 @@ impl<'a> Evaluation<'a> {
                 if next {
                     self.eval(n.child(1), env)?
                 } else {
+                    self.skipped(n.child(1))?;
                     left
                 }
+            }
+            UpdateExpression => {
+                self.assign(n.child(0), Unknown, env)?;
+                Unknown
+            }
+            UnaryExpression if n.word() == "delete" => {
+                self.assign(n.child(0), Unknown, env)?;
+                Unknown
             }
             UnaryExpression => {
                 let v = self.eval(n.child(0), env)?;
@@ -329,6 +433,7 @@ impl<'a> Evaluation<'a> {
                     self.uncertain_writes(n.child(2), env)?;
                     Unknown
                 } else {
+                    self.skipped(n.child(if test.truthy() { 2 } else { 1 }))?;
                     self.eval(n.child(if test.truthy() { 1 } else { 2 }), env)?
                 }
             }
@@ -347,12 +452,24 @@ impl<'a> Evaluation<'a> {
                 }
                 last
             }
-            AssignmentExpression => {
-                let v = self.eval(n.child(1), env)?;
-                if n.word() == "=" {
-                    self.assign(n.child(0), v.clone(), env)?
+            AssignmentExpression if n.word() == "+=" && n.child(0).op() == Identifier => {
+                let left = self.eval(n.child(0), env)?;
+                let right = self.eval(n.child(1), env)?;
+                let sum = self.add(&left, &right)?;
+                self.assign(n.child(0), sum.clone(), env)?;
+                sum
+            }
+            AssignmentExpression if n.word() == "=" => {
+                if n.child(0).op() == MemberExpression {
+                    return self.write_member(n.child(0), n.child(1), env);
                 }
+                let v = self.eval(n.child(1), env)?;
+                self.assign(n.child(0), v.clone(), env)?;
                 v
+            }
+            AssignmentExpression | Unsupported => {
+                self.uncertain_writes(n, env)?;
+                Unknown
             }
             _ => Unknown,
         })
@@ -375,6 +492,9 @@ impl<'a> Evaluation<'a> {
                 continue;
             }
             if p.op() != Op::Property || !matches!(p.word(), "init" | "computed") {
+                // Reading an accessor would require executing its body.
+                fields.clear();
+                open = true;
                 continue;
             }
             let key = if p.word() == "computed" {
@@ -442,20 +562,9 @@ impl<'a> Evaluation<'a> {
     }
     fn member(&mut self, n: Expr<'_>, env: &mut Scope) -> Result<Value> {
         let owner = self.eval(n.child(0), env)?;
-        let key = if n.flag() {
-            match self.eval(n.child(1), env)? {
-                Value::Text(s) => s,
-                Value::Number(v) => Rc::from(number_text(v)),
-                _ => return Ok(Value::Unknown),
-            }
-        } else if let Some(name) = n.member() {
-            Rc::from(name)
-        } else {
+        let Some(key) = self.member_key(n, env)? else {
             return Ok(Value::Unknown);
         };
-        if blocked(&key) {
-            return Ok(Value::Unknown);
-        }
         let len = match &owner {
             Value::Array(a) => a.len(),
             Value::Text(s) => units(s),
@@ -464,14 +573,10 @@ impl<'a> Evaluation<'a> {
         if key.as_ref() == "length" {
             return Ok(Value::Number(len as f64));
         }
-        let index = to_number(&key);
-        if index.fract() != 0. {
-            return Ok(Value::Unknown);
-        }
-        if index < 0. || index >= len as f64 {
+        let i = crate::audit::document::array_index(&key) as usize;
+        if i >= len {
             return Ok(Value::Undefined);
         }
-        let i = index as usize;
         Ok(match owner {
             Value::Array(a) => a[i].clone(),
             Value::Text(s) => string_slice(&s, i, i + 1),

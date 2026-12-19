@@ -1925,3 +1925,84 @@ test('an abort in another turn does not label an earlier command or its file rea
     assert.equal(r.fileAudit.reads[0].occurrences[0].status, status)
   }
 })
+
+test('possible writes cannot turn stale or unknown IDs into process evidence', async () => {
+  const exec = (call_id, input) => item('custom_tool_call', { call_id, name: 'exec', input })
+  const db = await createTimeline()
+  const saved = ";tools.write_stdin({session_id:load('job')})"
+  const poll = ';tools.write_stdin({session_id:id})'
+  try {
+    for (const [source, expected] of [
+      ["const k='other';if(cond){const k='job';store(k,11)}" + saved, false],
+      ["let k='other';if(cond) k='job';store(k,11)" + saved, false],
+      ["for(const k of external)store('job',11)" + saved, false],
+      ['let id=7;if(cond)id=11' + poll, false],
+      ['let id=7;const update=()=>{id=11};if(cond)update()' + poll, false],
+      ['let id=7;cond&&(id=11)' + poll, false],
+      ['let id=7;id++' + poll, false],
+      ['let id=7;({id}=external)' + poll, false],
+      ['let id=7;{let id=11}' + poll, true],
+      ['let id=11;const go=()=>tools.write_stdin({session_id:id});id=7;go()', true],
+      ['const args={session_id:7};const other=args;other.session_id=11;tools.write_stdin(args)', false],
+      ['const args={session_id:11};args.session_id=7;tools.write_stdin(args)', true],
+      ['const args={};args.session_id=11;tools.write_stdin(args)', false],
+      ['const args={session_id:7};if(cond)args.session_id=11;tools.write_stdin(args)', false],
+      ['tools.write_stdin({get session_id(){return 7}})', false],
+      ["tools.write_stdin(JSON.stringify({session_id:load('unknown')}))", false]
+    ]) {
+      const data = bytes(
+        context,
+        call('exec_command', 'a', { cmd: 'first' }),
+        result('a', { session_id: 7 }),
+        exec('save', "store('job',7)"),
+        exec('poll', source),
+        step
+      )
+      const a = await db.analyze(data)
+      const { result: r, coverage } = await analyzeDetail(data, { shell: false })
+      assert.equal(a.unlinkedContinuations, expected ? 0 : 1, source)
+      assert.equal(coverage.unlinkedContinuations, a.unlinkedContinuations)
+      assert.equal(r.activity.tools.at(-1).continuationTargetId, expected ? 'tool-a' : undefined, source)
+    }
+  } finally {
+    db.dispose()
+  }
+})
+
+test('flatMap recovers every command while shared results stay with the batch', async () => {
+  const exec = (call_id, input) => item('custom_tool_call', { call_id, name: 'exec', input })
+  const batch = (complete) =>
+    bytes(
+      context,
+      exec(
+        'run',
+        `const jobs=['one','two'].flatMap(cmd=>[tools.exec_command({cmd}),tools.exec_command({cmd:'again '+cmd})])
+    const results=await Promise.allSettled(jobs);for(const x of results)text(x)`
+      ),
+      result('run', [
+        { text: 'Script completed' },
+        ...[5, 8, 13, 21].map((session_id) => ({
+          text: JSON.stringify({
+            status: 'fulfilled',
+            value: complete ? { chunk_id: 'x', output: '', session_id } : { session_id }
+          })
+        }))
+      ]),
+      exec('poll', '[21,5,8,13].map(session_id=>tools.write_stdin({session_id}))'),
+      step
+    )
+  const data = batch(true)
+  const { result: r, coverage } = await analyzeDetail(data, { shell: false })
+  assert.deepEqual(
+    r.processes.map((p) => p.command),
+    ['one', 'again one', 'two', 'again two']
+  )
+  assert.ok(r.processes.every((p) => p.status === 'unknown' && p.continuationCallIds.length === 0))
+  const waits = r.activity.tools.filter((t) => t.normalizedName === 'write_stdin')
+  assert.equal(waits.length, 4)
+  assert.ok(waits.every((t) => t.continuationTargetId === 'tool-run'))
+  assert.equal(coverage.unlinkedContinuations, 0)
+  const incomplete = await analyzeDetail(batch(false), { shell: false })
+  assert.equal(incomplete.coverage.unlinkedContinuations, 4)
+  assert.ok(incomplete.result.activity.tools.every((t) => !t.continuationTargetId))
+})

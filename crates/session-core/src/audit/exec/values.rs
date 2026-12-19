@@ -6,7 +6,9 @@ use serde::{Serialize, Serializer, ser::SerializeMap};
 use serde_json::Value as Json;
 use std::rc::Rc;
 
-pub(super) type Scope = IndexMap<Rc<str>, Value>;
+// Closures capture slot numbers in one evaluation. This shares mutable
+// bindings without allowing functions to form reference-counted cycles.
+pub(super) type Scope = IndexMap<Rc<str>, usize>;
 pub(super) type Fields = IndexMap<Rc<str>, Value>;
 
 pub(super) struct Function {
@@ -79,20 +81,51 @@ pub(super) fn to_number(s: &str) -> f64 {
     }
 }
 
-pub(super) fn bounds(n: usize, from: &Value, to: &Value) -> (usize, usize) {
-    let index = |value: &Value, default: usize| {
-        let Value::Number(num) = value else {
-            return default;
-        };
-        let v = *num as isize;
+fn position(v: &Value, default: isize) -> Option<isize> {
+    match v {
+        Value::Undefined => Some(default),
+        Value::Number(_) | Value::Null | Value::Bool(_) | Value::Text(_) => {
+            Some(v.scalar_number() as isize)
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn bounds(n: usize, from: &Value, to: &Value) -> Option<(usize, usize)> {
+    let index = |v: isize| {
         if v < 0 {
             n.saturating_sub(v.unsigned_abs())
         } else {
             n.min(v as usize)
         }
     };
-    let a = index(from, 0);
-    (a, index(to, n).max(a))
+    let a = index(position(from, 0)?);
+    Some((a, index(position(to, n as isize)?).max(a)))
+}
+
+// Both indexOf and slice use UTF-16 indices. A nonempty UTF-8 needle
+// cannot begin in the middle of a surrogate pair.
+pub(super) fn index_of(s: &str, len: usize, needle: &Value, from: &Value) -> Value {
+    let (Value::Text(needle), Some(start)) = (needle, position(from, 0)) else {
+        return Value::Unknown;
+    };
+    let start = (start.max(0) as usize).min(len);
+    if needle.is_empty() {
+        return Value::Number(start as f64);
+    }
+    let mut byte = 0;
+    let mut offset = 0;
+    for c in s.chars() {
+        if offset >= start {
+            break;
+        }
+        offset += c.len_utf16();
+        byte += c.len_utf8();
+    }
+    let index = s[byte..]
+        .find(needle.as_ref())
+        .map_or(-1., |i| (offset + units(&s[byte..byte + i])) as f64);
+    Value::Number(index)
 }
 
 pub(super) fn string_slice(s: &str, start: usize, end: usize) -> Value {

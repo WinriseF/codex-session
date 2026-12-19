@@ -22,6 +22,7 @@
 - Keep decoded calls and process IDs on the reader instance. Share script coverage with the timeline and return only stored helper inputs needed for detail inspection.
 - Add a workspace-only native Rust adapter for bounded JSONL, Gzip and Zstd streams with progress, cancellation, summaries and timeline evidence. Share the same event log as the browser reader.
 - The native `scripts` feature supports complex exec evidence using Oxc and the shared static interpreter. Expose a native paged detail reader with source references, resolved helper arguments and file evidence. The optional native `shell` feature uses pinned Tree-sitter grammars. Both runtimes use the same Rust batch planner, file evidence and diagnostics.
+- Recover commands added to a table before enumeration and commands built with flatMap, string edits and captured variables. Keep earlier tool inputs stable and avoid manufacturing commands from unknown runtime text.
 - Match explicit process and cell identifiers consistently across tool arguments and static helpers. Reject unsafe numeric IDs and ambiguous aliases. Track saved session references only when a single awaited command can be identified. Clear implicit ownership after failure, exit or turn interruption.
 - Reject incomplete activity modules at initialization and compare the Node and Chrome Worker results even with one SDK build.
 - Add opt-in local reconciliation and move synthetic parser regressions to the SDK. Independently check decoded byte ranges, usage pairing, direct tool calls and source references.

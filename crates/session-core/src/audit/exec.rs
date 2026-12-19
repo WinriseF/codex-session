@@ -4,6 +4,7 @@
 mod ast;
 mod calls;
 mod eval;
+mod mutation;
 mod projection;
 pub use eval::Execution;
 #[cfg(feature = "native-js")]

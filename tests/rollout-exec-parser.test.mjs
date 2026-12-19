@@ -160,3 +160,80 @@ it('a conditional indexed write cannot discard the helper that shares its key pr
   )
   assert.deepEqual(calls.at(-1).input, { one: undefined, two: 'b' })
 })
+
+describe('mutable local evidence', () => {
+  const inputs = (source) => decodeExecSource(source, 'batch').calls.map((c) => c.input)
+
+  it('expands computed entries in insertion order, including updates through an alias', () => {
+    const source = `const table={init:'first',x:'before'}
+      const alias=table
+      for (const id of ['a','b']) {
+        table[id+'1']='run '+id
+        alias[id+'2']='check '+id
+      }
+      alias.x='after'
+      const jobs=Object.entries(table).map(([key,cmd])=>tools.exec_command({key,cmd}))
+      await Promise.allSettled(jobs)`
+    assert.deepEqual(inputs(source), [
+      { key: 'init', cmd: 'first' },
+      { key: 'x', cmd: 'after' },
+      { key: 'a1', cmd: 'run a' },
+      { key: 'a2', cmd: 'check a' },
+      { key: 'b1', cmd: 'run b' },
+      { key: 'b2', cmd: 'check b' }
+    ])
+  })
+
+  it('preserves earlier arguments, nested aliases and canonical array indexes', () => {
+    const source = `const args={cmd:'one'},nested=[args],obj={nested}
+      tools.first(obj)
+      nested[0].cmd='two'
+      tools.next({direct:args.cmd,indirect:obj.nested[0].cmd,missing:obj.nested['00']})
+      nested[1]='last'
+      tools.last(obj)`
+    assert.deepEqual(inputs(source), [
+      { nested: [{ cmd: 'one' }] },
+      { direct: 'two', indirect: 'two', missing: undefined },
+      { nested: [{ cmd: 'two' }, 'last'] }
+    ])
+  })
+
+  it('captures live bindings and observes block scope, function scope and early returns', () => {
+    const source = `let x='before'; const read=()=>tools.record({x})
+      {const x='inner';tools.record({x});read()}
+      x='after';read()
+      if(true){var y='outer'}
+      const choose=()=>{for(const k of ['ok','later']){if(true){return k}} tools.unreachable()}
+      const none=()=>{'not returned'}
+      tools.record({y,chosen:choose(),none:none()})`
+    assert.deepEqual(inputs(source), [
+      { x: 'inner' },
+      { x: 'before' },
+      { x: 'after' },
+      { y: 'outer', chosen: 'ok', none: undefined }
+    ])
+  })
+
+  it('uses UTF-16 for string edits and preserves unknown bounds and runtime text', () => {
+    const source = `let s='🌲开<old>尾'; const start=s.indexOf('<')
+      s=s.slice(0,start)+'新'+s.slice(s.indexOf('>',start)+1)
+      s+='!'
+      tools.exec_command({cmd:s,start,miss:s.indexOf('a'),i:s.indexOf('🌲',1),empty:s.indexOf('',99)})
+      tools.other({cmd:s.slice(0,external),array:[1,2].slice(unknown),json:'prefix '+JSON.stringify(load('unknown'))})`
+    assert.deepEqual(inputs(source), [
+      { cmd: '🌲开新尾!', start: 3, miss: -1, i: -1, empty: 6 },
+      { cmd: undefined, array: undefined, json: undefined }
+    ])
+  })
+
+  it('flattens exactly one level when building arguments from arrays', () => {
+    const source = `const rows=[['a',1],['b',2]]
+      const pairs=rows.flatMap(([k,v])=>[[k,v],[k,v+1]])
+      tools.exec_command({cmd:'list '+JSON.stringify(pairs)})
+      tools.report({other:[1,2].flatMap(x=>x),dynamic:[1].flatMap(x=>external)})`
+    assert.deepEqual(inputs(source), [
+      { cmd: 'list [["a",1],["a",2],["b",2],["b",3]]' },
+      { other: [1, 2], dynamic: undefined }
+    ])
+  })
+})

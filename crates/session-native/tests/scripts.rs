@@ -133,3 +133,53 @@ fn saved_runtime_handles_link_by_source_without_exposing_a_runtime_value() {
     assert!(tools.last().unwrap()["continuationTargetId"].is_null());
     assert!(detail.resolved.is_empty());
 }
+
+#[test]
+fn computed_batches_and_string_edits_have_ordered_native_inputs() {
+    let mut decoder = Decoder::default();
+    let data = decode(
+        &mut decoder,
+        r#"
+        const jobs={first:'one'};const alias=jobs;
+        for(const k of ['a','b'])alias[k+'1']='run '+k;
+        const make=([key,cmd])=>[tools.exec_command({cmd}), tools.exec_command({cmd:key})];
+        Object.entries(jobs).flatMap(make);
+        let cmd='🌲开<old>尾'; const start=cmd.indexOf('<');
+        cmd=cmd.slice(0,start)+'新'+cmd.slice(cmd.indexOf('>',start)+1);
+        cmd+='!';
+        tools.exec_command({cmd})
+    "#,
+    );
+    let commands: Vec<_> = data["calls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["input"]["cmd"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        commands,
+        ["one", "first", "run a", "a1", "run b", "b1", "🌲开新尾!"]
+    );
+}
+
+#[test]
+fn reachable_bindings_are_shared_by_closures_and_isolated_between_scopes() {
+    let mut decoder = Decoder::default();
+    let data = decode(
+        &mut decoder,
+        r#"
+        let id=1;const show=()=>tools.report({id});
+        { let id=2; tools.report({id});show() }
+        id=3; show(); id++; show()
+        const choose=()=>{for(const x of ['done']){if(true)return x}tools.no()};
+        tools.report({chosen:choose()})
+    "#,
+    );
+    let rows = data["calls"].as_array().unwrap();
+    assert_eq!(rows.len(), 5);
+    assert_eq!(rows[0]["input"]["id"].as_f64(), Some(2.));
+    assert_eq!(rows[1]["input"]["id"].as_f64(), Some(1.));
+    assert_eq!(rows[2]["input"]["id"].as_f64(), Some(3.));
+    assert!(rows[3]["input"]["id"].is_null());
+    assert_eq!(rows[4]["input"]["chosen"], "done");
+}

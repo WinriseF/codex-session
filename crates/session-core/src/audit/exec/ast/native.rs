@@ -181,6 +181,7 @@ impl<'a> Visit<'a> for Builder<'_> {
             AssignmentPattern(_) | FormalParameter(_) | AssignmentTargetWithDefault(_) => {
                 (Op::AssignmentPattern, empty)
             }
+            UpdateExpression(n) => (Op::UpdateExpression, label(n.operator.as_str())),
             UnaryExpression(n) => (Op::UnaryExpression, label(n.operator.as_str())),
             ConditionalExpression(_) => (Op::ConditionalExpression, empty),
             StaticMemberExpression(_) => (Op::MemberExpression, Label::Flag(false)),

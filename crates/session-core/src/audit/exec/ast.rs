@@ -60,6 +60,7 @@ nodes! {
     Literal(),
     TemplateLiteral(),
     TemplateElement(),
+    UpdateExpression("argument"),
 }
 
 enum Label {

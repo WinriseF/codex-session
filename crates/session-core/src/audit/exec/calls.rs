@@ -2,7 +2,7 @@ use super::{
     ast::{Expr, Op},
     eval::{Call, Evaluation, MAX_EXPANSION, Result, Stop},
     state::MAX_HELPER,
-    values::{Scope, Value, blocked, bounds, string_slice, units, whitespace},
+    values::{Scope, Value, blocked, bounds, index_of, string_slice, units, whitespace},
 };
 use std::rc::Rc;
 
@@ -37,7 +37,7 @@ impl Evaluation<'_> {
         };
         let owner = expr.child(0);
         if owner.op() != Op::Identifier
-            || !matches!(env.get(owner.word()), Some(Value::Tool(0, true)))
+            || !matches!(self.lookup(env, owner.word()), Some(Value::Tool(0, true)))
         {
             return;
         }
@@ -120,9 +120,10 @@ impl Evaluation<'_> {
         }
         let first = argument(&args, 0);
         if callee.op() == Op::Identifier {
-            if let Some(value) = env.get(callee.word()) {
+            self.note_write(n);
+            if let Some(value) = self.lookup(env, callee.word()).cloned() {
                 return match value {
-                    Value::Function(f) => self.invoke(f, &args, n),
+                    Value::Function(f) => self.invoke(&f, &args, n),
                     _ => Ok(Value::Unknown),
                 };
             }
@@ -132,9 +133,6 @@ impl Evaluation<'_> {
                     Ok(Value::Undefined)
                 }
                 "store" => {
-                    if Rc::ptr_eq(n.program, self.main) {
-                        self.writes.insert(n.index);
-                    }
                     self.store.write(first, argument(&args, 1));
                     Ok(Value::Undefined)
                 }
@@ -200,7 +198,17 @@ impl Evaluation<'_> {
             return Ok(Value::Array(list.into()));
         }
         if target.named("JSON") && name == "stringify" {
-            if matches!(first, Value::Object(_, true)) {
+            // Omitting an unresolved ID would turn an explicit request into
+            // an implicit one when the JSON is read back as tool arguments.
+            if let Value::Object(fields, open) = first
+                && (*open
+                    || ["session_id", "sessionId", "cell_id", "cellId"]
+                        .iter()
+                        .any(|key| fields.get(*key).is_some_and(Value::hidden)))
+            {
+                return Ok(Value::Unknown);
+            }
+            if first.unknown() || matches!(first, Value::Tool(..)) {
                 return Ok(Value::Unknown);
             }
             if first.hidden() {
@@ -248,10 +256,9 @@ impl Evaluation<'_> {
                 "trim" => Value::text(s.trim_matches(whitespace)),
                 "toLowerCase" => Value::text(s.to_lowercase()),
                 "toUpperCase" => Value::text(s.to_uppercase()),
-                "slice" => {
-                    let (a, b) = bounds(len, first, argument(&args, 1));
-                    string_slice(&s, a, b)
-                }
+                "slice" => bounds(len, first, argument(&args, 1))
+                    .map_or(Value::Unknown, |(a, b)| string_slice(&s, a, b)),
+                "indexOf" => index_of(&s, len, first, argument(&args, 1)),
                 "concat" => {
                     let mut value = s.to_string();
                     for arg in &args {
@@ -281,7 +288,9 @@ impl Evaluation<'_> {
                 return Ok(Value::text(self.join(items, first.key().unwrap_or(","))?));
             }
             "slice" => {
-                let (a, b) = bounds(items.len(), first, argument(args, 1));
+                let Some((a, b)) = bounds(items.len(), first, argument(args, 1)) else {
+                    return Ok(Value::Unknown);
+                };
                 return Ok(Value::Array(Rc::from(&items[a..b])));
             }
             "concat" => {
@@ -297,14 +306,15 @@ impl Evaluation<'_> {
                 }
                 out
             }
-            "map" | "filter" => {
+            "map" | "flatMap" | "filter" => {
                 let Value::Function(f) = first else {
                     return Ok(Value::Unknown);
                 };
                 let mut known = true;
                 let mut values = vec![];
                 for (index, item) in items.iter().enumerate() {
-                    if name == "map" && index == MAX_EXPANSION {
+                    if name != "filter" && index == MAX_EXPANSION {
+                        known = false;
                         break;
                     }
                     let args = [
@@ -313,12 +323,16 @@ impl Evaluation<'_> {
                         Value::Array(items.clone()),
                     ];
                     let value = self.invoke(f, &args, n)?;
-                    if name == "map" {
-                        values.push(value)
-                    } else if value.unknown() {
-                        known = false
-                    } else if value.truthy() {
-                        values.push(item.clone())
+                    match (name, value) {
+                        ("map", value) => values.push(value),
+                        ("flatMap", Value::Array(entries)) => {
+                            self.charge(entries.len())?;
+                            values.extend_from_slice(&entries);
+                        }
+                        (_, value) if value.unknown() => known = false,
+                        ("flatMap", value) => values.push(value),
+                        (_, value) if value.truthy() => values.push(item.clone()),
+                        _ => {}
                     }
                 }
                 if !known {

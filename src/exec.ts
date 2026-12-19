@@ -38,12 +38,6 @@ const options = { ecmaVersion: 'latest', sourceType: 'module', allowAwaitOutside
 // parent, whose header packs its arity, label kind and one-byte opcode.
 const encoder = new TextEncoder()
 type Layout = Map<string, { op: number; fields: string[] }>
-let grammar: Layout | undefined
-function layout(engine: Engine) {
-  return (grammar ??= new Map(
-    engine.exec<[string, string[]][]>(control(32)).map(([name, fields], op) => [name, { op, fields }])
-  ))
-}
 const control = (flag: number) => Uint8Array.of(flag, 0, 0, 0)
 
 function tree(source: string, flags: number, ops: Layout, page: Uint8Array) {
@@ -174,6 +168,8 @@ function restore(site: Pick<Site, 'input' | 'special'>) {
 /** @internal Per-input decoder. A fork can query prior stores without committing writes. */
 export class ExecDecoder {
   private page?: Uint8Array
+  // A custom module may support a different set of syntax nodes.
+  private layout?: Layout
   constructor(
     private engine: Engine,
     private diagnostics = true,
@@ -229,7 +225,9 @@ export class ExecDecoder {
       return this.engine.exec<Reply | Stored[] | undefined>(control(128), seq)
     }
     if (source.length > 256 * 1024) return limit()
-    const ops = layout(this.engine)
+    const ops = (this.layout ??= new Map(
+      this.engine.exec<[string, string[]][]>(control(32)).map(([name, fields], op) => [name, { op, fields }])
+    ))
     const page = (this.page ??= new Uint8Array(16384))
     let nodes
     try {

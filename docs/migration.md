@@ -22,7 +22,7 @@
 | 10 搜索与下钻 | trace 和 audit/search 提取可见字段、对话分页、匹配、行号去重、目录索引和常驻分页 | 按字节切片、按需加载和取消查询 | trace、audit |
 | 11 多会话 | database 与 timeline 常驻索引、快照恢复、日期校验、默认项目键、模型日期筛选、项目主归属、分组和增量替换 | 输入版本、本地日历与自定义项目键，验证追加保证 | database、timeline、tail、refresh |
 | 12 文件存储 | database 与 timeline 分桶、P50/P95、大文件、前五/前十占用及七种排序 | 提供物理大小、选择筛选条件 | database、timeline |
-| 13 费用 | audit/pricing 匹配别名与上下文分档，按项目、日期与模型汇总步骤及费用 | 使用方传入价格，SDK 验证输入 | audit |
+| 13 费用 | audit/pricing 分页核对累计与单步计数，匹配别名与上下文分档，按项目、日期与模型汇总步骤及费用 | 使用方传入价格与本地日期 | audit |
 | 14 媒体与原件归档 | media 和 media/archive 校验 Base64、提供可移植哈希、计算重复距离、跨文件复用、清单与还原校验。独立的 session-images 计算图片特征并校验 WebP 副本 | Node 默认以原生 SHA-256 增量计算摘要，按范围组装 Blob 并校对整文件摘要 | archive、images |
 | 15 精简副本 | session-wasm 计算输入指纹，audit/archive 提取预览和附件、配对、累计候选字节、处理脱敏和裁剪、保留原始数字、生成清单、核对工具关联、步骤、附件与空间分布 | 核对源版本、对照正文、按切片计划组装 JSONL 或 Markdown | audit |
 

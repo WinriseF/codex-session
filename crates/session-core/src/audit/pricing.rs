@@ -1,5 +1,7 @@
 //! Optional catalog supplied by the consumer. Never infer a partial bill.
-use serde::{Deserialize, Serialize};
+use crate::{Error, MAX_SAFE, checked_sum, timeline::import::project_key};
+use indexmap::IndexMap;
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::HashMap;
 
 #[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "ApiRates"))]
@@ -14,7 +16,8 @@ struct Rates<T> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Tier {
-    min_input_tokens: u64,
+    #[serde(default)]
+    min_input_tokens: Counter,
     rates: Rates<Option<f64>>,
 }
 #[derive(Deserialize)]
@@ -26,13 +29,79 @@ struct Model {
     long_context: Option<Tier>,
 }
 
-#[derive(Deserialize)]
-pub struct Pricing {
-    unit: f64,
-    models: Vec<(String, Model)>,
-    total: [u64; 5],
-    samples: Vec<(Option<String>, [u64; 5])>,
+// Non-finite values become null on the JSON bridge. Keep malformed or
+// unsafe values distinct from zero, including in tier thresholds.
+#[derive(Default, Clone, Copy)]
+struct Counter(Option<u64>);
+impl<'de> Deserialize<'de> for Counter {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(Self(
+            serde_json::Value::deserialize(d)?
+                .as_u64()
+                .filter(|n| *n <= MAX_SAFE),
+        ))
+    }
 }
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Numbers {
+    input: Counter,
+    cached_input: Counter,
+    cache_write_input: Counter,
+    output: Counter,
+    total: Counter,
+}
+impl Numbers {
+    fn values(&self) -> Option<[u64; 5]> {
+        Some([
+            self.input.0?,
+            self.cached_input.0?,
+            self.cache_write_input.0?,
+            self.output.0?,
+            self.total.0?,
+        ])
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Catalog {
+    unit_tokens: Option<f64>,
+    models: IndexMap<String, Model>,
+    #[serde(skip)]
+    aliases: HashMap<String, usize>,
+}
+impl Catalog {
+    fn prepare(mut self) -> Option<Self> {
+        if self.unit_tokens? <= 0. {
+            return None;
+        }
+        for (i, model) in self.models.values().enumerate() {
+            if model
+                .long_context
+                .as_ref()
+                .is_some_and(|tier| tier.min_input_tokens.0.is_none())
+            {
+                return None;
+            }
+            for alias in &model.aliases {
+                self.aliases.entry(alias.clone()).or_insert(i);
+            }
+        }
+        Some(self)
+    }
+    fn rate(&self, name: &str) -> Option<&Model> {
+        if name.is_empty() {
+            return None;
+        }
+        self.models.get(name).or_else(|| {
+            self.models
+                .get_index(*self.aliases.get(name)?)
+                .map(|(_, m)| m)
+        })
+    }
+}
+
 #[cfg_attr(
     feature = "bindings",
     derive(ts_rs::TS),
@@ -52,24 +121,12 @@ struct Step {
     cost: f64,
     cumulative: f64,
 }
-fn catalog(models: &[(String, Model)]) -> HashMap<&str, &Model> {
-    let mut lookup = HashMap::new();
-    for (name, m) in models {
-        lookup.insert(name.as_str(), m);
-    }
-    for (_, m) in models {
-        for a in &m.aliases {
-            lookup.entry(a).or_insert(m);
-        }
-    }
-    lookup
-}
 fn price(values: [u64; 5], model: &Model, unit: f64, parts: &mut Rates<f64>) -> Option<f64> {
     let [input, cached, write, output, _] = values;
     let rates = model
         .long_context
         .as_ref()
-        .filter(|t| input >= t.min_input_tokens)
+        .filter(|t| t.min_input_tokens.0.is_some_and(|min| input >= min))
         .map_or(&model.rates, |t| &t.rates);
     let mut cost = 0.;
     for (n, rate, part) in [
@@ -89,50 +146,99 @@ fn price(values: [u64; 5], model: &Model, unit: f64, parts: &mut Rates<f64>) -> 
     cost.is_finite().then_some(cost)
 }
 
-impl Pricing {
-    pub fn estimate(self) -> Option<Estimate> {
-        if self.unit <= 0. || self.samples.is_empty() {
-            return None;
-        }
-        let lookup = catalog(&self.models);
-        let mut total = 0.;
-        let mut parts = Rates::<f64>::default();
-        let mut steps = Vec::with_capacity(self.samples.len());
-        let mut remaining = self.total;
-        for (i, (name, values)) in self.samples.into_iter().enumerate() {
-            for (sum, value) in remaining.iter_mut().zip(values) {
-                *sum = sum.checked_sub(value)?;
-            }
-            let name = name.filter(|n| !n.is_empty())?;
-            let model = lookup.get(name.as_str())?;
-            let cost = price(values, model, self.unit, &mut parts)?;
-            total += cost;
-            steps.push(Step {
-                step: i + 1,
-                model: name,
-                cost,
-                cumulative: total,
-            });
-        }
-        (remaining == [0; 5] && total.is_finite()).then_some(Estimate {
-            parts,
-            total,
-            steps,
-        })
-    }
-}
-// The binding interns host-local day, project and model strings once.
-// Preserve first appearance and invalidate prices for an entire model if
-// one of its steps is inconsistent. Other models remain independent.
 #[derive(Deserialize)]
-pub struct Grouping {
-    inherited: bool,
-    unit: Option<f64>,
-    models: Vec<(String, Model)>,
-    names: Vec<String>,
-    samples: Vec<([u32; 3], [u64; 5])>,
+#[serde(rename_all = "camelCase")]
+pub struct Quote {
+    status: String,
+    scope: String,
+    complete: Option<bool>,
+    total: Option<Numbers>,
+    fallback_model: Option<String>,
+    catalog: Catalog,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Group {
+    cwd: Option<String>,
+    scope: String,
+    complete: bool,
+    #[serde(default)]
+    recorded_tokens: Counter,
+    #[serde(default)]
+    tokens: Counter,
+    catalog: Option<Catalog>,
+}
+
+// The same wire row works with either usage samples or timeline snapshots.
+// The host supplies dates according to the caller's local calendar.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Sample {
+    cwd: Option<String>,
+    model: Option<String>,
+    response_only: Option<bool>,
+    #[serde(flatten)]
+    usage: Numbers,
+}
+
+pub struct Pricing {
+    catalog: Catalog,
+    fallback: Option<String>,
+    remaining: [u64; 5],
+    result: Estimate,
+}
+impl Pricing {
+    pub fn new(request: Quote) -> Option<Self> {
+        if request.status != "available"
+            || request.scope != "session"
+            || request.complete == Some(false)
+        {
+            return None;
+        }
+        Some(Self {
+            catalog: request.catalog.prepare()?,
+            fallback: request.fallback_model,
+            remaining: request.total?.values()?,
+            result: Estimate {
+                total: 0.,
+                parts: Rates::default(),
+                steps: Vec::new(),
+            },
+        })
+    }
+    pub fn add(&mut self, page: Vec<Sample>) -> Option<()> {
+        let unit = self.catalog.unit_tokens?;
+        for sample in page {
+            let values = sample.usage.values()?;
+            for (sum, value) in self.remaining.iter_mut().zip(values) {
+                *sum = sum.checked_sub(value)?;
+            }
+            let name = match sample.model {
+                Some(m) => m,
+                None if sample.response_only != Some(true) => self.fallback.clone()?,
+                None => return None,
+            };
+            let model = self.catalog.rate(&name)?;
+            let result = &mut self.result;
+            let cost = price(values, model, unit, &mut result.parts)?;
+            result.total += cost;
+            result.steps.push(Step {
+                step: result.steps.len() + 1,
+                model: name,
+                cost,
+                cumulative: result.total,
+            });
+        }
+        Some(())
+    }
+    pub fn finish(self) -> Option<Estimate> {
+        (self.remaining == [0; 5] && !self.result.steps.is_empty() && self.result.total.is_finite())
+            .then_some(self.result)
+    }
+}
+
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "UsageTotals"))]
 #[derive(Serialize, Default)]
 pub struct Bucket {
     steps: u64,
@@ -145,17 +251,83 @@ pub struct Bucket {
     inherited: u64,
 }
 
+#[derive(Serialize)]
+pub struct Row {
+    #[serde(flatten)]
+    totals: Bucket,
+    day: Option<String>,
+    project: String,
+    model: String,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct Key {
+    day: Option<String>,
+    project: std::sync::Arc<str>,
+    model: String,
+}
+
+pub struct Grouping {
+    inherited: bool,
+    expected: Option<u64>,
+    observed: u64,
+    catalog: Option<Catalog>,
+    root: std::sync::Arc<str>,
+    cwd: Option<String>,
+    project: std::sync::Arc<str>,
+    groups: IndexMap<Key, Bucket>,
+    // A bad input/cache split invalidates the entire corresponding model.
+    totals: HashMap<String, Option<f64>>,
+}
+
 impl Grouping {
-    pub fn group(self) -> Result<Vec<([u32; 3], Bucket)>, crate::Error> {
-        use crate::checked_sum;
-        let lookup = catalog(&self.models);
-        let unit = self.unit.filter(|v| *v > 0. && !self.inherited);
-        let mut groups = indexmap::IndexMap::<[u32; 3], Bucket>::new();
-        let mut totals = HashMap::<u32, Option<f64>>::new();
-        for (key, values) in self.samples {
-            let model = key[2];
-            let bucket = groups.entry(key).or_default();
+    pub fn new(group: Group) -> Self {
+        let eligible = group.complete
+            && group.scope == "session"
+            && group.recorded_tokens.0.is_some()
+            && group.recorded_tokens.0 == group.tokens.0;
+        let root: std::sync::Arc<str> = project_key(group.cwd.as_deref()).into();
+        Self {
+            inherited: group.scope == "possibly-inherited",
+            expected: group.recorded_tokens.0,
+            observed: 0,
+            catalog: group
+                .catalog
+                .filter(|_| eligible)
+                .and_then(Catalog::prepare),
+            project: root.clone(),
+            cwd: group.cwd,
+            root,
+            groups: IndexMap::new(),
+            totals: HashMap::new(),
+        }
+    }
+
+    pub fn add(&mut self, page: Vec<Sample>, days: Vec<Option<String>>) -> Result<(), Error> {
+        if page.len() != days.len() {
+            return Err(Error::Limit);
+        }
+        for (s, day) in page.into_iter().zip(days) {
+            if s.cwd != self.cwd {
+                self.project = if s.cwd.is_some() {
+                    project_key(s.cwd.as_deref()).into()
+                } else {
+                    self.root.clone()
+                };
+                self.cwd = s.cwd;
+            }
+            let model = s.model.unwrap_or_default();
+            let values = s.usage.values().ok_or(Error::Limit)?;
             let [input, cached, _, output, tokens] = values;
+            self.observed = checked_sum(self.observed, tokens)?;
+            let bucket = self
+                .groups
+                .entry(Key {
+                    day,
+                    project: self.project.clone(),
+                    model: model.clone(),
+                })
+                .or_default();
             bucket.steps += 1;
             bucket.input = checked_sum(bucket.input, input)?;
             bucket.cached = checked_sum(bucket.cached, cached)?;
@@ -164,18 +336,20 @@ impl Grouping {
             if self.inherited {
                 bucket.inherited = bucket.tokens;
             }
-            let Some(unit) = unit else { continue };
-            let name = self.names.get(model as usize).ok_or(crate::Error::Limit)?;
-            if name.is_empty() {
-                continue;
-            }
-            let Some(rates) = lookup.get(name.as_str()) else {
+            let Some(catalog) = &self.catalog else {
                 continue;
             };
-            let total = totals.entry(model).or_insert(Some(0.));
+            let Some(rates) = catalog.rate(&model) else {
+                continue;
+            };
+            let total = self.totals.entry(model).or_insert(Some(0.));
             if let Some(sum) = total {
-                if let Some(cost) = price(values, rates, unit, &mut Rates::default())
-                    && (*sum + cost).is_finite()
+                if let Some(cost) = price(
+                    values,
+                    rates,
+                    catalog.unit_tokens.ok_or(Error::Limit)?,
+                    &mut Rates::default(),
+                ) && (*sum + cost).is_finite()
                 {
                     bucket.cost += cost;
                     bucket.priced += 1;
@@ -185,25 +359,54 @@ impl Grouping {
                 }
             }
         }
-        for (key, bucket) in &mut groups {
-            if totals.get(&key[2]) == Some(&None) {
-                bucket.cost = 0.;
-                bucket.priced = 0;
-            }
-        }
-        Ok(groups.into_iter().collect())
+        Ok(())
+    }
+
+    pub fn finish(self) -> Vec<Row> {
+        self.groups
+            .into_iter()
+            .map(|(key, mut totals)| {
+                if self
+                    .expected
+                    .is_none_or(|expected| expected < self.observed)
+                    || self.totals.get(&key.model) == Some(&None)
+                {
+                    totals.cost = 0.;
+                    totals.priced = 0;
+                }
+                Row {
+                    totals,
+                    day: key.day,
+                    project: key.project.to_string(),
+                    model: key.model,
+                }
+            })
+            .collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     #[test]
-    fn direct_models_win_over_aliases() {
-        let rates =
-            |v| serde_json::json!({"input":v,"cachedInput":0,"cacheWriteInput":0,"output":0});
+    fn direct_models_win_over_aliases_and_each_counter_must_reconcile() {
+        let rates = |v| json!({"input":v,"cachedInput":0,"cacheWriteInput":0,"output":0});
         let calculate = |total| {
-            serde_json::from_value::<Pricing>(serde_json::json!({"unit":1,"models":[["a",{"aliases":["b"],"rates":rates(2)}],["b",{"rates":rates(1)}]],"total":[1,0,0,0,total],"samples":[["b",[1,0,0,0,1]]]})).unwrap().estimate()
+            let numbers =
+                json!({"input":1,"cachedInput":0,"cacheWriteInput":0,"output":0,"total":total});
+            let quote=serde_json::from_value(json!({
+              "scope":"session","status":"available","total":numbers,"fallbackModel":"b",
+              "catalog":{"unitTokens":1,"models":{"a":{"aliases":["b"],"rates":rates(2)},"b":{"rates":rates(1)}}}
+            })).unwrap();
+            let mut task = Pricing::new(quote)?;
+            task.add(
+                serde_json::from_value(
+                    json!([{"input":1,"cachedInput":0,"cacheWriteInput":0,"output":0,"total":1}]),
+                )
+                .unwrap(),
+            )?;
+            task.finish()
         };
         assert_eq!(calculate(1).unwrap().total, 1.);
         assert!(calculate(2).is_none());

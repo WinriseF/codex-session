@@ -13,10 +13,6 @@ type ModelPrice = {
 }
 export type PriceCatalog = { unitTokens: number; models: Record<string, ModelPrice> }
 
-function numbers(v: TokenUsageNumbers) {
-  return [v.input, v.cachedInput, v.cacheWriteInput, v.output, v.total]
-}
-
 export function estimateApiCost(
   usage: Pick<SessionTokenUsage, 'status' | 'scope' | 'complete' | 'total'> & {
     samples: readonly (TokenUsageNumbers & { model?: string | null; responseOnly?: boolean })[]
@@ -24,31 +20,11 @@ export function estimateApiCost(
   priceCatalog: PriceCatalog,
   fallbackModel?: string
 ): ApiCostEstimate | undefined {
-  if (!Number.isFinite(priceCatalog.unitTokens) || priceCatalog.unitTokens <= 0) return
-  const total = usage.total
-  if (
-    usage.status !== 'available' ||
-    usage.scope !== 'session' ||
-    usage.complete === false ||
-    !total ||
-    !usage.samples.length
-  )
-    return
-  const valid = (v: number) => Number.isSafeInteger(v) && v >= 0
-  if (!numbers(total).every(valid)) return
-  const samples = []
-  for (const s of usage.samples) {
-    const counts = numbers(s)
-    if (!counts.every(valid)) return
-    samples.push([s.model ?? (s.responseOnly ? undefined : fallbackModel), counts])
+  const run = auditTask()
+  const { status, scope, complete, total, samples } = usage
+  if (!run({ pricing: { status, scope, complete, total, catalog: priceCatalog, fallbackModel } })) return
+  for (let i = 0; i < samples.length; i += 1024) {
+    if (!run({ costPage: samples.slice(i, i + 1024) })) return
   }
-  if (Object.values(priceCatalog.models).some((m) => m.longContext && !valid(m.longContext.minInputTokens)))
-    return
-  const pricing = {
-    unit: priceCatalog.unitTokens,
-    models: Object.entries(priceCatalog.models),
-    total: numbers(total),
-    samples
-  }
-  return auditTask()<ApiCostEstimate | null>({ pricing }) ?? undefined
+  return run<ApiCostEstimate | null>('finishCost') ?? undefined
 }

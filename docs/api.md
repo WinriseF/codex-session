@@ -359,7 +359,7 @@ try {
 包根、`/analytics`、`/audit` 均为公开入口。浏览器原生模块部署对应 `index.js`、`audit/analytics.js`、`audit/index.js`。请运行 `npm run build` 生成 Rust 规则目录，再部署整个静态产物。仅加载 `/analytics` 不会实例化 WASM。
 
 - 根入口的 `timelineSnapshot(sourceId, analysis)` 将 `timeline.analyze` 或非空的 `follow.append` 结果转成与批量导入相同的 `{entry, report}`。报告提供可选的 `sessionId` 和 `parentId`，子线程兼容 `source.subagent.thread_spawn.parent_thread_id`。文件名、大小和修改时间由调用方提供。
-- `/analytics` 的 `sessionCard({ key, file }, entry, report)` 汇总时间线卡片。`/audit` 的 `usageBuckets(entry, card, catalog?)` 按本地日期、规范化项目、明确模型分别汇总。价格表由调用方提供。没有匹配价格、可能继承、对账冲突及不完整记录均不计价。用 `priceCoverage(rows)` 查看计价覆盖，用 `usageBreakdown(index, ids, filters)` 查询命中步骤。`collectionQuery(timeline, index)` 仅用于同一索引版本，数据变更后重新创建。内置分组使用默认项目及本地日期键。
+- `/analytics` 的 `sessionCard({ key, file }, entry, report)` 汇总时间线卡片。`/audit` 的 `usageBuckets(entry, card, catalog?)` 按本地日期、规范化项目、明确模型分别汇总。价格表由调用方提供。没有匹配价格、缺少累计依据、可能继承、对账冲突及不完整记录均不计价。分组只对有明确模型且有费率的已知步骤计价，超出步骤之和的未分配量不参与。用 `priceCoverage(rows)` 查看计价覆盖，用 `usageBreakdown(index, ids, filters)` 查询命中步骤。`collectionQuery(timeline, index)` 仅用于同一索引版本，数据变更后重新创建。内置分组使用默认项目及本地日期键。
 - `analyzeDetail(input, {catalog})` 除原有的 result 与 coverage，还返回 commandStats、performanceMetrics、cost 和以步骤 sequence 为键的 inferredModels。仅当独立响应缺少明确模型、当前文件同 ID 的回合上下文只有一种型号、没有相反步骤证据且下一物理行是 compacted 时，才显示推断。回合上下文允许在响应之后出现。推断值与原始样本分离，不参与价格、筛选和归档对账。
 - `/analytics` 提供 tokenMetrics、chartSamples、commandRows、mergeFiles、filterFiles、indexTrace 和 matchEvents。已解析的补丁可直接读取 normalizedPatch，片段保留原 diff。
 - `/audit` 与包根均导出 `conversationPages(decodeInput(file), pageBytes?, pageSize?)` 顺序返回可见对话片段及物理行号。首次迭代按需加载随包 WASM。默认每页 4 MiB 或 12 条，跳过超过 512 KiB 的行。每条最多展示 2048 个 UTF-16 单元并保留完整字符。调用方可随时终止迭代。

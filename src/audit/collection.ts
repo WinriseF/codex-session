@@ -5,6 +5,7 @@ import type {
   createTimeline,
   SessionOrder
 } from '../index.js'
+import type { UsageTotals as Totals } from '../contracts.js'
 import type { SessionSource, SessionTokenUsage } from './types.js'
 import { tokenEvidence } from './metrics.js'
 import { normalizeProjectKey, UNKNOWN_PROJECT } from './grouping.js'
@@ -166,16 +167,6 @@ export function collectionQuery(db: Timeline, index: UsageIndex) {
     previous = queryCollection(db, filters, index, previous)
     return previous
   }
-}
-type Totals = {
-  steps: number
-  tokens: number
-  input: number
-  cached: number
-  output: number
-  cost: number
-  priced: number
-  inherited: number
 }
 export type Bucket = Totals & { model: string; project: string; day?: string }
 export const empty = (): Totals => ({

@@ -490,3 +490,17 @@ test('overlapping and repeated references are independent of compressed stream c
     { code: 'RESOURCE_LIMIT' }
   )
 })
+
+test('usage pages require recorded evidence, retain unattributed gaps and invalidate conflicting totals', () => {
+  const sample = { input: 1, cachedInput: 0, cacheWriteInput: 0, output: 1, total: 2, model: 'gpt-test' }
+  const samples = Array(1025).fill(sample)
+  const entry = { cwd: 'C:\\Demo', samples }
+  const card = { complete: true, scope: 'session' }
+  for (const total of [undefined, 2048, 2050, 2200]) {
+    const [group] = usageBuckets(entry, { ...card, tokens: total, recordedTokens: total }, catalog)
+    assert.equal(group.project, 'c:/demo')
+    assert.equal(group.tokens, 2050)
+    assert.equal(group.steps, 1025)
+    assert.equal(group.priced, total >= 2050 ? 1025 : 0)
+  }
+})

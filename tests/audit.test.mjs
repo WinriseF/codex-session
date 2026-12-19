@@ -1501,3 +1501,30 @@ test('preview preserves the original numeric lexemes and limits image selection 
   assert.ok(view.before.includes('-0'))
   assert.equal(view.after, view.before)
 })
+
+test('paged API estimates reconcile all counters and never infer a response-only model', () => {
+  const sample = { input: 1, cachedInput: 0, cacheWriteInput: 0, output: 0, total: 1 }
+  const samples = Array(1025).fill(sample)
+  const rates = { input: 1, cachedInput: 0, cacheWriteInput: 0, output: 0 }
+  const prices = { unitTokens: 1, models: { m: { rates } } }
+  const usage = {
+    scope: 'session',
+    status: 'available',
+    total: { ...sample, input: 1025, total: 1025 },
+    samples
+  }
+  assert.equal(estimateApiCost(usage, prices, 'm').total, 1025)
+  for (const value of [NaN, -1, 0.2, Number.MAX_SAFE_INTEGER + 1]) {
+    const invalid = { ...usage, total: { ...usage.total, total: value } }
+    assert.equal(estimateApiCost(invalid, prices, 'm'), undefined)
+    const invalidPrice = {
+      unitTokens: 1,
+      models: { m: { rates, longContext: { minInputTokens: value, rates } } }
+    }
+    assert.equal(estimateApiCost(usage, invalidPrice, 'm'), undefined)
+  }
+  samples[1024] = { ...sample, responseOnly: true }
+  assert.equal(estimateApiCost(usage, prices, 'm'), undefined)
+  samples[1024] = { ...sample, responseOnly: true, model: 'm' }
+  assert.equal(estimateApiCost(usage, prices, 'm').total, 1025)
+})

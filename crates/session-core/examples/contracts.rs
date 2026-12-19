@@ -52,6 +52,7 @@ fn main() {
     api.visit::<core::audit::archive::Projection>();
     api.visit::<core::audit::archive::plan::Export>();
     api.visit::<core::audit::pricing::Estimate>();
+    api.visit::<core::audit::pricing::Bucket>();
     for declaration in api.types.values() {
         println!("export {declaration}");
     }

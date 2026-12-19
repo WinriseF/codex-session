@@ -41,8 +41,12 @@ enum Command {
     },
     IndexSearch,
     FinishSearch,
-    Pricing(pricing::Pricing),
-    Grouping(pricing::Grouping),
+    Pricing(pricing::Quote),
+    CostPage(Vec<pricing::Sample>),
+    FinishCost,
+    Grouping(pricing::Group),
+    UsagePage(Vec<pricing::Sample>, Vec<Option<String>>),
+    FinishUsage,
     Records(super::records::Control),
     Select(Vec<[serde_json::Value; 2]>),
     Catalog,
@@ -66,6 +70,8 @@ enum Command {
 #[derive(Default)]
 struct State {
     search: Option<Search>,
+    pricing: Option<pricing::Pricing>,
+    grouping: Option<pricing::Grouping>,
     directory: Directory,
     conversation: Option<Conversation>,
     records: super::records::Records,
@@ -119,8 +125,35 @@ pub extern "C" fn audit_v1(len: usize, first: bool, last: bool) -> i32 {
                 Command::FinishSearch => {
                     write_json(out, &state.search.take().ok_or(Error::Limit)?.finish())
                 }
-                Command::Grouping(g) => write_json(out, &g.group()?),
-                Command::Pricing(p) => write_json(out, &p.estimate()),
+                Command::Grouping(group) => state.grouping = Some(pricing::Grouping::new(group)),
+                Command::UsagePage(page, days) => state
+                    .grouping
+                    .as_mut()
+                    .ok_or(Error::Limit)?
+                    .add(page, days)?,
+                Command::FinishUsage => {
+                    write_json(out, &state.grouping.take().ok_or(Error::Limit)?.finish())
+                }
+                Command::Pricing(request) => {
+                    state.pricing = pricing::Pricing::new(request);
+                    write_json(out, &state.pricing.is_some());
+                }
+                Command::CostPage(page) => {
+                    let valid = state
+                        .pricing
+                        .as_mut()
+                        .ok_or(Error::Limit)?
+                        .add(page)
+                        .is_some();
+                    if !valid {
+                        state.pricing = None
+                    }
+                    write_json(out, &valid);
+                }
+                Command::FinishCost => write_json(
+                    out,
+                    &state.pricing.take().and_then(pricing::Pricing::finish),
+                ),
                 Command::Records(cmd) => state.records.control(cmd, out)?,
                 Command::Select(refs) => {
                     write_json(out, &codex_session_core::audit::source::select(refs)?)

@@ -38,6 +38,7 @@ interface Binding {
   legacy_page_v1?(len: number, first: number, last: number, flags: number): number
   literal_calls_v1?(len: number): number
   configure_activity_v2?(literals: number): void
+  configure_snapshot_v1?(): void
   begin_activity_v1?(samples: number, diagnostics: number, detail: number): number
   begin_events?(samples: number, diagnostics: number): number
   begin_combined?(samples: number, diagnostics: number): number
@@ -452,6 +453,7 @@ export function bind(
     capacity,
     literalCalls,
     configureActivity: wasm.configure_activity_v2,
+    configureSnapshot: wasm.configure_snapshot_v1,
     customPatch(rows: unknown[][]) {
       send<void>(wasm.custom_patch_v1, JSON.stringify(rows))
     },

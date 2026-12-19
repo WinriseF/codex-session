@@ -1,31 +1,18 @@
 // One resident writer and at most one helper. No raw timeline events cross threads.
+import type { TimelineFileReport as NativeReport } from './contracts.js'
 import { describe } from './compression.js'
 import { key } from './database.js'
 import { check, combineSignals, readRange } from './input.js'
 import { limits, limit } from './wasm.js'
-import { SessionError, type EncodedInput, type ErrorCode, type ManyOptions, type Summary } from './types.js'
-import {
-  timelineFile,
-  timelineReport,
-  type TimelineAnalysis,
-  type TimelineFile,
-  type TimelineImport
-} from './timeline.js'
+import { SessionError, type EncodedInput, type ErrorCode, type ManyOptions } from './types.js'
+import { timelineFile, timelineReport, type TimelineAnalysis, type TimelineFile } from './timeline.js'
 
 export interface TimelineFileSource {
   sourceId: string
   input: Blob
   compression?: EncodedInput['compression']
 }
-export interface TimelineFileReport extends TimelineImport {
-  lineCount: number
-  warningCount: number
-  sessionId?: string
-  parentId?: string
-  scope: Summary['tokenUsage']['scope']
-  reasoningShareOfOutput: number | null
-  toolRequestRate: number | null
-}
+export interface TimelineFileReport extends NativeReport {}
 export type TimelineFileResult = TimelineFileReport | { sourceId: string; error: SessionError }
 export interface TimelineFileOptions extends Pick<
   ManyOptions,

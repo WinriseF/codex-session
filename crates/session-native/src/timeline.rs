@@ -32,6 +32,14 @@ pub struct TimelineAnalysis {
     pub size_bytes: u64,
 }
 
+impl TimelineAnalysis {
+    /// Consume the full analysis and drain compact samples and timings without
+    /// serializing the original references or execution list.
+    pub fn into_snapshot(self, id: String) -> Result<crate::TimelineSnapshot, Error> {
+        Ok(self.activity.snapshot(self.summary, id, self.size_bytes)?)
+    }
+}
+
 pub type DateParser<'a> = &'a dyn Fn(&str) -> Option<i64>;
 
 #[derive(Default)]

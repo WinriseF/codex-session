@@ -99,8 +99,10 @@ async function packaged(mode) {
     return
   }
   const { createEngine, createTimeline } = await import('../dist/index.js')
-  const reader =
-    mode === 'summary'
+  const compact = mode === 'snapshot' && (await (await import('../dist/timeline.js')).timelineReader({}))
+  const reader = compact
+    ? compact.api
+    : mode === 'summary'
       ? await createEngine()
       : await createTimeline(mode === 'opaque' ? { decodeExec: false } : {})
   const stats = { digests: [], steps: 0, decoded: 0, records: 0, ms: performance.now() - start }
@@ -110,6 +112,19 @@ async function packaged(mode) {
       const input = {
         input: createReadStream(path, { end: size - 1, highWaterMark: 1024 ** 2 }),
         compression
+      }
+      if (compact) {
+        const { entry, report } = await compact.readFile(input, { sourceId: 'projected' })
+        stats.ms += performance.now() - t
+        const { samples, turns, ...header } = entry
+        stats.records += report.recordCount
+        stats.steps += samples.length
+        stats.decoded += report.bytesRead
+        const raw = JSON.stringify([header, report, samples, turns], (_key, v) =>
+          v === undefined ? null : v
+        )
+        stats.digests.push(createHash('sha256').update(raw).digest('hex'))
+        continue
       }
       const result = mode === 'summary' ? await reader.summarize(input) : await reader.analyze(input)
       stats.ms += performance.now() - t
@@ -178,7 +193,7 @@ function run(root, rounds) {
       Number(/Maximum resident set size \(kbytes\):\s+(\d+)/.exec(p.stderr)?.[1]) * 1024
     return { ...JSON.parse(p.stdout), rss: Math.round(bytes / 1024 ** 2) }
   }
-  for (const mode of ['summary', 'opaque', 'timeline', 'detail', 'shell']) {
+  for (const mode of ['summary', 'opaque', 'timeline', 'snapshot', 'detail', 'shell']) {
     let reference
     const runs = { native: [], wasm: [] }
     for (let i = 0; i < rounds; i++) {

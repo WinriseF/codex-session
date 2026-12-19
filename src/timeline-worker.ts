@@ -1,24 +1,24 @@
 // Private module worker. Register before the first asynchronous initialization.
-import { createTimeline } from './timeline.js'
-import { compact, type Job, type Response } from './timeline-batch.js'
+import { timelineReader } from './timeline.js'
+import type { Job, Response } from './timeline-batch.js'
 import { SessionError } from './types.js'
 
 type Init = { wasm: WebAssembly.Module; decodeExec: boolean }
-let timeline: Awaited<ReturnType<typeof createTimeline>>
+let timeline: Awaited<ReturnType<typeof timelineReader>>
 let send: (data: Response) => void
 async function receive(job: Job | Init) {
   try {
     if ('wasm' in job) {
-      timeline = await createTimeline({ wasm: job.wasm, decodeExec: job.decodeExec ? undefined : false })
+      timeline = await timelineReader({ wasm: job.wasm, decodeExec: job.decodeExec ? undefined : false })
       send('ready')
       return
     }
-    const a = await timeline.analyze(job.input, {
+    const page = await timeline.readFile(job.input, {
       ...job.options,
       sourceId: job.id,
       onProgress: job.progress ? (bytes) => send({ bytes }) : undefined
     })
-    send(compact(job.id, a))
+    send(page)
   } catch (error) {
     send({ error: error instanceof SessionError ? error.code : 'INPUT_READ' })
   }

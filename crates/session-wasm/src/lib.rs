@@ -31,6 +31,9 @@ struct Bridge {
     database: codex_session_core::database::Database,
     v2: bool,
     steps: std::vec::IntoIter<Step>,
+    compact: bool,
+    header: Option<Box<Summary>>,
+    projection: Option<Box<codex_session_core::timeline::activity::snapshot::Snapshot>>,
     activity: Vec<codex_session_core::timeline::activity::Sample>,
     timed: usize,
     sparse: bool,
@@ -47,6 +50,9 @@ thread_local! {
         database: Default::default(),
         v2: false,
         steps: Default::default(),
+        compact:false,
+        header:None,
+        projection:None,
         activity:Vec::new(),
         timed:0,
         sparse:false,
@@ -59,6 +65,9 @@ fn start(task: Mode, v2: bool) -> *const u8 {
     BRIDGE.with_borrow_mut(|b| {
         b.v2 = v2;
         b.steps = Default::default();
+        b.header = None;
+        b.projection = None;
+        b.compact = false;
         b.activity = Vec::new();
         b.timed = 0;
         b.log = Default::default();
@@ -171,6 +180,17 @@ pub extern "C" fn configure_activity_v2(literals: bool) {
     });
 }
 
+// One-shot imports can keep the entire reconciled ledger in this instance
+// until activity has been resolved. Public analyses still return every step.
+#[unsafe(no_mangle)]
+pub extern "C" fn configure_snapshot_v1() {
+    BRIDGE.with_borrow_mut(|b| {
+        if b.sparse && b.detail.is_none() && matches!(b.task, Some(Mode::Summary(_))) {
+            b.compact = true;
+        }
+    })
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn begin_events(samples: u32, diagnostics: u32) -> *const u8 {
     start(
@@ -201,12 +221,20 @@ pub extern "C" fn capacity() -> usize {
 
 impl Bridge {
     fn write_summary(&mut self, mut summary: Summary) {
-        if self.v2 {
-            self.activity = Vec::new();
-            self.timed = 0;
-            self.steps = std::mem::take(&mut summary.token_usage.steps).into_iter();
+        if !self.v2 {
+            write_json(&mut self.output, &summary);
+            return;
         }
+        self.activity = Vec::new();
+        self.timed = 0;
+        let steps = std::mem::take(&mut summary.token_usage.steps);
         write_json(&mut self.output, &summary);
+        if self.compact {
+            summary.token_usage.steps = steps;
+            self.header = Some(Box::new(summary));
+        } else {
+            self.steps = steps.into_iter();
+        }
     }
 
     fn snapshot(&mut self) -> Result<(), Error> {
@@ -365,10 +393,46 @@ pub extern "C" fn output() -> *const u8 {
     BRIDGE.with_borrow(|b| b.output.as_ptr())
 }
 
+fn step_time(
+    out: &mut Vec<u8>,
+    sample: &codex_session_core::timeline::activity::Sample,
+    step: &Step,
+) {
+    if sample.missing_timestamp() {
+        write_json(out, &step.timestamp);
+    } else {
+        out.extend_from_slice(b"null");
+    }
+}
+
 // Serialize public steps once. Only timeline readers retain the compact
 // projection, moving shared strings out of each step as its page drains.
 impl Bridge {
     fn step_page(&mut self, activity: bool) -> Result<(), Error> {
+        if let Some(header) = &self.header {
+            if !activity {
+                return Err(Error::Limit);
+            }
+            let steps = header
+                .token_usage
+                .steps
+                .get(self.timed..)
+                .ok_or(Error::Limit)?;
+            for step in steps.iter().take(CAPACITY / 8) {
+                self.output
+                    .push(if self.output.is_empty() { b'[' } else { b',' });
+                let sample = codex_session_core::timeline::activity::Sample::from(step);
+                step_time(&mut self.output, &sample, step);
+                self.activity.push(sample);
+                if self.output.len() >= CAPACITY {
+                    break;
+                }
+            }
+            if !self.output.is_empty() {
+                self.output.push(b']');
+            }
+            return Ok(());
+        }
         for step in self.steps.by_ref() {
             self.output
                 .push(if self.output.is_empty() { b'[' } else { b',' });
@@ -377,11 +441,7 @@ impl Bridge {
                 if let Some(task) = &mut self.detail {
                     // The detail journal consumes the original step. Only
                     // fallback timestamps need a round trip through Date.
-                    if sample.missing_timestamp() {
-                        write_json(&mut self.output, &step.timestamp);
-                    } else {
-                        self.output.extend_from_slice(b"null");
-                    }
+                    step_time(&mut self.output, &sample, &step);
                     task.journal()?.step(step)?;
                 } else {
                     write_json(&mut self.output, &step);

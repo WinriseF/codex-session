@@ -6,6 +6,7 @@ pub mod legacy;
 pub use bindings::Bindings;
 pub(crate) mod output;
 pub mod projection;
+pub mod snapshot;
 use crate::audit::{
     exec::Decoded,
     tools::{command, continuation, leaf},

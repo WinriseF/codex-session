@@ -8,7 +8,7 @@ import { serveSdk } from './serve-sdk.mjs'
 
 // The Worker and Node verifier use the same inputs and hash boundaries.
 // Only the trusted SDK build is imported. The local log remains a File.
-async function evaluate(api, audit, file) {
+async function evaluate(api, audit, file, mode) {
   const start = performance.now()
   let value
   if (audit) {
@@ -19,7 +19,15 @@ async function evaluate(api, audit, file) {
   } else {
     const db = await api.createTimeline()
     try {
-      value = await db.analyze(file)
+      if (mode === 'snapshot') {
+        const [result] = await db.importFiles([{ sourceId: 'projected', input: file }], {
+          onFile(_index, entry, report) {
+            value = { entry, report }
+          }
+        })
+        if (result.error || !value) throw Error('import')
+        value.metrics = db.query()
+      } else value = await db.analyze(file)
     } finally {
       db.dispose()
     }
@@ -35,7 +43,7 @@ async function evaluate(api, audit, file) {
     hashes.push(...new Uint8Array(digest))
   }
   for (const [key, part] of Object.entries(value)) {
-    if (key === 'result' || key === 'summary') {
+    if (key === 'result' || key === 'summary' || key === 'entry') {
       for (const [name, field] of Object.entries(part)) await fieldHash(key + '.' + name, field)
     } else await fieldHash(key, part)
   }
@@ -45,7 +53,15 @@ async function evaluate(api, audit, file) {
     for (let i = 0; i < field.length; i += 64) await check(key, field.slice(i, i + 64))
   }
   const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(hashes))))
-  return { ms, digest, steps: audit ? value.result.tokenUsage.samples.length : value.requests.length }
+  return {
+    ms,
+    digest,
+    steps: audit
+      ? value.result.tokenUsage.samples.length
+      : mode === 'snapshot'
+        ? value.entry.samples.length
+        : value.requests.length
+  }
 }
 
 async function nodeResult(build, source, mode) {
@@ -54,7 +70,7 @@ async function nodeResult(build, source, mode) {
   const file = new File([await openAsBlob(source.path)], basename(source.path), {
     lastModified: Math.trunc(source.mtimeMs)
   })
-  return evaluate(api, audit, file)
+  return evaluate(api, audit, file, mode)
 }
 
 const worker = `${evaluate.toString()}
@@ -62,7 +78,7 @@ self.onmessage = async ({data:{file,mode}}) => {
   try {
     const api = await import('/sdk/index.js')
     const audit = mode==='detail' ? await import('/sdk/audit/index.js') : undefined
-    postMessage(await evaluate(api,audit,file))
+    postMessage(await evaluate(api,audit,file,mode))
   }catch {postMessage(null)}
 }
 `
@@ -116,7 +132,7 @@ async function run(root, builds) {
   if (!file || file.size < 1024 ** 3) throw Error('input')
   if (!builds.length) builds.push('dist')
   console.log({ bytes: file.size })
-  for (const mode of ['timeline', 'detail']) {
+  for (const mode of ['timeline', 'snapshot', 'detail']) {
     const expected = JSON.stringify((await nodeResult(builds[0], file, mode)).digest)
     for (const [i, build] of builds.entries()) {
       const { ms, digest, steps } = await check(build, file.path, mode)

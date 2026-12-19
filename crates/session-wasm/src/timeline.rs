@@ -22,7 +22,9 @@ enum Command {
     Complete {
         detail: bool,
         live: bool,
+        snapshot: Option<(String, u64, bool)>,
     },
+    SnapshotPage,
     Analyze {
         events: Vec<Event>,
         samples: Option<Vec<Sample>>,
@@ -69,6 +71,31 @@ impl std::io::Write for Bounded<'_> {
     }
 }
 
+// Large repeated project names must not inflate one transfer to the size
+// of the whole ledger. Only the final row can overrun the target page.
+fn snapshot_page(
+    out: &mut Vec<u8>,
+    rows: impl Iterator<Item = impl serde::Serialize>,
+    prefix: &[u8],
+) -> bool {
+    for row in rows {
+        if out.is_empty() {
+            out.extend_from_slice(prefix)
+        } else {
+            out.push(b',')
+        }
+        write_json(out, &row);
+        if out.len() >= super::CAPACITY {
+            break;
+        }
+    }
+    if out.is_empty() {
+        return false;
+    }
+    out.extend_from_slice(b"]}");
+    true
+}
+
 // Commands can exceed the 64 KiB input page. No mutation until the complete
 // message has been decoded and validated. Each instance has its own store.
 #[unsafe(no_mangle)]
@@ -95,8 +122,19 @@ pub extern "C" fn timeline_v2(len: usize, first: bool, last: bool) -> i32 {
                     }
                 }
                 Command::Patch(patches) => bridge.log.patch(patches)?,
-                Command::Complete { detail, live } => {
-                    if bridge.timed != bridge.activity.len() || bridge.steps.len() != 0 {
+                Command::Complete {
+                    detail,
+                    live,
+                    snapshot,
+                } => {
+                    if bridge.timed != bridge.activity.len()
+                        || bridge.steps.len() != 0
+                        || bridge.compact != snapshot.is_some()
+                        || bridge
+                            .header
+                            .as_ref()
+                            .is_some_and(|h| h.token_usage.steps.len() != bridge.timed)
+                    {
                         return Err(Error::Limit);
                     }
                     bridge.timed = 0;
@@ -110,7 +148,29 @@ pub extern "C" fn timeline_v2(len: usize, first: bool, last: bool) -> i32 {
                             task.journal()?.activity(&mut result)?;
                         }
                     }
-                    write_json(out, &result)
+                    if let Some((id, size, full)) = snapshot {
+                        if live || detail {
+                            return Err(Error::Limit);
+                        }
+                        let header = bridge.header.take().ok_or(Error::Limit)?;
+                        let data = result.snapshot(*header, id, size)?;
+                        if full {
+                            write_json(out, &(&data.header, &data.report));
+                        } else {
+                            write_json(out, &(&data.header, &data.report.import));
+                        }
+                        bridge.projection = Some(Box::new(data));
+                    } else {
+                        write_json(out, &result)
+                    }
+                }
+                Command::SnapshotPage => {
+                    let data = bridge.projection.as_mut().ok_or(Error::Limit)?;
+                    if !snapshot_page(out, data.samples(), b"{\"samples\":[")
+                        && !snapshot_page(out, data.timings(), b"{\"turns\":[")
+                    {
+                        bridge.projection = None;
+                    }
                 }
                 Command::EventPage(events) => {
                     // Account for the original array separator, excluding the

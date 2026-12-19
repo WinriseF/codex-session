@@ -181,3 +181,32 @@ fn detail_pages_keep_decoded_references_and_do_not_publish_after_errors() {
         );
     }
 }
+
+#[test]
+fn compact_timeline_visits_each_sample_once_and_reports_physical_and_decoded_sizes() {
+    let source = [META, STEP].concat();
+    for format in [Compression::Plain, Compression::Gzip, Compression::Zstd] {
+        let bytes = pack(&source, format);
+        let reader = ActivityReader::default();
+        let mut snapshot = reader
+            .analyze(Single(&bytes), format)
+            .unwrap()
+            .into_snapshot("key".into())
+            .unwrap();
+        let report = serde_json::to_value(&snapshot.report).unwrap();
+        assert_eq!(report["sourceId"], "key");
+        assert_eq!(report["sessionId"], "test");
+        assert_eq!(report["stepCount"], 1);
+        assert_eq!(report["bytesRead"], source.len());
+        assert_eq!(report["sizeBytes"], bytes.len());
+        let sample = serde_json::to_value(snapshot.samples().next().unwrap()).unwrap();
+        assert_eq!(sample["total"], 50);
+        assert_eq!(sample["toolCallCount"], 0);
+        assert!(sample.get("sourceRef").is_none());
+        assert_eq!(snapshot.samples().len(), 0);
+        assert_eq!(
+            snapshot.timings().count(),
+            report["turnCount"].as_u64().unwrap() as usize
+        );
+    }
+}

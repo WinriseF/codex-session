@@ -272,11 +272,7 @@ impl Journal {
     pub fn overview(&mut self, summary: &crate::Summary) {
         let meta = &summary.meta;
         let usage = &summary.token_usage;
-        let models: Vec<_> = meta
-            .turn_model_indices
-            .iter()
-            .filter_map(|&i| meta.models.get(i as usize).cloned())
-            .collect();
+        let models = meta.turn_models();
         self.overview = Some(Overview {
             meta: Metadata {
                 id: meta.id.clone(),

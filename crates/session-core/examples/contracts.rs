@@ -41,6 +41,8 @@ fn main() {
     api.visit::<core::trace::Report>();
     api.visit::<core::timeline::Analytics>();
     api.visit::<core::timeline::activity::Analysis>();
+    api.visit::<core::timeline::activity::snapshot::FileReport>();
+    api.visit::<core::timeline::activity::snapshot::ImportReport>();
     api.visit::<core::timeline::Order>();
     api.visit::<core::timeline::import::Snapshot>();
     api.visit::<core::media::Report>();

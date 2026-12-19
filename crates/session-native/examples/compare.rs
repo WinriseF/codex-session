@@ -139,19 +139,32 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 time += start.elapsed();
                 (fingerprint(&file.result)?, file.source_bytes, file.result)
             }
-            "opaque" | "literal" | "timeline" => {
+            "opaque" | "literal" | "timeline" | "snapshot" => {
                 let reader = ActivityReader {
                     options,
                     tools: match mode.as_str() {
                         "opaque" => Tools::Opaque,
                         "literal" => Tools::Literals,
                         #[cfg(feature = "scripts")]
-                        "timeline" => Tools::Static,
+                        "timeline" | "snapshot" => Tools::Static,
                         _ => return Err("scripts feature required".into()),
                     },
                     ..Default::default()
                 };
                 let file = reader.analyze(input, format)?;
+                if mode == "snapshot" {
+                    stats.records += file.summary.record_count;
+                    stats.decoded += file.summary.bytes_read;
+                    let mut snap = file.into_snapshot("projected".into())?;
+                    let samples: Vec<_> = snap.samples().collect();
+                    let turns: Vec<_> = snap.timings().collect();
+                    stats.steps += samples.len();
+                    time += start.elapsed();
+                    stats
+                        .digests
+                        .push(fingerprint(&(snap.header, snap.report, samples, turns))?);
+                    continue;
+                }
                 time += start.elapsed();
                 (fingerprint(&file)?, file.size_bytes, file.summary)
             }

@@ -19,6 +19,16 @@ pub struct Metadata {
     pub turn_model_indices: Vec<u16>,
 }
 
+impl Metadata {
+    /// Declaration order from turn contexts, excluding response-only model labels.
+    pub(crate) fn turn_models(&self) -> Vec<String> {
+        self.turn_model_indices
+            .iter()
+            .filter_map(|&i| self.models.get(i as usize).cloned())
+            .collect()
+    }
+}
+
 #[derive(Default, Clone)]
 pub(super) struct MetadataCollector {
     pub(super) meta: Metadata,

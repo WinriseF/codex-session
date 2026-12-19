@@ -48,22 +48,7 @@ export interface TimelineFilter extends DatabaseFilter {
   dateFrom?: string
   dateTo?: string
 }
-export interface TimelineImport {
-  sourceId: string
-  sizeBytes: number
-  bytesRead: number
-  recordCount: number
-  invalidRecords: number
-  stepCount: number
-  turnCount: number
-  truncatedFields: number
-  execCount: number
-  opaqueExecs: number
-  partialExecs: number
-  unlinkedResults: number
-  unlinkedContinuations: number
-  complete: boolean
-}
+export interface TimelineImport extends Native.TimelineImport {}
 export interface TimelineMetrics extends Omit<Native.TimelineMetrics, 'daily'> {
   daily: Omit<Native.TimelineBucket, 'lastUsedAt'>[]
 }
@@ -189,6 +174,24 @@ export async function createTimeline(options: TimelineOptions = {}) {
 
 /** @internal The audit entry consumes detail headers during timeline analysis. */
 export async function openTimeline(options: TimelineOptions, detail?: DetailJob) {
+  return (await timelineReader(options, detail)).api
+}
+
+type StreamOptions = Omit<Options, 'includeInspection'>
+type Stream<T> = {
+  readonly bytesRead: number
+  dispose(): void
+  append(
+    expected: number,
+    input: Input,
+    callbacks?: Pick<Options, 'onProgress' | 'signal'>
+  ): Promise<T | null>
+}
+type Imported<T = TimelineImport> = { entry: TimelineFile; report: T }
+type SourceOptions = StreamOptions & { sourceId: string }
+
+/** @internal The helper Worker reads compact files without owning a second copy of the index. */
+export async function timelineReader(options: TimelineOptions, detail?: DetailJob) {
   const module = await loadModule(options, true)
   let Decoder: typeof import('./exec.js').ExecDecoder | undefined
   if (!detail && options.decodeExec === undefined) {
@@ -245,7 +248,14 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
     if (!store) throw new SessionError('DISPOSED')
     if (writing) throw new SessionError('ENGINE_BUSY')
   }
-  function stream(opts: Omit<Options, 'includeInspection'>, live = false) {
+  function stream(opts: StreamOptions, live?: boolean): Stream<TimelineAnalysis>
+  function stream(
+    opts: SourceOptions,
+    live: false,
+    target: { full: true }
+  ): Stream<Imported<Native.TimelineFileReport>>
+  function stream(opts: SourceOptions, live: false, target: { full: false; size?: number }): Stream<Imported>
+  function stream(opts: StreamOptions, live = false, target?: { full: boolean; size?: number }) {
     if (!store) throw new SessionError('DISPOSED')
     let offset = 0,
       size = 0,
@@ -298,6 +308,8 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
     )
     detail?.connect(parser)
     if (!compat) parser.configureActivity?.(+!!Decoder)
+    const compact = target && !compat && parser.configureSnapshot
+    if (compact) compact()
     if (Decoder) decoder = new Decoder(compat ?? parser, false)
     function release() {
       parser = undefined
@@ -350,7 +362,7 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
             throw new SessionError('WASM_RUNTIME')
           if (opts.sourceId !== undefined) summary.sourceId = opts.sourceId
           const steps = summary.tokenUsage.steps
-          if (detail) {
+          if (detail || compact) {
             for (let page = reader.detailTimes(); page; page = reader.detailTimes(page)) {
               if (scheduler.due()) {
                 await scheduler.pause()
@@ -369,10 +381,56 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
           check(signal)
           if (!store) throw new SessionError('DISPOSED')
           flush()
+          if (target && compact) {
+            const snapshot = [opts.sourceId, target.size ?? scheduler.sourceBytes, target.full]
+            const [header, report] = reader.timeline<
+              [Omit<TimelineFile, 'samples' | 'turns'>, Native.TimelineFileReport]
+            >({ complete: { detail: false, live: false, snapshot } })
+            header.model ??= undefined
+            header.total ??= undefined
+            if (target.full) {
+              report.sessionId ??= undefined
+              report.parentId ??= undefined
+            }
+            const samples: Native.TimelineSample[] = []
+            const turns: TimelineFile['turns'][number][] = []
+            for (;;) {
+              const page = reader.timeline<{ samples: typeof samples } | { turns: typeof turns } | undefined>(
+                'snapshotPage'
+              )
+              if (!page) break
+              if ('samples' in page) samples.push(...page.samples)
+              else
+                for (const t of page.turns) {
+                  t.startedAt ??= undefined
+                  t.endedAt ??= undefined
+                  t.firstResponseLatencyMs ??= undefined
+                  t.durationMs ??= undefined
+                  turns.push(t)
+                }
+              if (scheduler.due()) {
+                await scheduler.pause()
+                check(signal)
+              }
+            }
+            if (samples.length !== report.stepCount || turns.length !== report.turnCount)
+              throw new SessionError('WASM_RUNTIME')
+            return { entry: { ...header, samples, turns }, report }
+          }
           const analysis = (compat ?? reader).timeline<Native.TimelineAnalysis>({
             complete: { detail: !!detail, live }
           })
           const answer = { ...analysis, summary, sizeBytes: size + scheduler.sourceBytes }
+          if (target) {
+            // Public synchronous projections also adapt older caller-supplied modules.
+            const id = opts.sourceId!
+            if (target.full) return (await import('./timeline-batch.js')).compact(id, answer)
+            const length = target.size ?? answer.sizeBytes
+            return {
+              entry: { ...timelineFile(id, answer), size: length },
+              report: timelineReport(id, answer, length)
+            }
+          }
           if (live) {
             insert(timelineFile(opts.sourceId!, answer), signal)
             published = true
@@ -392,6 +450,11 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
         }
       }
     }
+  }
+  async function readFile(input: Input, options: SourceOptions) {
+    const page = await stream(options, false, { full: true }).append(0, input, options)
+    if (!page) throw new SessionError('NO_CODEX_RECORDS')
+    return page
   }
   const api = {
     async analyze(input: Input, opts: Omit<Options, 'includeInspection'> = {}): Promise<TimelineAnalysis> {
@@ -415,15 +478,18 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
           const id = key(source.sourceId)
           if (source.sizeBytes !== undefined) limit(source.sizeBytes, Number.MAX_SAFE_INTEGER)
           const input = typeof source.input === 'function' ? source.input(signal) : source.input
-          const a = await stream({
-            sourceId: id,
-            maxDiagnostics: opts.maxDiagnostics,
-            maxSamples: opts.maxSamples
-          }).append(0, input, { signal, onProgress: (n) => opts.onProgress?.(index, n) })
-          if (!a) throw new SessionError('NO_CODEX_RECORDS')
-          const sizeBytes = source.sizeBytes ?? a.sizeBytes
-          insert({ ...timelineFile(id, a), size: sizeBytes }, signal)
-          reports.push(timelineReport(id, a, sizeBytes))
+          const page = await stream(
+            {
+              sourceId: id,
+              maxDiagnostics: opts.maxDiagnostics,
+              maxSamples: opts.maxSamples
+            },
+            false,
+            { full: false, size: source.sizeBytes }
+          ).append(0, input, { signal, onProgress: (n) => opts.onProgress?.(index, n) })
+          if (!page) throw new SessionError('NO_CODEX_RECORDS')
+          insert(page.entry, signal)
+          reports.push(page.report)
         }
         return reports
       } catch (e) {
@@ -443,18 +509,15 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
       writing = true
       try {
         check(signal)
-        const { importFiles, compact } = await import('./timeline-batch.js')
+        const { importFiles } = await import('./timeline-batch.js')
         return await importFiles(
           sources,
           opts,
           signal,
           module,
           typeof options.decodeExec === 'function' ? undefined : options.decodeExec !== false,
-          async ({ id, input, options }, onProgress, signal) => {
-            const a = await stream({ sourceId: id, ...options }).append(0, input, { signal, onProgress })
-            if (!a) throw new SessionError('NO_CODEX_RECORDS')
-            return compact(id, a)
-          },
+          ({ id, input, options }, onProgress, signal) =>
+            readFile(input, { sourceId: id, ...options, signal, onProgress }),
           (entry) => insert(entry, signal)
         )
       } catch (error) {
@@ -502,5 +565,5 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
     }
     Object.defineProperty(api, collectionBackend, { value: ordered })
   }
-  return api
+  return { api, readFile }
 }

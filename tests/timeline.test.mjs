@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { zstdCompressSync, gzipSync } from 'node:zlib'
-import { createTimeline, timelineFile, createEngine } from '../dist/index.js'
+import { createTimeline, timelineFile, timelineSnapshot, createEngine } from '../dist/index.js'
 const stamp = (ms) => new Date(Date.UTC(2026, 0, 1) + ms).toISOString()
 const row = (ms, type, payload) => JSON.stringify({ timestamp: stamp(ms), type, payload })
 const event = (ms, type, data = {}) => row(ms, 'event_msg', { type, ...data })
@@ -1363,5 +1363,92 @@ test('host ID projection matches Rust on both current and pre-projection activit
     } finally {
       policy.dispose()
     }
+  }
+})
+
+test('compact imports match the public projection including absent values and large paged turns', async () => {
+  const input = bytes(
+    row(0, 'session_meta', { id: 's', parent_session_id: 'p', cwd: '/', model: 'meta' }),
+    '!',
+    ...Array.from({ length: 530 }, (_, i) => {
+      const id = 'turn-' + i
+      const at = 10 * i
+      return [
+        context(at, id, 'm' + (i % 3)),
+        event(at + 1, 'user_message', { turn_id: id }),
+        step(at + 2, id, 'm' + (i % 3)).replace(
+          stamp(at + 2),
+          i % 3 === 0 ? '2026-01-01 00:00:01' : stamp(at + 2)
+        ),
+        event(at + 3, 'agent_message', { turn_id: id, message: 'response' }),
+        event(at + 5, 'task_complete', { turn_id: id })
+      ]
+    }).flat(),
+    row(6010, 'token_usage_record', { turn_id: 'new', model: 'response-only', usage: { total_tokens: 3 } })
+  )
+  const sources = [
+    { sourceId: 'plain', input: new Blob([input]) },
+    { sourceId: 'gz', input: new File([gzipSync(input)], 'a.jsonl.gz') },
+    { sourceId: 'none', input: new Blob(['{"type":"session_meta","payload":{}}']) }
+  ]
+  for (const decodeExec of [false, () => []]) {
+    const db = await createTimeline({ decodeExec })
+    try {
+      const expected = []
+      for (const source of sources)
+        expected.push(
+          timelineSnapshot(source.sourceId, await db.analyze(source.input, { maxDiagnostics: 0 }))
+        )
+      const seen = []
+      const reports = await db.importFiles(sources, {
+        concurrency: 2,
+        maxDiagnostics: 0,
+        onFile(i, entry, report) {
+          seen[i] = { entry, report }
+        }
+      })
+      assert.deepEqual(
+        reports,
+        expected.map((e) => e.report)
+      )
+      assert.deepEqual(seen, expected)
+      assert.equal(JSON.stringify(seen), JSON.stringify(expected))
+      const { entry, report } = seen[0]
+      assert.equal(report.warningCount, 1)
+      assert.equal(report.parentId, 'p')
+      assert.equal(entry.samples.length, 531)
+      assert.ok(entry.turns.length >= 530)
+      assert.deepEqual(entry.models, ['m0', 'm1', 'm2'])
+      const full = db.query()
+      db.clear()
+      for (const { entry } of expected) db.put(entry)
+      assert.deepEqual(db.query(), full)
+      const [override] = await db.import([{ ...sources[0], sizeBytes: 71 }])
+      assert.equal(override.sizeBytes, 71)
+      assert.equal(override.recordCount, report.recordCount)
+      assert.equal(override.stepCount, report.stepCount)
+      assert.equal('lineCount' in override, false)
+      assert.equal('sessionId' in override, false)
+      assert.equal(
+        db.storageRanking({ order: 'smallest', limit: 3 }).find((r) => r.sourceId === 'plain').sizeBytes,
+        71
+      )
+    } finally {
+      db.dispose()
+    }
+  }
+})
+
+test('snapshot import validates a bad step total before replacing prior evidence', async () => {
+  const db = await createTimeline()
+  try {
+    await db.import([{ sourceId: 's', input: bytes(context(), step(0)) }])
+    const before = db.query()
+    const entry = timelineFile('s', await db.analyze(bytes(context(), step(0))))
+    entry.samples = [{ ...entry.samples[0], total: Number.MAX_SAFE_INTEGER }, entry.samples[0]]
+    assert.throws(() => db.put(entry), { code: 'UNSAFE_INTEGER' })
+    assert.deepEqual(db.query(), before)
+  } finally {
+    db.dispose()
   }
 })

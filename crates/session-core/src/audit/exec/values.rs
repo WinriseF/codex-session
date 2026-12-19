@@ -1,0 +1,272 @@
+//! Immutable values of the static interpreter. They cannot refer to a
+//! runtime object, a host prototype, a file, or a live tool result.
+use super::ast::Program;
+use indexmap::IndexMap;
+use serde::{Serialize, Serializer, ser::SerializeMap};
+use serde_json::Value as Json;
+use std::rc::Rc;
+
+pub(super) type Scope = IndexMap<Rc<str>, Value>;
+pub(super) type Fields = IndexMap<Rc<str>, Value>;
+
+pub(super) struct Function {
+    pub program: Rc<Program>,
+    pub node: usize,
+    pub env: Scope,
+}
+
+#[derive(Clone)]
+pub(super) enum Value {
+    Unknown,
+    Pattern(Rc<str>),
+    Undefined,
+    Null,
+    Bool(bool),
+    Number(f64),
+    Text(Rc<str>),
+    Array(Rc<[Value]>),
+    Object(Rc<Fields>),
+    Function(Rc<Function>),
+    Tool(usize),
+}
+
+pub(super) fn blocked(key: &str) -> bool {
+    matches!(key, "__proto__" | "prototype" | "constructor")
+}
+
+pub(super) fn units(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
+pub(super) fn whitespace(c: char) -> bool {
+    c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace())
+}
+
+pub(super) fn number_text(n: f64) -> String {
+    ryu_js::Buffer::new().format(n).to_owned()
+}
+
+pub(super) fn to_number(s: &str) -> f64 {
+    let text = s.trim_matches(whitespace);
+    if text.is_empty() {
+        return 0.;
+    }
+    for (base, prefix) in [(16, "0x"), (8, "0o"), (2, "0b")] {
+        if text
+            .get(..2)
+            .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
+        {
+            let mut n = 0.;
+            if text.len() == 2 {
+                return f64::NAN;
+            }
+            for c in text[2..].chars() {
+                let Some(v) = c.to_digit(base) else {
+                    return f64::NAN;
+                };
+                n = n * base as f64 + v as f64;
+            }
+            return n;
+        }
+    }
+    match text {
+        "Infinity" | "+Infinity" => f64::INFINITY,
+        "-Infinity" => f64::NEG_INFINITY,
+        _ if text
+            .bytes()
+            .any(|c| !matches!(c, b'0'..=b'9' | b'.' | b'-' | b'+' | b'e' | b'E')) =>
+        {
+            f64::NAN
+        }
+        _ => text.parse().unwrap_or(f64::NAN),
+    }
+}
+
+pub(super) fn bounds(n: usize, from: &Value, to: &Value) -> (usize, usize) {
+    let index = |value: &Value, default: usize| {
+        let Value::Number(num) = value else {
+            return default;
+        };
+        let v = *num as isize;
+        if v < 0 {
+            n.saturating_sub(v.unsigned_abs())
+        } else {
+            n.min(v as usize)
+        }
+    };
+    let a = index(from, 0);
+    (a, index(to, n).max(a))
+}
+
+pub(super) fn string_slice(s: &str, start: usize, end: usize) -> Value {
+    if s.is_ascii() {
+        return Value::text(&s[start..end]);
+    }
+    let data: Vec<u16> = s.encode_utf16().skip(start).take(end - start).collect();
+    // Never turn half of a surrogate pair into a different file name.
+    String::from_utf16(&data).map_or(Value::Unknown, Value::text)
+}
+
+// Integer index keys enumerate before other own properties in JavaScript.
+fn index_key(key: &str) -> u32 {
+    if key.is_empty()
+        || key.len() > 10
+        || key.len() > 1 && key.starts_with('0')
+        || !key.as_bytes()[0].is_ascii_digit()
+    {
+        return u32::MAX;
+    }
+    key.parse().unwrap_or(u32::MAX)
+}
+
+impl Value {
+    pub fn text(s: impl Into<Rc<str>>) -> Self {
+        Self::Text(s.into())
+    }
+    pub fn composite(s: String) -> Self {
+        if s.contains('\0') {
+            Self::Pattern(s.into())
+        } else {
+            Self::text(s)
+        }
+    }
+    pub fn object(mut fields: Fields) -> Self {
+        if fields.keys().any(|k| index_key(k) != u32::MAX) {
+            fields.sort_by(|a, _, b, _| index_key(a).cmp(&index_key(b)));
+        }
+        Self::Object(Rc::new(fields))
+    }
+    pub fn key(&self) -> Option<&str> {
+        match self {
+            Self::Text(v) => Some(v),
+            _ => None,
+        }
+    }
+    pub fn pattern(&self) -> Option<&str> {
+        match self {
+            Self::Text(s) | Self::Pattern(s) => Some(s),
+            _ => None,
+        }
+    }
+    pub fn unknown(&self) -> bool {
+        matches!(self, Self::Unknown | Self::Pattern(_))
+    }
+    pub fn nullish(&self) -> bool {
+        matches!(self, Self::Null | Self::Undefined)
+    }
+    pub fn truthy(&self) -> bool {
+        match self {
+            Self::Null | Self::Undefined => false,
+            Self::Bool(v) => *v,
+            Self::Number(v) => *v != 0. && !v.is_nan(),
+            Self::Text(v) => !v.is_empty(),
+            _ => true,
+        }
+    }
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            Self::Undefined => "undefined",
+            Self::Bool(_) => "boolean",
+            Self::Text(_) => "string",
+            Self::Number(_) => "number",
+            _ => "object",
+        }
+    }
+    pub fn strict_eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Null, Self::Null) | (Self::Undefined, Self::Undefined) => true,
+            (Self::Number(a), Self::Number(b)) => a == b,
+            (Self::Text(a), Self::Text(b)) => a == b,
+            (Self::Bool(a), Self::Bool(b)) => a == b,
+            (Self::Tool(a), Self::Tool(b)) => a == b,
+            (Self::Object(a), Self::Object(b)) => Rc::ptr_eq(a, b),
+            (Self::Array(a), Self::Array(b)) => Rc::ptr_eq(a, b),
+            (Self::Function(a), Self::Function(b)) => Rc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+    pub fn scalar_number(&self) -> f64 {
+        match self {
+            Self::Null => 0.,
+            Self::Bool(b) => u8::from(*b) as f64,
+            Self::Number(v) => *v,
+            Self::Text(s) => to_number(s),
+            _ => f64::NAN,
+        }
+    }
+    pub fn loose_eq(&self, other: &Self) -> bool {
+        if self.nullish() || other.nullish() {
+            return self.nullish() && other.nullish();
+        }
+        if self.type_name() == other.type_name() {
+            return self.strict_eq(other);
+        }
+        match (self, other) {
+            (Self::Text(s), v) | (v, Self::Text(s)) if v.type_name() == "object" => {
+                s.as_ref() == "[object Object]"
+            }
+            _ => self.scalar_number() == other.scalar_number(),
+        }
+    }
+    pub fn own(&self, key: &str) -> Self {
+        match self {
+            Self::Object(m)
+                if m.get("kind").and_then(Value::key) == Some("tool-result") && is_runtime(key) =>
+            {
+                Self::Unknown
+            }
+            Self::Object(m) => m.get(key).cloned().unwrap_or(Self::Undefined),
+            Self::Tool(i) => match key {
+                "kind" => Self::text("tool-result"),
+                "ordinal" => Self::Number(*i as f64),
+                v if is_runtime(v) => Self::Unknown,
+                _ => Self::Undefined,
+            },
+            _ => Self::Unknown,
+        }
+    }
+    pub fn hidden(&self) -> bool {
+        match self {
+            Self::Unknown
+            | Self::Pattern(_)
+            | Self::Function(_)
+            | Self::Tool(_)
+            | Self::Undefined => true,
+            Self::Object(m) => matches!(
+                m.get("kind").and_then(Value::key),
+                Some("tool-result" | "function")
+            ),
+            _ => false,
+        }
+    }
+}
+
+fn is_runtime(s: &str) -> bool {
+    matches!(s, "output" | "session_id" | "exit_code" | "cell_id")
+}
+
+// JSON cannot represent undefined, NaN or infinity. A small side table
+// identifies exceptional leaves by path without reserving a user-visible key.
+pub(super) type Special = (Vec<Json>, i8);
+
+impl Serialize for Value {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        if self.hidden() {
+            return s.serialize_none();
+        }
+        match self {
+            Self::Text(v) => s.serialize_str(v),
+            Self::Number(v) => s.serialize_f64(*v),
+            Self::Bool(b) => s.serialize_bool(*b),
+            Self::Array(values) => values.serialize(s),
+            Self::Object(map) => {
+                let mut entries = s.serialize_map(Some(map.len()))?;
+                for (key, value) in map.iter() {
+                    entries.serialize_entry(key, value)?
+                }
+                entries.end()
+            }
+            _ => s.serialize_none(),
+        }
+    }
+}

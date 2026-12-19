@@ -236,7 +236,7 @@ try {
 
 ### 单文件与常驻查询
 
-- `createTimeline()` 默认使用 Rust 静态识别参数为字面量的直接工具调用，同时动态加载随包提供的 Acorn 处理更复杂的 exec 源码。传入 `decodeExec: false` 可禁用，传入自定义静态解析函数可覆盖。普通摘要和轻量数据库不会加载 Acorn。execCount 是外层 exec 记录数，opaqueExecs 是无法识别内层调用的记录数，后者只计外层执行。支持有限静态展开，包括常量、模板、解构、局部函数、数组 map/filter、Promise.all 和 for..of。单段最多保留 128 个调用，函数和循环共享 128 次展开预算，另限制输入和中间值。动态属性和无法确认的分支可能被跳过。不能从静态命中推断操作成功。
+- `createTimeline()` 默认使用 Rust 静态识别参数为字面量的直接工具调用，复杂的 exec 源码使用随包提供的 Acorn 生成语法树，交给 Rust 静态展开。传入 `decodeExec: false` 可禁用，传入自定义静态解析函数可覆盖。普通摘要和轻量数据库不会加载 Acorn。execCount 是外层 exec 记录数，opaqueExecs 是无法识别内层调用的记录数，后者只计外层执行。支持有限静态展开，包括常量、模板、解构、局部函数、数组 map/filter、Promise.all 和 for..of。单段最多保留 128 个调用，函数和循环共享 128 次展开预算，另限制输入和中间值。动态属性和无法确认的分支可能被跳过。不能从静态命中推断操作成功。
 - `await timeline.import([{sourceId, input, sizeBytes}])` 按顺序打开输入，逐文件原子替换。返回每个文件的物理大小、解压字节数、记录数、步骤数、回合数和诊断计数。complete 仅表示用量对账完整性，工具投影另看 truncatedFields 等字段。sizeBytes 可省略，默认取实际输入字节数。支持输入工厂、取消、进度及样本上限。失败时保留之前已提交的文件和当前文件的旧版。导入期间查询可见已提交的结果，其他写请求返回 ENGINE_BUSY。
 - `timeline.query(filter).storage` 和 `timeline.storageRanking({...filter, offset, limit})` 使用同一组选中文件。统计口径及分页限制与常驻数据库相同，支持日期范围。日期必须有效且起点不能晚于终点。
 - `storage.top5Bytes` 和 `storage.top10Bytes` 按命中文件从大到小统计。给 `storageRanking` 传入 `order` 可按 largest（默认）、smallest、steps、duration、tokens、newest 或 oldest 排序，排序后再分页。

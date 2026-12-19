@@ -1,7 +1,14 @@
 //! Strict data-only subset for direct tools calls. Reject the entire input
 //! on any unsupported token so the general parser can process all statements,
 //! including scope changes, alias bindings and stored helpers, in order.
+mod ast;
+mod calls;
+mod eval;
+mod state;
+mod statements;
+mod values;
 use serde::{Serialize, Serializer, ser::SerializeMap};
+pub use state::{Decoder, Reply, Request};
 
 #[derive(Serialize, Debug)]
 pub struct Call<'a> {
@@ -248,11 +255,7 @@ impl<'a> Parser<'a> {
         });
         Some(())
     }
-    fn statement(&mut self) -> Option<()> {
-        let print = self.eat("text");
-        if print {
-            self.expect("(")?;
-        }
+    fn result(&mut self) -> Option<()> {
         self.await_prefix()?;
         if self.eat("Promise.all") {
             self.expect("(")?;
@@ -272,10 +275,144 @@ impl<'a> Parser<'a> {
         } else {
             self.call()?;
         }
+        Some(())
+    }
+    fn boundary(&mut self) -> Option<()> {
+        let newline = self.skip();
+        if !self.eat(";") && !newline && !self.rest().is_empty() {
+            return None;
+        }
+        self.skip();
+        Some(())
+    }
+    fn statement(&mut self) -> Option<()> {
+        let print = self.eat("text");
+        if print {
+            self.expect("(")?;
+            self.skip();
+        }
+        let wrapped = print && self.eat("(");
+        self.result()?;
+        if wrapped {
+            self.expect(")")?;
+            self.skip();
+            self.eat(".output");
+        }
         if print {
             self.expect(")")?;
         }
-        Some(())
+        self.boundary()
+    }
+
+    // A single local result followed by a pure display operation. Decline
+    // all writes, additional declarations and session_id prints so alias
+    // inference and lexical shadowing stay with the full interpreter.
+    fn binding(&mut self) -> Option<&'a str> {
+        self.skip();
+        if !(self.eat("const") || self.eat("let")) {
+            return None;
+        }
+        let before = self.at;
+        self.skip();
+        if before == self.at {
+            return None;
+        }
+        let id = self.ident()?;
+        if matches!(
+            id,
+            "tools"
+                | "text"
+                | "Promise"
+                | "String"
+                | "arguments"
+                | "eval"
+                | "await"
+                | "break"
+                | "case"
+                | "catch"
+                | "class"
+                | "const"
+                | "continue"
+                | "debugger"
+                | "default"
+                | "delete"
+                | "do"
+                | "else"
+                | "enum"
+                | "export"
+                | "extends"
+                | "false"
+                | "finally"
+                | "for"
+                | "function"
+                | "if"
+                | "implements"
+                | "import"
+                | "in"
+                | "instanceof"
+                | "interface"
+                | "let"
+                | "new"
+                | "null"
+                | "package"
+                | "private"
+                | "protected"
+                | "public"
+                | "return"
+                | "static"
+                | "super"
+                | "switch"
+                | "this"
+                | "throw"
+                | "true"
+                | "try"
+                | "typeof"
+                | "var"
+                | "void"
+                | "while"
+                | "with"
+                | "yield"
+        ) {
+            return None;
+        }
+        Some(id)
+    }
+    fn local_result(&mut self) -> Option<()> {
+        let result = self.binding()?;
+        self.expect("=")?;
+        self.result()?;
+        self.boundary()?;
+        if self.rest().is_empty() {
+            return Some(());
+        }
+        let printed = if self.eat("for") {
+            self.expect("(")?;
+            let item = self.binding()?;
+            if item == result {
+                return None;
+            }
+            self.expect("of")?;
+            let before = self.at;
+            self.skip();
+            if self.at == before || self.ident()? != result {
+                return None;
+            }
+            self.expect(")")?;
+            item
+        } else {
+            result
+        };
+        self.expect("text")?;
+        self.expect("(")?;
+        self.skip();
+        if self.ident()? != printed {
+            return None;
+        }
+        self.skip();
+        self.eat(".output");
+        self.expect(")")?;
+        self.boundary()?;
+        self.rest().is_empty().then_some(())
     }
 }
 
@@ -292,13 +429,12 @@ pub fn direct(source: &str) -> Option<Vec<Call<'_>>> {
         calls: Vec::new(),
     };
     parser.skip();
-    while !parser.rest().is_empty() {
-        parser.statement()?;
-        let newline = parser.skip();
-        if !parser.eat(";") && !newline && !parser.rest().is_empty() {
-            return None;
+    if parser.rest().starts_with("const") || parser.rest().starts_with("let") {
+        parser.local_result()?;
+    } else {
+        while !parser.rest().is_empty() {
+            parser.statement()?;
         }
-        parser.skip();
     }
     (!parser.calls.is_empty()).then_some(parser.calls)
 }
@@ -322,9 +458,29 @@ mod tests {
         );
     }
     #[test]
+    fn display_only_results() {
+        for s in [
+            "const r=await tools.log('🦀'); text(r.output)",
+            "let rows=await Promise.all([tools.read({x:2})])\nfor (const r of rows) text(r)",
+            "text((await tools.exec_command({cmd:'noop'})).output);",
+        ] {
+            let calls = direct(s).unwrap();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].start, s.find("tools.").unwrap());
+        }
+    }
+    #[test]
     fn reject_incomplete_or_dynamic_programs() {
         for s in [
             "tools.a(); store('a',1)",
+            "const text = await tools.a(); text(text)",
+            "let Promise=await tools.a();",
+            "let r=await tools.exec_command();text(r.session_id)",
+            "let r=await tools.exec_command();text(r.output);text(r.session_id)",
+            "let rows=await tools.a();for(const i ofrows) text(i)",
+            "let const=await tools.a()",
+            "let r=await tools.a();text(elsewhere)",
+            "const result=await tools.a(); store('a', result)",
             "tools.a({x: f()})",
             "tools.a({__proto__:1})",
             "tools.a({x:01})",

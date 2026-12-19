@@ -1292,12 +1292,18 @@ test('zero recorded duration keeps raw evidence and uses elapsed time in detail 
 })
 
 test('literal exec and the general decoder agree on values, property order and UTF-16 ranges', async () => {
-  const { decodeExecSource: general } = await import('../dist/exec.js')
+  const { ExecDecoder } = await import('../dist/exec.js')
+  const { auditEngine } = await import('../dist/audit/core.js')
+  const general = (source, id) => new ExecDecoder(auditEngine(), true, false, false).decode(source, id)
   const cases = [
     "text(await tools.a({z:'🦀', a:[true, null, -22], z:'中文'}));\n tools.b()",
     'text(await Promise.all([tools.lookup({path:"x"}),tools.wait({cell_id:"a:b"}),]))',
     "await tools.a({args:['one', 'two'],cmd:'it\\'s ok',note:'\\n'})",
     'tools.x({cmd:String.raw`echo \\n`,message:`one\ntwo`})',
+    'const rows=await Promise.all([tools.run("🦀"),tools.test()]);for(const row of rows) text(row)',
+    'let item = await tools.exec_command({cmd:"echo test"}); text(item.output)',
+    'text((await tools.exec_command({cmd:"echo test"})).output)',
+    'let item=await tools.exec_command({cmd:"test"}); text(item.session_id)',
     'tools.a();let tools',
     'tools.run({cmd:`git ${name}`})',
     "tools.x({__proto__:'ignore',constructor:0,good:true})",

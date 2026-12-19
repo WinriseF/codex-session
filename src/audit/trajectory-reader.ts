@@ -2,7 +2,7 @@
 import { auditEngine } from './core.js'
 import { SessionError, type Input } from '../types.js'
 import { limit } from '../wasm.js'
-import { decodeExecSource } from '../exec.js'
+import { decodeExecSource } from './projection.js'
 import { visitJsonlFile } from './jsonl-reader.js'
 import { asObject, asString, recordPayload, type CodexRecord } from './record-utils.js'
 import { toolCallInput } from './tool-record.js'

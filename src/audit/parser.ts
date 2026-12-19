@@ -1,7 +1,8 @@
 // Convert compact Rust graph indices back to SDK objects. Source bodies,
 // command arguments and output previews never cross the graph ABI.
 import { buildTrajectory } from './trajectory.js'
-import { decodeExecSource, type ExecDecodeResult } from '../exec.js'
+import { decodeExecSource } from './projection.js'
+import type { ExecDecodeResult } from '../exec.js'
 import { eventStatus } from './activity-analysis.js'
 import { FileEvidenceCollector } from './file-evidence.js'
 import type { TimelineAnalysis } from '../timeline.js'

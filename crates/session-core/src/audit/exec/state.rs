@@ -1,0 +1,159 @@
+//! Per-input scalar store. A helper parse suspends a read-only attempt;
+//! successful completion is the only point at which writes are committed.
+use super::{
+    ast::{Layout, Op, Program, Tree},
+    eval::{Evaluation, Execution, MAX_EXPANSION, Stop},
+    values::{Scope, Value, units},
+};
+use crate::Error;
+use indexmap::IndexMap;
+use serde::Serialize;
+use std::rc::Rc;
+
+const MAX_KEYS: usize = 128;
+const MAX_UNITS: usize = 1024 * 1024;
+pub(super) const MAX_HELPER: usize = 16 * 1024;
+pub(super) type Helpers = IndexMap<Rc<str>, Option<Rc<Program>>>;
+
+#[derive(Clone, Default)]
+pub(super) struct Store {
+    data: Scope,
+    size: usize,
+}
+fn cost(key: &str, value: &Value) -> usize {
+    units(key) + value.pattern().map_or(1, units)
+}
+impl Store {
+    pub fn load(&mut self, key: &Value) -> Value {
+        let Some(key) = key.key() else {
+            return Value::Unknown;
+        };
+        let Some(index) = self.data.get_index_of(key) else {
+            return Value::Unknown;
+        };
+        let value = self.data[index].clone();
+        self.data.move_index(index, self.data.len() - 1);
+        value
+    }
+    pub fn write(&mut self, key: &Value, value: &Value) {
+        let Value::Text(key) = key else {
+            *self = Self::default();
+            return;
+        };
+        if let Some(old) = self.data.shift_remove(key.as_ref()) {
+            self.size -= cost(key, &old)
+        }
+        if !matches!(
+            value,
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::Text(_) | Value::Pattern(_)
+        ) {
+            return;
+        }
+        let size = cost(key, value);
+        if units(key) > 256 || size > MAX_UNITS {
+            return;
+        }
+        while self.data.len() >= MAX_KEYS || self.size + size > MAX_UNITS {
+            let Some((name, item)) = self.data.shift_remove_index(0) else {
+                break;
+            };
+            self.size -= cost(&name, &item);
+        }
+        self.data.insert(key.clone(), value.clone());
+        self.size += size;
+    }
+}
+
+pub enum Request {
+    Schema,
+    // Original source, parsed nodes, diagnostics, provisional snapshot.
+    Begin(String, Tree, bool, bool),
+    Helper(Option<Tree>),
+    Invalidate,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum Reply {
+    Schema(Layout),
+    Done(Execution),
+    Parse { parse: Rc<str> },
+    Empty,
+}
+
+struct Attempt {
+    main: Rc<Program>,
+    diagnostics: bool,
+    provisional: bool,
+    requested: Rc<str>,
+    helpers: Helpers,
+    retries: usize,
+}
+
+#[derive(Default)]
+pub struct Decoder {
+    store: Store,
+    helpers: Helpers,
+    pending: Option<Attempt>,
+}
+
+impl Decoder {
+    pub fn request(&mut self, request: Request) -> Result<Reply, Error> {
+        let mut attempt = match request {
+            Request::Schema => return Ok(Reply::Schema(Op::LAYOUT)),
+            Request::Invalidate => {
+                *self = Self::default();
+                return Ok(Reply::Empty);
+            }
+            Request::Begin(source, tree, diagnostics, provisional) => {
+                self.pending = None;
+                let main = tree.program(source.into()).ok_or(Error::Limit)?;
+                Attempt {
+                    main,
+                    diagnostics,
+                    provisional,
+                    requested: "".into(),
+                    helpers: self.helpers.clone(),
+                    retries: 0,
+                }
+            }
+            Request::Helper(tree) => {
+                let mut prior = self.pending.take().ok_or(Error::Limit)?;
+                let source = prior.requested.clone();
+                let parsed = tree
+                    .and_then(|t| t.program(format!("({source}\n)").into()))
+                    .filter(|p| p.helper().is_some());
+                // Cache grammar only, never captured scopes or tool outputs.
+                if self.helpers.len() >= 16 {
+                    self.helpers.clear()
+                }
+                self.helpers.insert(source.clone(), parsed.clone());
+                prior.helpers.insert(source, parsed);
+                prior.retries += 1;
+                prior
+            }
+        };
+        let mut store = self.store.clone();
+        let outcome =
+            Evaluation::new(&attempt.main, &mut store, &attempt.helpers).run(attempt.diagnostics);
+        match outcome {
+            Ok(done) => {
+                if !attempt.provisional {
+                    self.store = store;
+                }
+                Ok(Reply::Done(done))
+            }
+            Err(Stop::Parse(parse)) if attempt.retries < MAX_EXPANSION => {
+                attempt.requested = parse.clone();
+                self.pending = Some(attempt);
+                Ok(Reply::Parse { parse })
+            }
+            Err(_) => {
+                if !attempt.provisional && attempt.main.source.contains("store") {
+                    self.store = Store::default()
+                }
+                Ok(Reply::Done(Execution::limit()))
+            }
+        }
+    }
+}

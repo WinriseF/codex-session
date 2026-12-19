@@ -2,6 +2,7 @@
 //! Only the designated input slice is writable. Output lives until the next call.
 mod audit;
 mod database;
+mod exec;
 mod index;
 mod media;
 mod timeline;
@@ -310,13 +311,27 @@ fn receive<T: serde::de::DeserializeOwned>(
     first: bool,
     last: bool,
 ) -> Result<Option<(T, usize)>, Error> {
+    receive_with(bridge, pending, len, first, last, |bytes| {
+        serde_json::from_slice(bytes).ok()
+    })
+}
+
+fn receive_with<T>(
+    bridge: &Bridge,
+    pending: &mut Vec<u8>,
+    len: usize,
+    first: bool,
+    last: bool,
+    parse: impl Fn(&[u8]) -> Option<T>,
+) -> Result<Option<(T, usize)>, Error> {
     if first {
         pending.clear();
     }
     let bytes = bridge.input.get(..len).ok_or(Error::Limit)?;
     let decode = |input: &[u8]| {
-        let command = serde_json::from_slice(input).map_err(|_| Error::Limit)?;
-        Ok(Some((command, input.len())))
+        parse(input)
+            .map(|v| Some((v, input.len())))
+            .ok_or(Error::Limit)
     };
     if first && last {
         return decode(bytes);

@@ -22,6 +22,7 @@ for (const pkg of packages.filter((p) => p.source).sort((a, b) => a.name.localeC
       { 'generic-array': 'LICENSE', 'simd-adler32': 'LICENSE.md', 'twox-hash': 'LICENSE.txt' }[pkg.name] ??
         'LICENSE-MIT'
     ],
+    'Apache-2.0 OR BSL-1.0': ['LICENSE-BOOST'],
     '0BSD OR MIT OR Apache-2.0': ['LICENSE-MIT'],
     'MIT OR Zlib OR Apache-2.0': ['LICENSE-MIT.md'],
     Zlib: ['LICENSE'],

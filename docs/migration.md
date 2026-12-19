@@ -15,7 +15,7 @@
 | 03 用量 | analysis/usage 对账、累计回退、可见输出与未分配差额 | 将步骤映射到旧字段 | differential、sdk |
 | 04 响应性能 | timeline/activity 和 timeline 关联回合、首响应、分位数、端到端速率 | 日期解析和显示 | timeline、inspection |
 | 05 步骤活动 | timeline/activity 裁剪并行区间，audit/tools 分配消息、推理条目和步骤工具 | 提交轻量标记并还原时间字符串 | timeline、audit |
-| 06 工具与进程 | audit/exec 识别直接字面量调用。timeline/activity 提取结果头和运行状态，配合 audit/tools 关联续接、乱序结果、执行批次 | Acorn 静态展开复杂表达式，恢复打印的进程组和预览 | audit、timeline |
+| 06 工具与进程 | audit/exec 识别直接字面量调用，静态展开复杂表达式并维护每个输入独立的辅助函数。timeline/activity 提取结果头和运行状态，配合 audit/tools 关联续接、乱序结果、执行批次 | Acorn 提供语法树，恢复打印的进程组和预览 | audit、timeline |
 | 07 Shell | Tree-sitter WASM 生成语法树，audit/command 分词、判断类别与子命令、识别嵌套包装器、处理不完整脚本 | 遍历树、选择方言、生成摘要 | audit、check-grammars.mjs |
 | 08 文件证据 | audit/files 与 patch 定位读取参数、展开路径、归并读写和移动、统计增删 | 还原 diff 原文、来源和显示顺序 | audit、trace |
 | 09 轨迹 | audit/trajectory 按回合配对镜像、排序、建立父子关系和核对压缩响应的模型证据 | 组装预览、附件和跳转目标 | audit |
@@ -58,7 +58,7 @@
 
 宿主负责页面、筛选交互、图表、虚拟列表、目录授权、缓存更新、文件下载和价格配置。目录中的每个实际文件只统计一次，存储口径使用导入文件的实际字节数，压缩文件按压缩后的大小计。宿主指定项目键。Rust 优先使用文件项目，未知时按已知项目的步骤数归属，并列时取最先达到最高计数的项目。
 
-SDK 默认先用 Rust 识别带字面量参数的直接工具调用，再由随包提供的 Acorn 按参考实现的规则静态展开其余脚本，可用 decodeExec 提供宿主策略。根入口的 inspectTrace 仅确认有明确成功证据的 read_file 和补丁事件。需要镜像合并、命令分类、续接、完整轨迹和文件证据时，使用[单会话审计](api.md#单会话审计)。对应的 `/audit` 子入口还提供费用计算、精简副本检查和 Markdown 导出。宿主提供价格表、交互和显示策略。
+SDK 默认先用 Rust 识别带字面量参数的直接工具调用，对其余脚本由随包提供的 Acorn 解析语法，再由 Rust 按受限规则静态展开，可用 decodeExec 提供宿主策略。根入口的 inspectTrace 仅确认有明确成功证据的 read_file 和补丁事件。需要镜像合并、命令分类、续接、完整轨迹和文件证据时，使用[单会话审计](api.md#单会话审计)。对应的 `/audit` 子入口还提供费用计算、精简副本检查和 Markdown 导出。宿主提供价格表、交互和显示策略。
 
 时间线和详情共享 Rust 的记录边界、Token 对账和时间区间计算。详情通过 audit_v1 调用 Rust 构造工具和消息关联、归并路径、计价并核对导出前后的工具关系。JS 解析选中的 JSON 正文和脚本、还原输出对象、比较原文并执行导出。npm 包中已包含这些模块。仅替换一个 session.wasm 文件无法提供完整详情。
 

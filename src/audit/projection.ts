@@ -1,5 +1,5 @@
 // Adapted from the MIT reference. See vendor/README.md.
-import { literalCalls } from './core.js'
+import { auditEngine } from './core.js'
 import { ExecDecoder, type ExecDecodeResult } from '../exec.js'
 import { hasTraceText, projectMessage } from './trajectory.js'
 
@@ -18,6 +18,9 @@ import {
   toolResultValue
 } from './tool-record.js'
 
+export function decodeExecSource(source: string, outerCallId: string) {
+  return new ExecDecoder(auditEngine()).decode(source, outerCallId)
+}
 function auditPayload(record: CodexRecord, decoder: ExecDecoder, sequence: number) {
   const payload = recordPayload(record)
   const type = asString(payload.type)
@@ -75,7 +78,7 @@ function auditPayload(record: CodexRecord, decoder: ExecDecoder, sequence: numbe
 // shares evidence but never assigns its combined output to a single run.
 export function detailCollector(records: RecordEnvelope[]) {
   const memo = new Map<number, ExecDecodeResult>()
-  const decoder = new ExecDecoder(true, literalCalls)
+  const decoder = new ExecDecoder(auditEngine())
   const omit = new Map<string, boolean>()
   function trimResult(p: Record<string, unknown>, sequence: number) {
     const type = asString(p.type)

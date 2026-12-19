@@ -27,6 +27,7 @@ interface Binding {
   search_field_v1?(len: number, line: number, last: number): number
   trajectory_v2?(len: number, last: number): number
   audit_v1?: PageWriter
+  exec_v1?: PageWriter
   timeline_v1?: PageWriter
   timeline_v2?: PageWriter
   message_page_v1?(len: number, last: number): number
@@ -270,7 +271,7 @@ export function bind(
     if (
       !wasm.literal_calls_v1 ||
       source.length > capacity ||
-      !/^\s*(?:text\s*\(|await\s|tools\.|Promise\.all)/.test(source) ||
+      !/^\s*(?:text\s*\(|await\s|tools\.|Promise\.all|const\s|let\s)/.test(source) ||
       /[\uD800-\uDFFF]/u.test(source)
     )
       return
@@ -459,6 +460,17 @@ export function bind(
   return {
     capacity,
     literalCalls,
+    exec<T>(bytes: Uint8Array) {
+      if (!wasm.exec_v1) throw new SessionError('WASM_INIT')
+      for (let offset = 0; offset < bytes.length; offset += capacity) {
+        const part = bytes.subarray(offset, offset + capacity)
+        new Uint8Array(wasm.memory.buffer, ptr, part.length).set(part)
+        const last = offset + part.length === bytes.length
+        const length = wasm.exec_v1(part.length, +(offset === 0), +last)
+        if (last || length < 0) return readResult<T>(length) as T
+      }
+      throw new SessionError('WASM_RUNTIME')
+    },
     fingerprint,
     feed,
     nextSteps,

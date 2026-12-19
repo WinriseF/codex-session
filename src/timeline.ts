@@ -513,6 +513,7 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
   )
   if ((!exports.has('timeline_v1') && !exports.has('timeline_v2')) || !exports.has('begin_events'))
     throw new SessionError('WASM_INIT')
+  const legacyDecoder = Decoder && !exports.has('exec_v1') ? await loadModule({}) : undefined
   let store: ReturnType<typeof bind> | undefined = bind(module, {}, 'database')
   const life = new AbortController()
   function command<T>(message: unknown): T {
@@ -546,7 +547,7 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
     const nativeSteps = exports.has('next_activity_steps_v1')
     const stage = !live && exports.has('timeline_v2')
     let staged = 0
-    let decoder = Decoder && new Decoder(false, (source) => parser!.literalCalls(source))
+    let decoder: import('./exec.js').ExecDecoder | undefined
     const decode = (source: string, id: string, sequence: number) => {
       if (detail) return detail.execAt(sequence)
       if (options.decodeExec) return { calls: options.decodeExec(source, id) }
@@ -588,6 +589,7 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
       },
       detail?.consume
     )
+    if (Decoder) decoder = new Decoder(legacyDecoder ? bind(legacyDecoder, {}, 'database') : parser, false)
     function release() {
       parser = undefined
       decoder = undefined

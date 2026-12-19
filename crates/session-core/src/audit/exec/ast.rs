@@ -1,6 +1,8 @@
 //! Small postorder representation of the static subset of ESTree.
 //! The parser supplies UTF-16 offsets. Keep the original source once and
 //! translate offsets to byte ranges before taking any slices.
+#[cfg(all(feature = "native-js", not(target_arch = "wasm32")))]
+mod native;
 use super::{state::Request, values::Value};
 use std::rc::Rc;
 

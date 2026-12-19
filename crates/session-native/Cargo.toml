@@ -5,6 +5,9 @@ edition = "2024"
 license = "MIT"
 publish = false
 
+[features]
+scripts = ["codex-session-core/native-js"]
+
 [dependencies]
 codex-session-core = { path = "../session-core" }
 codex-session-compression = { path = "../session-compression" }

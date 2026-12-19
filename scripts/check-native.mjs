@@ -10,7 +10,10 @@ async function packaged(mode) {
   const files = JSON.parse(readFileSync(0, 'utf8'))
   const start = performance.now()
   const { createEngine, createTimeline } = await import('../dist/index.js')
-  const reader = mode === 'summary' ? await createEngine() : await createTimeline({ decodeExec: false })
+  const reader =
+    mode === 'summary'
+      ? await createEngine()
+      : await createTimeline(mode === 'opaque' ? { decodeExec: false } : {})
   const stats = { digests: [], steps: 0, decoded: 0, records: 0, ms: performance.now() - start }
   try {
     for (const [path, size, compression] of files) {
@@ -53,6 +56,8 @@ function run(root, rounds) {
       '--message-format=json',
       '-p',
       'codex-session-native',
+      '--features',
+      'scripts',
       '--example',
       'compare'
     ],
@@ -84,7 +89,7 @@ function run(root, rounds) {
       Number(/Maximum resident set size \(kbytes\):\s+(\d+)/.exec(p.stderr)?.[1]) * 1024
     return { ...JSON.parse(p.stdout), rss: Math.round(bytes / 1024 ** 2) }
   }
-  for (const mode of ['summary', 'opaque']) {
+  for (const mode of ['summary', 'opaque', 'timeline']) {
     let reference
     const runs = { native: [], wasm: [] }
     for (let i = 0; i < rounds; i++) {

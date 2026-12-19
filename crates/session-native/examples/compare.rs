@@ -74,13 +74,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 time += start.elapsed();
                 (fingerprint(&file.result)?, file.source_bytes, file.result)
             }
-            "opaque" | "literal" => {
+            "opaque" | "literal" | "timeline" => {
                 let reader = ActivityReader {
                     options,
-                    tools: if mode == "opaque" {
-                        Tools::Opaque
-                    } else {
-                        Tools::Literals
+                    tools: match mode.as_str() {
+                        "opaque" => Tools::Opaque,
+                        "literal" => Tools::Literals,
+                        #[cfg(feature = "scripts")]
+                        "timeline" => Tools::Static,
+                        _ => return Err("scripts feature required".into()),
                     },
                     ..Default::default()
                 };

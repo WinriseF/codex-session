@@ -14,8 +14,13 @@ pub enum Tools {
     /// Same policy as createTimeline({ decodeExec: false }).
     Opaque,
     /// Expand scripts only when the complete literal subset is recognized.
-    #[default]
+    #[cfg_attr(not(feature = "scripts"), default)]
     Literals,
+    /// Parse remaining scripts with Oxc and use the same bounded,
+    /// data-only interpreter as the browser SDK.
+    #[cfg(feature = "scripts")]
+    #[default]
+    Static,
 }
 
 #[derive(Serialize)]
@@ -50,7 +55,8 @@ impl ActivityReader<'_> {
         if text.is_empty() {
             return None;
         }
-        self.fallback?(text).filter(|n| n.unsigned_abs() <= 8_640_000_000_000_000)
+        codex_session_core::timeline::calendar::instant(text)
+            .or_else(|| self.fallback?(text).filter(|n| n.unsigned_abs() <= 8_640_000_000_000_000))
     }
     pub fn analyze_with<R: Read + Send>(
         &self,
@@ -64,10 +70,20 @@ impl ActivityReader<'_> {
         reader.enable_activity();
         reader.configure_activity(self.tools != Tools::Opaque);
         let mut log = Log::default();
+        #[cfg(feature = "scripts")]
+        let mut decoder = codex_session_core::audit::exec::Decoder::default();
         let mut append = |events, rows: Vec<Value>| {
             log.append(events, false)?;
             let mut patches = Vec::with_capacity(rows.len());
             for row in rows {
+                #[cfg(feature = "scripts")]
+                if self.tools == Tools::Static
+                    && let (Some(seq), Some(source)) = (row["exec"].as_u64(), row["input"].as_str())
+                {
+                    let execution = decoder.native(source, false, false)?;
+                    let seq = u32::try_from(seq).map_err(|_| codex_session_core::Error::Limit)?;
+                    log.attach(seq, |e| e.execution(&execution))?;
+                }
                 let at = row["start"]
                     .as_str()
                     .and_then(|s| self.time(s))

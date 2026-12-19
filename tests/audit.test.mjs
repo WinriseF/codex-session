@@ -1528,3 +1528,31 @@ test('paged API estimates reconcile all counters and never infer a response-only
   samples[1024] = { ...sample, responseOnly: true, model: 'm' }
   assert.equal(estimateApiCost(usage, prices, 'm').total, 1025)
 })
+
+test('native exec evidence distinguishes missing leaves, stored inputs and failing parses', async () => {
+  const nested = (id, input) => item('custom_tool_call', { name: 'exec', call_id: id, input })
+  const source = bytes(
+    context,
+    nested(
+      'set',
+      "store('read', 'path => tools.read_file({path, absent: undefined, values:[undefined,+path]})')"
+    ),
+    nested('get', "eval(load('read'))('src/a.ts')"),
+    result('get', 'ok'),
+    nested('broken', 'await tools.read_file({'),
+    nested('poll', 'const s = 76; await tools.write_stdin({sessionId:s})'),
+    step
+  )
+  const { result: detail, coverage } = await analyzeDetail(source)
+  const stored = detail.trajectory.find((e) => e.tool?.callId === 'get:0')
+  assert.ok(stored)
+  assert.equal(stored.resolvedInput.path, 'src/a.ts')
+  assert.equal(Object.hasOwn(stored.resolvedInput, 'absent'), true)
+  assert.deepEqual(stored.resolvedInput.values, [undefined, NaN])
+  assert.equal(coverage.opaqueExecs, 1)
+  assert.ok(detail.diagnostics.some((d) => d.message === 'EXEC_SYNTAX'))
+  assert.deepEqual(
+    detail.fileAudit.reads.map((f) => f.path),
+    ['/repo/src/a.ts']
+  )
+})

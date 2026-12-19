@@ -27,11 +27,42 @@ struct Candidate {
 pub(super) struct Binding {
     pub needs_patch: bool,
     pub script: bool,
+    pub decoded: Decoded,
+    pub truncated: bool,
+    pub can_run: bool,
     pub alias: Option<Alias>,
     printed: Option<Box<Candidate>>,
 }
 
+#[derive(Default, Clone, Copy, Debug)]
+pub(super) enum Decoded {
+    #[default]
+    Ordinary,
+    Opaque,
+    Known,
+    Partial,
+}
+
 impl Binding {
+    pub(super) fn resolve(&mut self, known: bool, partial: bool, alias: Option<&str>) {
+        if matches!(self.decoded, Decoded::Ordinary) {
+            return;
+        }
+        self.decoded = if partial {
+            Decoded::Partial
+        } else if known {
+            Decoded::Known
+        } else {
+            Decoded::Opaque
+        };
+        self.alias = match alias {
+            Some("number") => Some(Alias::Number),
+            Some("id") => Some(Alias::Id),
+            Some("sid") => Some(Alias::Sid),
+            Some("outputThenId") => Some(Alias::OutputThenId),
+            _ => None,
+        }
+    }
     pub fn pending() -> Self {
         Self {
             needs_patch: true,

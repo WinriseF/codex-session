@@ -175,6 +175,8 @@ impl Request {
             8 if input.0.is_empty() => Some(Self::Helper(None)),
             16 if input.0.is_empty() => Some(Self::Invalidate),
             32 if input.0.is_empty() => Some(Self::Schema),
+            64 if input.0.is_empty() => Some(Self::Failure("EXEC_SYNTAX")),
+            128 if input.0.is_empty() => Some(Self::Failure("EXEC_LIMIT")),
             _ => None,
         }
     }

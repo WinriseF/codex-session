@@ -70,6 +70,7 @@ pub enum Request {
     Begin(String, Tree, bool, bool),
     Helper(Option<Tree>),
     Invalidate,
+    Failure(&'static str),
 }
 
 #[derive(Serialize)]
@@ -100,6 +101,13 @@ pub struct Decoder {
 impl Decoder {
     pub fn request(&mut self, request: Request) -> Result<Reply, Error> {
         let mut attempt = match request {
+            Request::Failure(diagnostic) => {
+                self.pending = None;
+                return Ok(Reply::Done(Execution {
+                    diagnostics: vec![diagnostic.to_owned()],
+                    ..Execution::default()
+                }));
+            }
             Request::Schema => return Ok(Reply::Schema(Op::LAYOUT)),
             Request::Invalidate => {
                 *self = Self::default();

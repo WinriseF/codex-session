@@ -19,7 +19,7 @@ pub struct Row {
     calls: Option<Vec<(String, Option<String>)>>,
 }
 
-fn handle(input: &Value) -> Option<String> {
+pub(super) fn handle(input: &Value) -> Option<String> {
     if let Some(raw) = input.as_str() {
         return argument_handle(raw);
     }

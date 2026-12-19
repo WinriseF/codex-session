@@ -27,7 +27,7 @@ interface Binding {
   directory_page_v1?(token: number, len: number): number
   detail_body_v1?(len: number, first: number, last: number, seq: number, at: number): number
   audit_v1?: PageWriter
-  exec_v1?: PageWriter
+  exec_v1?(len: number, first: number, last: number, seq: number): number
   record_v1?(len: number, first: number, last: number, mode: number, seq: number, size: number): number
   timeline_v1?: PageWriter
   timeline_v2?: PageWriter
@@ -212,9 +212,6 @@ type DetailRow = {
 
 export type DetailJob = {
   consume: DetailPage
-  sessionAt(sequence: number): string | undefined
-  nativeAt(sequence: number): [string, string | null][] | undefined
-  execAt(sequence: number): import('./exec.js').ExecDecodeResult | undefined
   connect(engine: ReturnType<typeof bind>): void
   completed?: ReturnType<typeof bind>
 }
@@ -494,9 +491,9 @@ export function bind(
     capacity,
     literalCalls,
     configureActivity: wasm.configure_activity_v2,
-    exec<T>(bytes: Uint8Array) {
+    exec<T>(bytes: Uint8Array, seq = 0) {
       if (!wasm.exec_v1) throw new SessionError('WASM_INIT')
-      return binary<T>(bytes, wasm.exec_v1) as T
+      return binary<T>(bytes, (len, first, last) => wasm.exec_v1!(len, first, last, seq)) as T
     },
     record,
     fingerprint,

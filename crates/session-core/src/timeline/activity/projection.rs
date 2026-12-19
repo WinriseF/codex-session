@@ -1,6 +1,6 @@
 //! Convert validated reader fields directly into activity evidence. Only
 //! host date parsing and exec syntax projection need JS.
-use super::{Event, Kind, bindings::Alias};
+use super::{Event, Kind, bindings::Decoded};
 use crate::{Location, Record, reader::FieldValue};
 use serde::{Deserialize, Serialize};
 
@@ -65,7 +65,6 @@ pub struct Patch(
     #[serde(default)] Option<String>,
     #[serde(default)] Option<Vec<String>>,
     #[serde(default)] bool,
-    #[serde(default)] Option<Alias>,
 );
 
 impl Event {
@@ -218,31 +217,44 @@ impl Event {
             host.timestamp = None;
             host.start = None;
         }
+        self.binding.truncated = host.truncated;
+        self.binding.can_run = host.can_run;
+        if host.exec.is_some() {
+            self.binding.decoded = if host.literal {
+                Decoded::Known
+            } else {
+                Decoded::Opaque
+            };
+        }
+        if let Some(value) = host.input.as_ref()
+            && (host.exec.is_none() || !value.is_string())
+        {
+            if let Some(target) = self.calls.first_mut() {
+                target.1 = super::legacy::handle(value);
+            }
+            host.input = None;
+        }
         if !detail {
             self.binding.script = host.exec.is_some();
             if let Some(last) = host.tail.take() {
                 self.binding.printed(&last, host.numeric, host.can_run);
             }
         }
-        self.binding.needs_patch = date_fallback
-            || host.truncated
-            || host.exec.is_some()
-            || host.input.is_some()
-            || detail && host.result;
+        self.binding.needs_patch = date_fallback || host.input.is_some();
     }
     pub fn needs_patch(&self) -> bool {
         self.binding.needs_patch
     }
     pub fn patch(
         &mut self,
-        Patch(at, calls, handle, sessions, can_run, alias): Patch,
+        Patch(at, calls, handle, sessions, can_run): Patch,
     ) -> Result<(), crate::Error> {
         if at.is_some_and(|ms| ms.unsigned_abs() > 8_640_000_000_000_000) {
             return Err(crate::Error::Limit);
         }
         self.at = self.at.or(at);
-        self.binding.alias = alias;
         if let Some(calls) = calls {
+            self.binding.resolve(!calls.is_empty(), false, None);
             self.calls = calls;
         }
         if let Some(id) = handle {
@@ -259,6 +271,32 @@ impl Event {
             self.sessions = ids.into_iter().map(|id| format!("session:{id}")).collect();
         }
         Ok(())
+    }
+
+    pub fn sequence(&self) -> u64 {
+        self.source.sequence
+    }
+
+    pub fn execution(&mut self, data: &crate::audit::exec::Execution) {
+        let calls = data.activity();
+        self.binding.resolve(
+            !calls.is_empty() || data.tool_free(),
+            data.partial(),
+            data.alias(),
+        );
+        if !calls.is_empty() {
+            self.calls = calls
+        }
+    }
+    pub fn literal(&mut self, calls: Vec<(String, Option<String>)>) {
+        self.binding.resolve(true, false, None);
+        self.calls = calls;
+    }
+    pub fn process_id(&mut self, id: String) {
+        if self.kind == Kind::Result && self.handle.is_none() {
+            self.handle = Some(format!("session:{id}"));
+            self.running |= self.binding.can_run;
+        }
     }
 
     pub fn retained_bytes(&self) -> usize {

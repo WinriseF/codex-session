@@ -14,7 +14,7 @@ pub(crate) enum Value<'s> {
     Missing,
     Null,
     Bool(bool),
-    Number(&'s str),
+    Number(Cow<'s, str>),
     Text(Cow<'s, str>),
     Array(Vec<Self>),
     Object(Fields<'s>),
@@ -376,7 +376,9 @@ impl<'s> Parser<'s> {
             }
             self.digits()?;
         }
-        Some(Value::Number(&original[..original.len() - self.rest.len()]))
+        Some(Value::Number(Cow::Borrowed(
+            &original[..original.len() - self.rest.len()],
+        )))
     }
     fn value(&mut self, depth: usize) -> Option<Value<'s>> {
         if depth > 128 {

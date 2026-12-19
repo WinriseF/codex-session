@@ -37,10 +37,6 @@ export interface TurnTiming extends Native.TurnTiming {}
 export interface Execution extends Native.Execution {}
 export interface TimelineAnalysis extends Native.TimelineAnalysis {
   summary: Summary
-  truncatedFields: number
-  execCount: number
-  opaqueExecs: number
-  partialExecs: number
   sizeBytes: number
 }
 export interface TimelineFile extends Omit<Native.TimelineFile, 'models' | 'samples' | 'turns'> {
@@ -127,7 +123,6 @@ function activityPatch(
   decode: Decode,
   stats: Coverage,
   decoder?: import('./exec.js').ExecDecoder,
-  detail?: DetailJob,
   legacy?: Legacy
 ) {
   const at = instant(row.start) ?? instant(row.timestamp)
@@ -146,7 +141,7 @@ function activityPatch(
             }
           })
         : []
-    const id = printed ?? detail?.sessionAt(row.source!.sequence)
+    const id = printed
     return id || sessions ? [at, null, id || null, sessions, !!row.canRun] : [at]
   }
   if (row.exec !== undefined) {
@@ -155,19 +150,16 @@ function activityPatch(
       decoder?.takeAlias(row.call ?? String(row.exec))
       return [at]
     }
-    const matches = row.memo && detail?.nativeAt(row.exec)
-    if (matches) return [at, matches]
-    const batch = row.memo
-      ? detail?.execAt(row.exec)
-      : typeof row.input === 'string'
-        ? decode(row.input, row.call ?? String(row.exec), row.exec)
-        : undefined
+    if (!legacy && decoder && typeof row.input === 'string') {
+      decoder.project(row.input, row.exec)
+      return [at]
+    }
+    const batch =
+      typeof row.input === 'string' ? decode(row.input, row.call ?? String(row.exec), row.exec) : undefined
     if (batch?.calls.length) {
       if (batch.partial) stats.partialExecs++
       const linked = batch.calls.map((c) => [c.name, handle(c.input)])
-      return !legacy && batch.sessionAlias
-        ? [at, linked, null, null, false, batch.sessionAlias]
-        : [at, linked]
+      return [at, linked]
     }
     if (!batch?.toolFree) stats.opaqueExecs++
   }
@@ -352,7 +344,6 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
     let staged = 0
     let decoder: import('./exec.js').ExecDecoder | undefined
     const decode = (source: string, id: string, sequence: number) => {
-      if (detail) return detail.execAt(sequence)
       if (options.decodeExec) return { calls: options.decodeExec(source, id) }
       return decoder?.decode(source, id)
     }
@@ -381,7 +372,7 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
       'events',
       (row) => {
         if (nativeEvents) {
-          patches.push(activityPatch(row as HostRow, decode, stats, decoder, detail, compat?.timeline))
+          patches.push(activityPatch(row as HostRow, decode, stats, decoder, compat?.timeline))
           if (patches.length >= 1024) flush()
           return
         }
@@ -482,14 +473,19 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
               }))
           if (!store) throw new SessionError('DISPOSED')
           if (nativeEvents) flush()
-          type Analysis = Omit<
-            TimelineAnalysis,
-            'summary' | 'sizeBytes' | 'truncatedFields' | 'execCount' | 'opaqueExecs' | 'partialExecs'
-          >
           const analysis = nativeEvents
-            ? reader.timeline<Analysis>({ complete: { detail: !!detail, live } })
-            : (stage || nativeSteps ? reader : store).analyzeEvents<Analysis>(events, samples, !!detail)
-          const answer = { ...analysis, ...stats, summary, sizeBytes: size + scheduler.sourceBytes }
+            ? reader.timeline<Native.TimelineAnalysis>({ complete: { detail: !!detail, live } })
+            : (stage || nativeSteps ? reader : store).analyzeEvents<Native.TimelineAnalysis>(
+                events,
+                samples,
+                !!detail
+              )
+          const answer = {
+            ...analysis,
+            ...(compat ? stats : {}),
+            summary,
+            sizeBytes: size + scheduler.sourceBytes
+          }
           if (live) {
             events.length = count
             weight = priorWeight

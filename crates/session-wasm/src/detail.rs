@@ -79,8 +79,8 @@ impl Task {
     }
 }
 
-// Sequence zero denotes the decoded child projection belonging to the
-// preceding exec request. Source bodies use their original one-based ID.
+// Source bodies use their original one-based ID. Process evidence stays
+// on this instance; only non-literal scripts require syntax from the host.
 #[unsafe(no_mangle)]
 pub extern "C" fn detail_body_v1(len: usize, first: bool, last: bool, seq: u32, at: f64) -> i32 {
     respond(|b| {
@@ -93,8 +93,7 @@ pub extern "C" fn detail_body_v1(len: usize, first: bool, last: bool, seq: u32, 
             if first {
                 t.pending.clear()
             }
-            let limit = if seq == 0 { 64 << 20 } else { t.max };
-            if t.pending.len() + part.len() > limit {
+            if t.pending.len() + part.len() > t.max {
                 return Err(Error::Limit);
             }
             t.pending.extend_from_slice(part);
@@ -106,10 +105,19 @@ pub extern "C" fn detail_body_v1(len: usize, first: bool, last: bool, seq: u32, 
         };
         let source = std::str::from_utf8(bytes).map_err(|_| Error::Limit)?;
         let journal = t.journal()?;
-        if seq == 0 {
-            journal.decoded(source)?;
-        } else if let Some(hint) = journal.body(seq, source, at)? {
-            write_json(&mut b.output, &hint);
+        if let Some(hint) = journal.body(seq, source, at)? {
+            if let Some(script) = hint.exec {
+                write_json(&mut b.output, &script);
+            } else {
+                b.log.attach(seq, |event| {
+                    if let Some(id) = hint.session_id {
+                        event.process_id(id)
+                    }
+                    if !hint.native.is_empty() {
+                        event.literal(hint.native)
+                    }
+                })?;
+            }
         }
         Ok(())
     })

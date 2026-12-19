@@ -112,7 +112,7 @@ fn value_preview(v: &Value<'_>, settings: &Options, depth: u8) -> String {
         Value::Text(s) => settings
             .image(s)
             .map_or_else(|| short(s), |(mime, _)| format!("[内嵌媒体 {mime}]")),
-        Value::Number(s) => (*s).to_owned(),
+        Value::Number(s) => s.to_string(),
         Value::Bool(b) => b.to_string(),
         Value::Array(a) => short(
             &a.iter()

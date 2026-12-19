@@ -77,6 +77,33 @@ impl Activity {
         }
         Ok(())
     }
+    /// A detail body arrives before the patch flush for its page. Find
+    /// the original physical record without assuming that every record
+    /// generated a timeline event (oversized projections can be absent).
+    pub(super) fn attach(&mut self, seq: u32, edit: impl FnOnce(&mut Event)) -> Result<(), Error> {
+        let seq = u64::from(seq);
+        let page = self
+            .pages
+            .partition_point(|p| p.last().is_some_and(|e| e.sequence() < seq));
+        let Some(rows) = self.pages.get_mut(page) else {
+            return Ok(());
+        };
+        let Ok(index) = rows.binary_search_by_key(&seq, Event::sequence) else {
+            return Ok(());
+        };
+        if page * PAGE + index < self.patched {
+            return Err(Error::Limit);
+        }
+        let event = &mut rows[index];
+        let before = event.retained_bytes();
+        edit(event);
+        self.bytes = self.bytes - before + event.retained_bytes();
+        if self.bytes > EVENT_BUDGET {
+            return Err(Error::Limit);
+        }
+        Ok(())
+    }
+
     fn patch(&mut self, patches: Vec<Patch>) -> Result<(), Error> {
         let mut patches = patches.into_iter();
         while self.patched < self.count {

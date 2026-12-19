@@ -262,6 +262,35 @@ pub struct Analysis {
     unlinked_continuations: usize,
     tool_duration_ms: f64,
     observed_tool_ms: f64,
+    #[serde(flatten)]
+    coverage: Coverage,
+}
+
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "TimelineCoverage")
+)]
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Coverage {
+    truncated_fields: usize,
+    exec_count: usize,
+    opaque_execs: usize,
+    partial_execs: usize,
+}
+impl Coverage {
+    fn observe(&mut self, event: &Event) {
+        use bindings::Decoded;
+        self.truncated_fields += usize::from(event.binding.truncated);
+        match event.binding.decoded {
+            Decoded::Ordinary => return,
+            Decoded::Opaque => self.opaque_execs += 1,
+            Decoded::Partial => self.partial_execs += 1,
+            Decoded::Known => {}
+        }
+        self.exec_count += 1;
+    }
 }
 
 impl Analysis {
@@ -483,6 +512,7 @@ pub fn analyze_mode(
     if pages.iter().map(Vec::len).sum::<usize>() > 250_000 || samples.len() > 100_000 {
         return Err(Error::Limit);
     }
+    let mut coverage = Coverage::default();
     let mut tools = Tools::default();
     let mut turns = Vec::<Turn>::new();
     let mut ids = HashMap::<&str, usize>::new();
@@ -497,6 +527,7 @@ pub fn analyze_mode(
         while let Some(e) =
             events_iter.next_if(|e| step.is_none_or(|s| e.source.sequence <= s.sequence))
         {
+            coverage.observe(e);
             if matches!(e.kind, Context | Start | End)
                 && let Some(id) = e.turn.as_deref()
             {
@@ -699,6 +730,7 @@ pub fn analyze_mode(
     performance.finish();
     activity.finish();
     Ok(Analysis {
+        coverage,
         performance,
         activity,
         turns,

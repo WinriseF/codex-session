@@ -154,7 +154,8 @@ function tree(source: string, flags: number, ops: Layout, page: Uint8Array) {
   return page.subarray(0, offset)
 }
 
-function restore(site: Site) {
+type Stored = Pick<Site, 'input' | 'special'> & { ordinal: number }
+function restore(site: Pick<Site, 'input' | 'special'>) {
   let input: any = site.input
   for (const [path, marker] of site.special ?? []) {
     const value = marker === 0 ? undefined : marker === 2 ? NaN : marker * Infinity
@@ -199,11 +200,6 @@ export class ExecDecoder {
     return result
   }
   private read(source: string, id: string): ExecDecodeResult {
-    const limit = () => {
-      if (!this.provisional && source.includes('store')) this.engine.exec(control(16))
-      return { calls: [], diagnostics: ['EXEC_LIMIT'] }
-    }
-    if (source.length > 256 * 1024) return limit()
     const direct = this.fast && this.engine.literalCalls(source)
     if (direct)
       return {
@@ -219,43 +215,57 @@ export class ExecDecoder {
         })),
         diagnostics: []
       }
+    const answer = this.request(source) as Reply
+    const { calls, diagnostics, toolFree, partial, sessionAlias } = answer
+    return {
+      calls: calls.map((site, ordinal) => ({
+        id: id + ':' + ordinal,
+        ordinal,
+        name: site.name,
+        input: restore(site),
+        inputSource: site.inputSource ?? undefined,
+        ...(site.fromStore && { fromStore: true }),
+        source: source.slice(site.start, site.end),
+        start: site.start,
+        end: site.end
+      })),
+      diagnostics,
+      ...(toolFree && { toolFree }),
+      ...(partial && { partial }),
+      ...(sessionAlias && { sessionAlias })
+    }
+  }
+  project(source: string, seq: number, id?: string, stored?: Map<string, unknown>) {
+    const values = this.request(source, seq)
+    if (Array.isArray(values) && stored)
+      for (const value of values) stored.set(id + ':' + value.ordinal, restore(value))
+  }
+  private request(source: string, seq = 0): Reply | Stored[] | undefined {
+    const limit = () => {
+      if (!this.provisional && source.includes('store')) this.engine.exec(control(16))
+      return this.engine.exec<Reply | Stored[] | undefined>(control(128), seq)
+    }
+    if (source.length > 256 * 1024) return limit()
     const ops = layout(this.engine)
     const page = (this.page ??= new Uint8Array(16384))
     let nodes
     try {
       nodes = tree(source, +this.diagnostics | (+this.provisional << 1), ops, page)!
     } catch {
-      return { calls: [], diagnostics: ['EXEC_SYNTAX'] }
+      return this.engine.exec(control(64), seq)
     }
     try {
-      let answer = this.engine.exec<Reply | { parse: string }>(nodes)
-      while ('parse' in answer) {
+      let answer = this.engine.exec<Reply | Stored[] | undefined | { parse: string }>(nodes, seq)
+      while (answer && 'parse' in answer) {
         let helper
         try {
           helper = tree('(' + answer.parse + '\n)', 4, ops, page)
         } catch {
           /* invalid helper */
         }
-        answer = this.engine.exec(helper ?? control(8))
+        answer = this.engine.exec(helper ?? control(8), seq)
       }
-      const { calls, diagnostics, toolFree, partial, sessionAlias } = answer
-      return {
-        calls: calls.map((site, ordinal) => ({
-          id: id + ':' + ordinal,
-          ordinal,
-          name: site.name,
-          input: restore(site),
-          inputSource: site.inputSource ?? undefined,
-          ...(site.fromStore && { fromStore: true }),
-          source: source.slice(site.start, site.end),
-          start: site.start,
-          end: site.end
-        })),
-        diagnostics,
-        ...(toolFree && { toolFree }),
-        ...(partial && { partial }),
-        ...(sessionAlias && { sessionAlias })
-      }
+      return answer
     } catch (error) {
       if ((error as { code?: string }).code === 'RESOURCE_LIMIT') return limit()
       throw error

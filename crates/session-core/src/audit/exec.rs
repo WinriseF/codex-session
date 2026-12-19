@@ -4,6 +4,8 @@
 mod ast;
 mod calls;
 mod eval;
+mod projection;
+pub use eval::Execution;
 mod state;
 mod statements;
 mod values;

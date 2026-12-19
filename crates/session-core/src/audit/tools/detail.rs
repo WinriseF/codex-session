@@ -129,15 +129,11 @@ pub struct Journal {
     files: Collector,
 }
 
-#[derive(Serialize, Default)]
-#[serde(rename_all = "camelCase")]
+#[derive(Default)]
 pub struct Hint {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    session_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    exec: Option<(Text, String)>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    native: Vec<(String, Option<String>)>,
+    pub session_id: Option<String>,
+    pub exec: Option<(Text, String)>,
+    pub native: Vec<(String, Option<String>)>,
 }
 
 fn text(v: &Header) -> Option<Text> {
@@ -441,19 +437,14 @@ impl Journal {
 
     // One physical exec is allowed to contribute at most one batch. Store
     // only the compact command, path, handle and preview for each child.
-    pub fn decoded(&mut self, source: &str) -> Result<(), Error> {
+    pub fn decoded(&mut self, data: &crate::audit::exec::Execution) -> Result<(), Error> {
         let seq = self.pending.take().ok_or(Error::Limit)?;
-        let data = Value::parse(source).ok_or(Error::Limit)?;
         let Body::Call(outer) = &mut self.rows[seq as usize - 1].body else {
             return Err(Error::Limit);
         };
         let id = outer.call_id.clone().ok_or(Error::Limit)?;
-        let calls = data["calls"].array().ok_or(Error::Limit)?;
-        if calls.len() > 128 {
-            return Err(Error::Limit);
-        }
         self.decoded.insert(id.clone(), seq);
-        if let Some(alias) = data["alias"].text()
+        if let Some(alias) = data.alias()
             && units(&id) <= 256
             && self.aliases.len() < 128
         {
@@ -461,29 +452,26 @@ impl Journal {
         } else {
             self.aliases.remove(&id);
         }
-        if data["partial"].bool() == Some(true) && !self.partial {
+        if data.partial() && !self.partial {
             self.partial = true;
             self.notices
                 .push((seq, "EXEC_PARTIAL_INPUT", String::new()));
         }
-        if let Some(diags) = data["diagnostics"].array() {
-            for msg in diags.iter().filter_map(Value::text) {
-                self.notices
-                    .push((seq, "EXEC_STATIC_ANALYSIS", msg.to_owned()))
-            }
+        for msg in data.diagnostics() {
+            self.notices
+                .push((seq, "EXEC_STATIC_ANALYSIS", msg.clone()))
         }
-        for (ordinal, c) in calls.iter().enumerate() {
-            let name = c["name"].text().ok_or(Error::Limit)?;
+        for (ordinal, (name, input, stored)) in data.inputs().enumerate() {
             let child_id = format!("{id}:{ordinal}");
             let mut d = project::describe(
                 name,
                 Some(child_id.into()),
                 Some(id.clone()),
                 Origin::ExecNested,
-                &c["input"],
-                &c["input"],
+                &input,
+                &input,
             );
-            d.stored = c["stored"].bool() == Some(true);
+            d.stored = stored;
             outer.children.push(d);
         }
         if !id.is_empty() && !id.contains(':') {

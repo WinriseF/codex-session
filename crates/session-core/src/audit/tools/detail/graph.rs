@@ -155,7 +155,11 @@ impl Journal {
                 row.scope = step.turn.clone().or_else(|| turn.clone());
                 facts.push(Fact {
                     turn: names.id(row.scope.as_deref()),
-                    usage: Some((step.output, step.reasoning, step.timed)),
+                    usage: Some((
+                        step.usage.output,
+                        step.usage.reasoning_output,
+                        step.timestamp.is_some(),
+                    )),
                     ..fact(Kind::Request, seq)
                 })
             }

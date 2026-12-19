@@ -14,6 +14,7 @@
 - Run conversation paging, trace field projection and directory matching in Rust. Preserve independent cancellation and the existing optional search budget. Conversation pages load the bundled WASM on first iteration.
 - Parse zoned timestamps and apply printed process evidence in Rust. Pass only unresolved event and step fields back to the host. Older custom timeline readers also need the bundled WASM for compatibility.
 - Restore flat timeline snapshots in Rust, share repeated labels within each file and validate calendar ranges in the index. Keep local date and custom project callbacks in the host.
+- Feed reconciled usage steps directly to the detail graph, including response-only evidence. Emit token samples, requests, UTC timings and diagnostics from Rust.
 - Add opt-in local reconciliation and move synthetic parser regressions to the SDK.
 
 ## 0.2.0 · 2026-12-18

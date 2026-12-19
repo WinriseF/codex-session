@@ -345,7 +345,7 @@ export function bind(
     new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes)
     readResult(wasm.begin_trace(bytes.length, limit(max, 100000)))
   }
-  function nextSteps(previous?: Step[]): Step[] | undefined {
+  function stepPage<T>(previous: T[] | undefined, stamp: (value: T) => string | null): T[] | undefined {
     if (mode === 'events' && wasm.next_activity_steps_v1) {
       if (previous) {
         if (previous.length * 8 > capacity) throw new SessionError('RESOURCE_LIMIT')
@@ -356,13 +356,13 @@ export function bind(
         for (let i = 0; i < count; i++) {
           const index = sparse ? data.getUint32(i * 8 + 4, true) : i
           if (index >= previous.length) throw new SessionError('WASM_RUNTIME')
-          const t = previous[index].timestamp
+          const t = stamp(previous[index])
           data.setFloat64(i * 8, t ? Date.parse(t) : NaN, true)
         }
       }
-      return readResult<Step[]>(wasm.next_activity_steps_v1(previous?.length ?? 0))
+      return readResult<T[]>(wasm.next_activity_steps_v1(previous?.length ?? 0))
     }
-    if (wasm.begin_v2) return readResult<Step[]>(wasm.next_steps!())
+    if (wasm.begin_v2) return readResult<T[]>(wasm.next_steps!())
   }
   function command<T>(value: unknown): T {
     const bytes = encoder.encode(JSON.stringify(value))
@@ -510,7 +510,8 @@ export function bind(
     record,
     fingerprint,
     feed,
-    nextSteps,
+    nextSteps: (previous?: Step[]) => stepPage(previous, (s) => s.timestamp),
+    detailTimes: (previous?: (string | null)[]) => stepPage(previous, (s) => s),
     startFile,
     startTrace,
     finishTrace,

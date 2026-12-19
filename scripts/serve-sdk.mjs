@@ -14,6 +14,7 @@ export async function serveSdk(root, worker, html) {
     ...auditAssets,
     // A comparison build may predate the native detail journal.
     ...[
+      'adapt',
       'activity-analysis',
       'file-evidence',
       'process-tracker',

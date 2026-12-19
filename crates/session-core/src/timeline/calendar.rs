@@ -96,9 +96,55 @@ pub fn instant(timestamp: &str) -> Option<i64> {
     Some(day * DAY + ((hour * 60 + min - zone) * 60 + second) * 1000 + fraction)
 }
 
+/// Date's UTC display format, including the extended year form. Use a
+/// Gregorian 400-year cycle so negative epoch milliseconds round down to
+/// the correct day. Source timestamps themselves are never reformatted.
+pub(crate) fn utc(ms: i64) -> String {
+    let day = ms.div_euclid(DAY);
+    let clock = ms.rem_euclid(DAY);
+    let since_one = day + 719_162;
+    let cycle = since_one.div_euclid(146_097);
+    let mut y = 1 + cycle * 400 + since_one.rem_euclid(146_097) / 365;
+    while before(y) > day {
+        y -= 1;
+    }
+    let index = day - before(y);
+    let start = |month: usize| STARTS[month] + i64::from(month >= 2 && leap(y));
+    let month = (0..12).rev().find(|&i| start(i) <= index).unwrap_or(0);
+    let d = index - start(month) + 1;
+    let year = if (0..=9999).contains(&y) {
+        format!("{y:04}")
+    } else {
+        format!("{y:+07}")
+    };
+    format!(
+        "{year}-{:02}-{d:02}T{:02}:{:02}:{:02}.{:03}Z",
+        month + 1,
+        clock / 3_600_000,
+        clock / 60_000 % 60,
+        clock / 1000 % 60,
+        clock % 1000
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn utc_round_trips_centuries_and_out_of_range_years() {
+        for ms in [
+            -62_167_219_200_000,
+            -2203891200000,
+            -1,
+            0,
+            951_782_400_123,
+            253402300799999,
+        ] {
+            assert_eq!(instant(&utc(ms)), Some(ms));
+        }
+        assert_eq!(utc(-8_640_000_000_000_000), "-271821-04-20T00:00:00.000Z");
+        assert_eq!(utc(8_640_000_000_000_000), "+275760-09-13T00:00:00.000Z");
+    }
     #[test]
     fn offset_and_fraction_are_exact() {
         for value in [

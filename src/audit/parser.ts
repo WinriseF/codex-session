@@ -2,7 +2,6 @@
 // once; messages, tools and steps share the same source reference objects.
 import type { TimelineAnalysis } from '../timeline.js'
 import type { bind } from '../wasm.js'
-import { adapt } from './adapt.js'
 import type {
   FileAudit,
   ParseDiagnostic,
@@ -11,19 +10,18 @@ import type {
   SourceRef,
   ToolActivity,
   ToolCategoryMetrics,
-  TraceEvent
+  TraceEvent,
+  SessionMetadata,
+  SessionPerformance,
+  SessionTokenUsage,
+  TokenUsageSample
 } from './types.js'
 
 type Engine = ReturnType<typeof bind>
-type Links<T> = Omit<T, 'sourceRefs' | 'startedAt'> & { sourceRefs: number[]; startedAt?: string | number }
-type Step = {
-  turn?: string
-  start?: string
-  assistant: number
-  reasoning: number
-  share?: number
-  tools: number[]
-  window?: number
+type Links<T> = Omit<T, 'sourceRefs'> & { sourceRefs: number[] }
+type Request = Omit<RequestActivity, 'toolCallIds' | 'sourceRef'> & {
+  toolCallIds: number[]
+  sourceRef: number
 }
 type Event = Omit<TraceEvent, 'tool' | 'step' | 'refs'> & {
   tool?: number
@@ -32,6 +30,10 @@ type Event = Omit<TraceEvent, 'tool' | 'step' | 'refs'> & {
   stored?: boolean
 }
 type Summary = {
+  meta: SessionMetadata
+  tokenUsage: Omit<SessionTokenUsage, 'samples'>
+  turns: SessionPerformance['turns']
+  warnings: ParseDiagnostic[]
   categories: ToolCategoryMetrics[]
   inferred: [number, string][]
   diagnostics: ParseDiagnostic[]
@@ -40,12 +42,12 @@ type Page =
   | { tools: Links<ToolActivity>[] }
   | { processes: Links<ProcessRun>[] }
   | { trace: Event[] }
-  | { requests: Step[] }
+  | { requests: [TokenUsageSample, Request][] }
 
 // Null encodes an absent SDK property in the private typed projections.
 // Never apply this conversion recursively to user tool arguments.
 type WithoutNull<T> = { [K in keyof T]: Exclude<T[K], null> | (null extends T[K] ? undefined : never) }
-function optional<T extends object>(value: T) {
+export function optional<T extends object>(value: T) {
   const row = value as Record<string, unknown>
   for (const key in row) if (row[key] === null) row[key] = undefined
   return value as WithoutNull<T>
@@ -57,26 +59,11 @@ export function parseCodexSession(
   restored: Map<string, unknown>,
   engine: Engine
 ) {
-  const { meta, tokenUsage, performance, warnings } = adapt(analysis, refs)
-  const samples = tokenUsage.samples
   const run = engine.audit
-  for (let pos = 0; pos < samples.length; pos += 1024) {
-    run({
-      detail: {
-        samples: samples.slice(pos, pos + 1024).map((s, i) => ({
-          seq: s.sequence,
-          turn: s.turnId,
-          model: s.model,
-          output: s.output,
-          reasoning: s.reasoningOutput,
-          timed: s.timestamp !== undefined,
-          response: !!s.responseOnly,
-          calls: analysis.requests[pos + i].toolCallCount
-        }))
-      }
-    })
-  }
-  const { categories, diagnostics, inferred } = run<Summary>({ detail: { finish: analysis.partialExecs } })
+  const { categories, diagnostics, inferred, meta, tokenUsage, turns, warnings } = run<Summary>({
+    detail: { finish: analysis.partialExecs }
+  })
+  const samples: TokenUsageSample[] = []
   const tools: ToolActivity[] = [],
     requests: RequestActivity[] = [],
     processes: ProcessRun[] = [],
@@ -85,39 +72,21 @@ export function parseCodexSession(
   for (let page = run<Page>({ detail: 'page' }); page; page = run<Page>({ detail: 'page' })) {
     if ('tools' in page) {
       for (const t of page.tools) {
-        if (typeof t.startedAt === 'number') t.startedAt = new Date(t.startedAt).toISOString()
         tools.push(Object.assign(optional(t), { sourceRefs: t.sourceRefs.map(ref) }) as ToolActivity)
       }
     } else if ('processes' in page) {
       for (const p of page.processes)
         processes.push(Object.assign(optional(p), { sourceRefs: p.sourceRefs.map(ref) }))
     } else if ('requests' in page) {
-      for (const s of page.requests) {
-        const i = requests.length,
-          sample = samples[i],
-          step = analysis.requests[i]
-        if (!sample.responseOnly) sample.contextWindow = s.window
-        requests.push({
-          id: 'request-' + sample.id,
-          tokenSampleId: sample.id,
-          sequence: sample.sequence,
-          timestamp: sample.timestamp,
-          startedAt: s.start ?? undefined,
-          turnId: s.turn ?? undefined,
-          cwd: sample.cwd,
-          model: sample.model,
-          totalTokens: sample.total,
-          outputTokens: sample.output,
-          reasoningOutputTokens: sample.reasoningOutput,
-          visibleOutputTokens: analysis.summary.tokenUsage.steps[i].usage.visibleOutput,
-          reasoningShareOfOutput: s.share ?? undefined,
-          ...step,
-          spanMs: step.spanMs ?? undefined,
-          reasoningItemCount: s.reasoning,
-          assistantMessageCount: s.assistant,
-          toolCallIds: s.tools.map((n) => tools[n].id),
-          sourceRef: sample.sourceRef
-        })
+      for (const [sample, request] of page.requests) {
+        resolveSource(sample, refs)
+        samples.push(sample)
+        requests.push(
+          Object.assign(optional(request), {
+            toolCallIds: request.toolCallIds.map((n) => tools[n].id),
+            sourceRef: sample.sourceRef
+          })
+        )
       }
     } else
       for (const e of page.trace) {
@@ -141,12 +110,13 @@ export function parseCodexSession(
   }
   for (const d of diagnostics) resolveSource(d, refs)
   restored.clear()
-  analysis.turns.length = analysis.requests.length = analysis.summary.tokenUsage.steps.length = 0
+  for (const d of warnings) resolveSource(d, refs)
+  for (const t of turns) optional(t)
   return {
     data: {
-      meta,
-      tokenUsage,
-      performance,
+      meta: optional(meta),
+      tokenUsage: Object.assign(optional(tokenUsage), { samples }),
+      performance: { turns },
       activity: { requests, tools, categories, metrics: optional(analysis.activity) },
       processes,
       trajectory

@@ -5,7 +5,7 @@ use codex_session_core::{
     Error,
     audit::{
         files::evidence::{Collector, Shell},
-        tools::detail::{Journal, Report, Sample},
+        tools::detail::{Journal, Report},
     },
 };
 use serde::Deserialize;
@@ -15,7 +15,6 @@ use serde_json::Value;
 #[serde(rename_all = "camelCase")]
 pub(super) enum Command {
     Start(usize),
-    Samples(Vec<Sample>),
     Finish(u32),
     Page,
     Shell(Vec<Shell>),
@@ -48,7 +47,6 @@ pub(super) fn command(
     let t = task.as_mut().ok_or(Error::Limit)?;
     match cmd {
         Command::Start(_) => unreachable!(),
-        Command::Samples(samples) => t.journal.as_mut().ok_or(Error::Limit)?.samples(samples)?,
         Command::Finish(count) => {
             let journal = t.journal.take().ok_or(Error::Limit)?;
             let (report, summary, files) = journal.finish(count)?;
@@ -72,8 +70,12 @@ pub(super) fn command(
     Ok(())
 }
 impl Task {
+    pub fn journal(&mut self) -> Result<&mut Journal, Error> {
+        self.journal.as_mut().ok_or(Error::Limit)
+    }
+
     pub fn headers(&mut self, rows: &mut [Value]) -> Result<(), Error> {
-        self.journal.as_mut().ok_or(Error::Limit)?.headers(rows)
+        self.journal()?.headers(rows)
     }
 }
 
@@ -103,7 +105,7 @@ pub extern "C" fn detail_body_v1(len: usize, first: bool, last: bool, seq: u32, 
             &assembled
         };
         let source = std::str::from_utf8(bytes).map_err(|_| Error::Limit)?;
-        let journal = t.journal.as_mut().ok_or(Error::Limit)?;
+        let journal = t.journal()?;
         if seq == 0 {
             journal.decoded(source)?;
         } else if let Some(hint) = journal.body(seq, source, at)? {

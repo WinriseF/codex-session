@@ -1,6 +1,7 @@
 //! Public detail projections. Source references, tool objects and steps are
 //! shared by identity in the SDK, so all joins below return row numbers or
 //! indices that the binding resolves after receiving each page.
+use super::steps::{Overview, Request, Token};
 use super::{Body, Entry, Journal, Origin, Text, trace::Trace};
 use crate::{
     Error,
@@ -12,13 +13,6 @@ use crate::{
 };
 use serde::Serialize;
 use std::collections::VecDeque;
-
-#[derive(Serialize)]
-#[serde(untagged)]
-enum Time {
-    Recorded(Text),
-    Calculated(i64),
-}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,7 +31,7 @@ pub struct Activity {
     logical: bool,
     status: Status,
     source_refs: Vec<Row>,
-    started_at: Option<Time>,
+    started_at: Option<Text>,
     ended_at: Option<Text>,
     duration_ms: Option<f64>,
     duration_source: Option<&'static str>,
@@ -72,19 +66,6 @@ pub struct Run {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Step {
-    turn: Option<Text>,
-    start: Option<Text>,
-    reasoning: u32,
-    assistant: u32,
-    share: Option<f64>,
-    tools: Vec<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    window: Option<f64>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct Notice {
     id: String,
     code: &'static str,
@@ -96,6 +77,8 @@ struct Notice {
 
 #[derive(Serialize)]
 pub struct Summary {
+    #[serde(flatten)]
+    overview: Overview,
     categories: Vec<Bucket>,
     diagnostics: Vec<Notice>,
     inferred: Vec<(Row, Text)>,
@@ -104,7 +87,7 @@ pub struct Summary {
 #[serde(rename_all = "camelCase")]
 pub enum Page {
     Tools(Vec<Activity>),
-    Requests(Vec<Step>),
+    Requests(Vec<(Token, Request)>),
     Processes(Vec<Run>),
     Trace(Vec<Trace>),
 }
@@ -112,7 +95,7 @@ pub enum Page {
 pub struct Report {
     tools: std::vec::IntoIter<Activity>,
     processes: VecDeque<Run>,
-    steps: std::vec::IntoIter<Step>,
+    steps: std::vec::IntoIter<(Token, Request)>,
     trace: std::vec::IntoIter<Trace>,
 }
 
@@ -165,13 +148,16 @@ fn activity(rows: &[Entry], links: &[Tool]) -> Vec<Activity> {
             }
         });
         let target = t.target.map(|i| &out[i]);
-        let start = t.start.map(Time::Calculated).or_else(|| {
-            if d.origin != Origin::Event && d.call_id.is_some() {
-                r.timestamp.clone().map(Time::Recorded)
-            } else {
-                None
-            }
-        });
+        let start = t
+            .start
+            .map(|ms| Text::from(crate::timeline::calendar::utc(ms)))
+            .or_else(|| {
+                if d.origin != Origin::Event && d.call_id.is_some() {
+                    r.timestamp.clone()
+                } else {
+                    None
+                }
+            });
         out.push(Activity {
             id: format!("tool-{key}").into(),
             call_id: d.call_id.clone(),
@@ -348,7 +334,7 @@ impl Journal {
     pub fn finish(mut self, partial: u32) -> Result<(Report, Summary, Collector), Error> {
         self.omit = Default::default();
         self.aliases = Default::default();
-        let mut graph = self.join()?;
+        let graph = self.join()?;
         let tools = activity(&self.rows, &graph.tools);
         let diagnostics = self.diagnostics(&graph, &tools, partial);
         let processes = runs(&mut self.rows, &graph, &tools)?;
@@ -371,33 +357,14 @@ impl Journal {
         if graph.requests.len() != self.samples.len() {
             return Err(Error::Limit);
         }
+        let (trace, inferred) = self.trace(&graph, &tools)?;
         let steps = self
             .samples
-            .iter()
-            .zip(graph.segments.drain(..))
-            .zip(graph.requests.drain(..))
-            .map(|((sample, seg), tools)| {
-                let r = row(&self.rows, sample.seq);
-                let start = seg.start.and_then(|seq| {
-                    let opener = row(&self.rows, seq);
-                    opener.started.clone().or_else(|| opener.timestamp.clone())
-                });
-                Step {
-                    turn: r.scope.clone(),
-                    start,
-                    reasoning: seg.reasoning,
-                    assistant: seg.assistant,
-                    share: seg.share,
-                    tools,
-                    window: if let Body::Counters { window, .. } = r.body {
-                        window
-                    } else {
-                        None
-                    },
-                }
-            })
+            .into_iter()
+            .zip(graph.segments)
+            .zip(graph.requests)
+            .map(|((sample, seg), tools)| sample.render(&self.rows, seg, tools))
             .collect::<Vec<_>>();
-        let (trace, inferred) = self.trace(&graph, &tools)?;
         Ok((
             Report {
                 tools: tools.into_iter(),
@@ -406,6 +373,7 @@ impl Journal {
                 trace: trace.into_iter(),
             },
             Summary {
+                overview: self.overview.ok_or(Error::Limit)?,
                 categories: graph.categories,
                 diagnostics,
                 inferred,

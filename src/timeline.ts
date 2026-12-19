@@ -549,13 +549,21 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
             throw new SessionError('WASM_RUNTIME')
           if (opts.sourceId !== undefined) summary.sourceId = opts.sourceId
           const steps = summary.tokenUsage.steps
-          for (let page = reader.nextSteps(); page; page = reader.nextSteps(page)) {
-            steps.push(...page)
-            if (scheduler.due()) {
-              await scheduler.pause()
-              check(signal)
+          if (detail) {
+            for (let page = reader.detailTimes(); page; page = reader.detailTimes(page)) {
+              if (scheduler.due()) {
+                await scheduler.pause()
+                check(signal)
+              }
             }
-          }
+          } else
+            for (let page = reader.nextSteps(); page; page = reader.nextSteps(page)) {
+              steps.push(...page)
+              if (scheduler.due()) {
+                await scheduler.pause()
+                check(signal)
+              }
+            }
           callbacks.onProgress?.(summary.bytesRead)
           check(signal)
           const samples = nativeSteps

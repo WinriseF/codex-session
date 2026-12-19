@@ -12,7 +12,7 @@ import { limit } from '../wasm.js'
 import { processRecord } from './archive/transform.js'
 import type { SessionParseResult, SessionCompressionRecord } from './types.js'
 import { detailCollector } from './projection.js'
-import { parseCodexSession, finishFiles } from './parser.js'
+import { parseCodexSession, finishFiles, optional } from './parser.js'
 import { decodeExecSource } from './projection.js'
 import { auditEngine, smallEngine } from './core.js'
 
@@ -151,14 +151,7 @@ async function readDetail(input: Input, options: StreamOptions, parts?: Blob[]) 
   return {
     result,
     inferredModels,
-    performanceMetrics: {
-      ...analysis.performance,
-      firstResponseAverageMs: analysis.performance.firstResponseAverageMs ?? undefined,
-      firstResponseP50Ms: analysis.performance.firstResponseP50Ms ?? undefined,
-      firstResponseP95Ms: analysis.performance.firstResponseP95Ms ?? undefined,
-      averageTurnDurationMs: analysis.performance.averageTurnDurationMs ?? undefined,
-      outputTokensPerSecond: analysis.performance.outputTokensPerSecond ?? undefined
-    },
+    performanceMetrics: optional(analysis.performance),
     commandStats: commandStats(result.processes),
     cost: options.catalog
       ? estimateApiCost(

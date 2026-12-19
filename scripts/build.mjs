@@ -53,6 +53,7 @@ mkdirSync('dist', { recursive: true })
 // Remove retired generated modules when building over an older checkout.
 for (const suffix of ['.js', '.d.ts']) rmSync('dist/tool-handles' + suffix, { force: true })
 for (const name of [
+  'adapt',
   'activity-analysis',
   'file-evidence',
   'process-tracker',

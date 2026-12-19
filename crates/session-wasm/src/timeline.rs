@@ -186,6 +186,9 @@ pub extern "C" fn timeline_v2(len: usize, first: bool, last: bool) -> i32 {
                     }
                     if detail {
                         result.omit_executions();
+                        if let Some(task) = &mut bridge.detail {
+                            task.journal()?.activity(&mut result)?;
+                        }
                     }
                     write_json(out, &result)
                 }

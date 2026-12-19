@@ -73,13 +73,13 @@ pub struct Sample {
     reasoning: u64,
 }
 
-impl From<crate::Step> for Sample {
-    fn from(step: crate::Step) -> Self {
+impl From<&crate::Step> for Sample {
+    fn from(step: &crate::Step) -> Self {
         Self {
             sequence: step.source_ref.sequence,
-            turn: step.turn_id,
-            cwd: step.cwd,
-            model: step.model,
+            turn: step.turn_id.clone(),
+            cwd: step.cwd.clone(),
+            model: step.model.clone(),
             output: step.usage.output,
             reasoning: step.usage.reasoning_output,
             at: step.timestamp.as_deref().and_then(super::calendar::instant),
@@ -98,21 +98,21 @@ impl Sample {
 
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Turn {
-    id: String,
+pub(crate) struct Turn {
+    pub(crate) id: String,
     #[serde(skip)]
     priority: u8,
-    start: Option<i64>,
-    first: Option<i64>,
-    end: Option<i64>,
-    first_response_latency_ms: Option<f64>,
-    duration_ms: Option<f64>,
-    first_response_source: Option<&'static str>,
-    duration_source: Option<&'static str>,
-    model: Option<String>,
-    cwd: Option<String>,
-    request_count: usize,
-    output_tokens: u64,
+    pub(crate) start: Option<i64>,
+    pub(crate) first: Option<i64>,
+    pub(crate) end: Option<i64>,
+    pub(crate) first_response_latency_ms: Option<f64>,
+    pub(crate) duration_ms: Option<f64>,
+    pub(crate) first_response_source: Option<&'static str>,
+    pub(crate) duration_source: Option<&'static str>,
+    pub(crate) model: Option<String>,
+    pub(crate) cwd: Option<String>,
+    pub(crate) request_count: usize,
+    pub(crate) output_tokens: u64,
 }
 
 fn delta(start: Option<i64>, end: Option<i64>) -> Option<f64> {
@@ -244,9 +244,9 @@ pub struct Activity {
 pub struct Analysis {
     activity: super::Metrics,
     performance: super::Performance,
-    turns: Vec<Turn>,
+    pub(crate) turns: Vec<Turn>,
     executions: Vec<Execution>,
-    requests: Vec<Activity>,
+    pub(crate) requests: Vec<Activity>,
     unlinked_results: usize,
     unlinked_continuations: usize,
     tool_duration_ms: f64,

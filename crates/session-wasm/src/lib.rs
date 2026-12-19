@@ -257,6 +257,7 @@ impl Bridge {
                     let mut summary = analyzer.finish()?;
                     if let Some(task) = &mut self.detail {
                         task.headers(&mut summary.events)?;
+                        task.journal()?.overview(&summary);
                     }
                     self.log
                         .append(std::mem::take(&mut summary.activity_events), false)?;
@@ -373,30 +374,42 @@ pub extern "C" fn output() -> *const u8 {
 // Serialize public steps once. Only timeline readers retain the compact
 // projection, moving shared strings out of each step as its page drains.
 impl Bridge {
-    fn step_page(&mut self, activity: bool) {
+    fn step_page(&mut self, activity: bool) -> Result<(), Error> {
         for step in self.steps.by_ref() {
             self.output
                 .push(if self.output.is_empty() { b'[' } else { b',' });
-            write_json(&mut self.output, &step);
             if activity {
-                self.activity.push(step.into());
+                let sample = codex_session_core::timeline::activity::Sample::from(&step);
+                if let Some(task) = &mut self.detail {
+                    // The detail journal consumes the original step. Only
+                    // fallback timestamps need a round trip through Date.
+                    if sample.missing_timestamp() {
+                        write_json(&mut self.output, &step.timestamp);
+                    } else {
+                        self.output.extend_from_slice(b"null");
+                    }
+                    task.journal()?.step(step)?;
+                } else {
+                    write_json(&mut self.output, &step);
+                }
+                self.activity.push(sample);
+            } else {
+                write_json(&mut self.output, &step);
             }
-            if self.output.len() >= CAPACITY {
+            if self.output.len() >= CAPACITY || self.activity.len() - self.timed == CAPACITY / 8 {
                 break;
             }
         }
         if !self.output.is_empty() {
             self.output.push(b']');
         }
+        Ok(())
     }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn next_steps() -> i32 {
-    respond(|b| {
-        b.step_page(false);
-        Ok(())
-    })
+    respond(|b| b.step_page(false))
 }
 
 // Legacy hosts send one f64 per step. After configure_activity_v2, only
@@ -426,7 +439,7 @@ pub extern "C" fn next_activity_steps_v1(previous: usize) -> i32 {
             sample.set_timestamp(ms.is_finite().then_some(ms as i64));
         }
         b.timed = b.activity.len();
-        b.step_page(true);
+        b.step_page(true)?;
         if sparse {
             let page = &b.activity[b.timed..];
             if page.len() > CAPACITY / 8 {

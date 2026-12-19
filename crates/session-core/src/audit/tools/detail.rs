@@ -3,6 +3,8 @@
 mod graph;
 pub(crate) mod project;
 mod render;
+mod steps;
+use steps::Sample;
 mod trace;
 
 use super::{Row, Status, command, continuation};
@@ -16,7 +18,7 @@ use crate::{
     },
     text::units,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value as Header;
 use std::{
     collections::{HashMap, VecDeque},
@@ -106,22 +108,11 @@ impl Entry {
     }
 }
 
-#[derive(Deserialize)]
-pub struct Sample {
-    seq: Row,
-    turn: Option<Text>,
-    model: Option<Text>,
-    output: u64,
-    reasoning: u64,
-    timed: bool,
-    response: bool,
-    calls: u32,
-}
-
 #[derive(Default)]
 pub struct Journal {
     rows: Vec<Entry>,
     samples: Vec<Sample>,
+    overview: Option<steps::Overview>,
     bodies: VecDeque<Row>,
     pending: Option<Row>,
     aliases: HashMap<Text, String>,
@@ -494,18 +485,6 @@ impl Journal {
             self.omit
                 .entry(id)
                 .or_insert_with(|| outer.children.len() != 1 || !outer.children[0].needs_output());
-        }
-        Ok(())
-    }
-    pub fn samples(&mut self, rows: Vec<Sample>) -> Result<(), Error> {
-        for item in rows {
-            if item.seq == 0
-                || item.seq as usize > self.rows.len()
-                || self.samples.last().is_some_and(|prev| prev.seq >= item.seq)
-            {
-                return Err(Error::Limit);
-            }
-            self.samples.push(item);
         }
         Ok(())
     }

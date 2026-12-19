@@ -1430,3 +1430,25 @@ test('record transformation keeps dictionary prototypes, attachment order and JS
   assert.equal(value.payload.password, 'protected')
   assert.match(result.next.output, /before .*已裁剪.* end/)
 })
+
+test('native detail pages retain timestamp fallbacks, response evidence and shared references', async () => {
+  const rows = [
+    { ...context, timestamp: '1969-12-31T23:59:59.500Z' },
+    ...Array.from({ length: 8200 }, (_, i) => ({
+      ...step,
+      timestamp: i === 8192 ? 'Thu, 01 Jan 1970 00:00:10 GMT' : new Date(i).toISOString()
+    }))
+  ]
+  const input = Buffer.from(rows.map((row) => JSON.stringify(row)).join('\n'))
+  const { result } = await analyzeDetail(input)
+  assert.equal(result.tokenUsage.samples.length, 8200)
+  assert.equal(result.performance.turns[0].startedAt, '1969-12-31T23:59:59.500Z')
+  const { requests } = result.activity
+  const sample = result.tokenUsage.samples[8192]
+  assert.equal(requests[8192].spanMs, 10000 - 8191)
+  assert.equal(requests[8192].timestamp, sample.timestamp)
+  assert.equal(requests[8192].sourceRef, sample.sourceRef)
+  assert.equal(sample.responseOnly, true)
+  assert.equal(Object.hasOwn(sample, 'contextWindow'), false)
+  assert.equal(result.trajectory.find((e) => e.step?.sequence === sample.sequence).step, requests[8192])
+})

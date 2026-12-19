@@ -10,7 +10,6 @@ const modules = [
   'source-reader',
   'archive/editor',
   'archive/events',
-  'adapt',
   'api-cost',
   'command-semantics',
   'core',

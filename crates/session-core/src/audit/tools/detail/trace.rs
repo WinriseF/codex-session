@@ -43,10 +43,10 @@ fn label(step: &Sample) -> String {
     if let Some(model) = step.model.as_ref().filter(|s| !s.is_empty()) {
         parts.push(model.to_string());
     }
-    if step.calls > 0 {
-        parts.push(format!("{} 次工具调用", step.calls))
+    if step.activity.tool_call_count > 0 {
+        parts.push(format!("{} 次工具调用", step.activity.tool_call_count))
     }
-    if step.reasoning > 0 {
+    if step.usage.reasoning_output > 0 {
         parts.push("含推理输出".into())
     }
     if parts.is_empty() {

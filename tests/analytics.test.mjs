@@ -627,3 +627,43 @@ test('standalone projections retain outcome semantics and public key order', () 
   first.input++
   assert.equal(sumCounts([]).input, 0)
 })
+
+test('command-only pages preserve raw spelling, subcall order and duplicate commands', async () => {
+  const item = (payload) => JSON.stringify({ type: 'response_item', payload })
+  const rows = [JSON.stringify({ type: 'session_meta', payload: { cwd: '/repo' } })]
+  const cmds = ['  cargo test   ', 'git status', '\ufeff   ', 'echo ' + 'a'.repeat(32768)]
+  for (let i = 0; i < 70; i++) {
+    const call_id = String(i)
+    rows.push(
+      item({
+        type: 'function_call',
+        name: 'exec_command',
+        call_id,
+        arguments: JSON.stringify({ cmd: cmds[i % cmds.length] })
+      })
+    )
+    rows.push(item({ type: 'function_call_output', call_id, output: 'Process exited with code 0' }))
+  }
+  rows.push(
+    item({
+      type: 'custom_tool_call',
+      name: 'exec',
+      call_id: 'nested',
+      input: 'await tools.exec_command({cmd:"first"});await tools.exec_command({cmd:"second"})'
+    })
+  )
+  const data = rows.join('\n\n')
+  const input = new File([data], 'commands.jsonl')
+  const { result } = await analyzeDetail(input, { shell: false })
+  const list = result.processes
+    .sort((a, b) => a.sequence - b.sequence)
+    .map((p) => p.command)
+    .filter((s) => s.trim())
+  assert.deepEqual(list.slice(-2), ['first', 'second'])
+  assert.ok(list.length > 50)
+  assert.ok(list.join('').length > 65536)
+  const refs = commandSources(result.activity.tools)
+  for (const source of [input, file(data), new File([gzipSync(data)], 'commands.jsonl.gz')]) {
+    assert.deepEqual(await exportCommands(source, refs), list)
+  }
+})

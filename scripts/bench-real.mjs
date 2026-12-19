@@ -24,16 +24,17 @@ async function child() {
   const { sizes, key } = JSON.parse(process.env.ROLLOUT_BENCH)
   if (hash(paths) !== key || sizes.some((n, i) => statSync(paths[i]).size < n)) throw Error('changed')
   const api = await import(pathToFileURL(resolve(dir, 'index.js')))
-  const audit = mode !== 'timeline' ? await import(pathToFileURL(resolve(dir, 'audit/index.js'))) : null
+  const audit = !['timeline', 'import'].includes(mode)
+    ? await import(pathToFileURL(resolve(dir, 'audit/index.js')))
+    : null
   const n = Math.max(...sizes)
   const largest = paths[sizes.indexOf(n)]
-  const file =
-    mode === 'messages' || mode === 'search'
-      ? new File(
-          [(await openAsBlob(largest)).slice(0, n)],
-          'rollout.jsonl' + (/\.(gz|zst)$/i.exec(largest)?.[0] ?? '')
-        )
-      : undefined
+  const file = ['messages', 'files', 'search'].includes(mode)
+    ? new File(
+        [(await openAsBlob(largest)).slice(0, n)],
+        'rollout.jsonl' + (/\.(gz|zst)$/i.exec(largest)?.[0] ?? '')
+      )
+    : undefined
   const high = {}
   function sample() {
     const m = process.memoryUsage()
@@ -47,6 +48,8 @@ async function child() {
       { file, query: 'codex', mode: 'messages' },
       { cache: new audit.SearchCache(8 * 1024 ** 2) }
     )
+  } else if (mode === 'files') {
+    value = await audit.searchFile({ file, query: 'src/', mode })
   } else if (mode === 'search') {
     const reader = audit.createTraceReader(file)
     try {
@@ -62,10 +65,19 @@ async function child() {
   } else {
     const db = await api.createTimeline()
     try {
-      for (const [i, size] of sizes.entries()) {
-        if (size) db.put(api.timelineFile(String(i), await db.analyze(load(paths[i], size))))
+      if (mode === 'import') {
+        const reports = await db.import(
+          sizes.flatMap((size, i) =>
+            size ? [{ sourceId: String(i), input: () => load(paths[i], size) }] : []
+          )
+        )
+        value = { reports, metrics: db.query() }
+      } else {
+        for (const [i, size] of sizes.entries()) {
+          if (size) db.put(api.timelineFile(String(i), await db.analyze(load(paths[i], size))))
+        }
+        value = db.query()
       }
-      value = db.query()
     } finally {
       db.dispose()
     }
@@ -107,7 +119,10 @@ function parent() {
   if (!builds.length) builds.push('dist')
   const env = { ...process.env, ROLLOUT_BENCH: JSON.stringify({ sizes, key: hash(paths) }) }
   console.log({ files: paths.length, bytes: sizes.reduce((a, b) => a + b, 0), largest: Math.max(...sizes) })
-  for (const mode of ['timeline', 'detail', 'messages', 'search']) {
+  const defaults = ['timeline', 'detail', 'messages', 'search']
+  const modes = process.env.CODEX_SESSION_BENCH_MODES?.split(',') ?? defaults
+  for (const mode of modes) {
+    if (![...defaults, 'import', 'files'].includes(mode)) throw Error('mode')
     let digest
     const results = builds.map(() => [])
     for (let i = 0; i < 5; i++) {

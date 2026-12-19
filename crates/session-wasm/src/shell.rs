@@ -34,7 +34,7 @@ pub fn handle(
         Control::Parsed(tree) => Some(tree),
     };
     out.extend_from_slice(br#"{"items":["#);
-    let paths_only = detail.as_ref().is_some_and(|task| task.paths_only);
+    let selective = detail.as_ref().is_some_and(|task| task.selective);
     let mut count = 0;
     loop {
         let step = if let Some(task) = detail.as_mut() {
@@ -49,12 +49,12 @@ pub fn handle(
                 nested,
             } => {
                 out.extend_from_slice(br#"],"parse":"#);
-                write_json(out, &(dialect, (nested || paths_only).then_some(source)));
+                write_json(out, &(dialect, (nested || selective).then_some(source)));
                 out.push(b'}');
                 return Ok(());
             }
             Step::Ready(analysis) => {
-                if !paths_only {
+                if !selective {
                     if count > 0 {
                         out.push(b',')
                     }

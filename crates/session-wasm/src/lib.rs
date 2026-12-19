@@ -374,6 +374,38 @@ fn write_json(out: &mut Vec<u8>, value: &impl serde::Serialize) {
     serde_json::to_writer(out, value).expect("serializable SDK response");
 }
 
+// Bound each output page by serialized size. Only the last row can overrun.
+fn write_page(
+    out: &mut Vec<u8>,
+    rows: impl Iterator<Item = impl serde::Serialize>,
+    name: Option<&str>,
+) -> bool {
+    for row in rows {
+        if out.is_empty() {
+            if let Some(key) = name {
+                out.push(b'{');
+                write_json(out, &key);
+                out.push(b':');
+            }
+            out.push(b'[');
+        } else {
+            out.push(b',')
+        }
+        write_json(out, &row);
+        if out.len() >= CAPACITY {
+            break;
+        }
+    }
+    if out.is_empty() {
+        return false;
+    }
+    out.push(b']');
+    if name.is_some() {
+        out.push(b'}');
+    }
+    true
+}
+
 fn respond(action: impl FnOnce(&mut Bridge) -> Result<(), Error>) -> i32 {
     BRIDGE.with_borrow_mut(|b| {
         b.output.clear();

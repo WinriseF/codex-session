@@ -1,7 +1,7 @@
 import { auditEngine } from './core.js'
 import { createScheduler, pump } from '../input.js'
 import { SessionError, type Input } from '../types.js'
-import { readProjection } from './projection.js'
+import { selectPages } from './projection.js'
 import { versionOf } from './collection.js'
 export type SearchMode = 'messages' | 'tools' | 'files' | 'identity'
 export type SearchRequest = { file: File; query: string; mode: Exclude<SearchMode, 'identity'> }
@@ -55,26 +55,7 @@ async function search(
   let skipped = 0
   try {
     if (mode === 'files') {
-      const { task, analysis } = await readProjection(
-        input,
-        {
-          signal,
-          maxDecodedBytes: 8 * 1024 ** 3,
-          maxRecordBytes: 512 * 1024 ** 2
-        },
-        'paths'
-      )
-      skipped = analysis.truncatedFields
-      if (task.audit<boolean>({ detail: { finish: true } })) {
-        const { driveShell } = await import('./shell-analysis.js')
-        await driveShell([], task.audit, undefined, signal)
-      }
-      for (;;) {
-        signal.throwIfAborted()
-        const page = task.audit({ detail: 'page' })
-        if (!page) break
-        run({ paths: [token, page] })
-      }
+      skipped = await selectPages(input, 'paths', signal, (page) => run({ paths: [token, page] }))
     } else {
       let discard = false
       function feed(bytes?: Uint8Array): undefined {

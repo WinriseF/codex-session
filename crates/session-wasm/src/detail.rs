@@ -18,7 +18,9 @@ use serde_json::Value;
 #[serde(rename_all = "camelCase")]
 pub(super) enum Command {
     Start(usize),
-    StartPaths(usize),
+    StartSelection(usize),
+    Paths,
+    Commands,
     Next,
     Times(Vec<(u32, i64)>),
     Finish(bool),
@@ -31,9 +33,10 @@ pub(super) struct Task {
     report: Option<Report>,
     files: Option<Collector>,
     shell: Option<ShellAudit>,
-    pub paths_only: bool,
+    pub selective: bool,
     lines: Vec<u64>,
     paths: std::vec::IntoIter<Paths>,
+    commands: std::vec::IntoIter<String>,
 }
 
 pub(super) fn command(
@@ -42,21 +45,22 @@ pub(super) fn command(
     cmd: Command,
     out: &mut Vec<u8>,
 ) -> Result<(), Error> {
-    if let Command::Start(max) | Command::StartPaths(max) = cmd {
+    if let Command::Start(max) | Command::StartSelection(max) = cmd {
         *task = Some(Box::new(Task {
             stream: Some(Stream::new(max)?),
             report: None,
             files: None,
             shell: None,
-            paths_only: matches!(cmd, Command::StartPaths(_)),
+            selective: matches!(cmd, Command::StartSelection(_)),
             lines: vec![],
             paths: Default::default(),
+            commands: Default::default(),
         }));
         return Ok(());
     }
     let t = task.as_mut().ok_or(Error::Limit)?;
     match cmd {
-        Command::Start(_) | Command::StartPaths(_) => unreachable!(),
+        Command::Start(_) | Command::StartSelection(_) => unreachable!(),
         Command::Next => {
             if let Some(script) = t.stream()?.resume(log)? {
                 write_json(out, &script);
@@ -68,7 +72,11 @@ pub(super) fn command(
                 journal.fallback_time(seq, at)?;
             }
         }
-        Command::Finish(true) if t.paths_only => {
+        Command::Commands if t.selective => {
+            let journal = t.stream.take().ok_or(Error::Limit)?.finish()?;
+            t.commands = journal.finish_commands()?.into_iter();
+        }
+        Command::Paths if t.selective => {
             let journal = t.stream.take().ok_or(Error::Limit)?.finish()?;
             let (lines, shell, files) = journal.finish_paths()?;
             write_json(out, &shell.has_processes());
@@ -76,7 +84,7 @@ pub(super) fn command(
             t.shell = Some(shell);
             t.files = Some(files);
         }
-        Command::Finish(shell) if !t.paths_only => {
+        Command::Finish(shell) if !t.selective => {
             let journal = t.stream.take().ok_or(Error::Limit)?.finish()?;
             let (report, summary, files) = journal.finish()?;
             if shell {
@@ -86,17 +94,16 @@ pub(super) fn command(
             t.files = Some(files);
             write_json(out, &summary);
         }
-        Command::Page if t.paths_only => {
+        Command::Page if t.selective => {
             if let Some(files) = t.files.take() {
                 t.shell.take().ok_or(Error::Limit)?.finish()?;
                 t.paths = files.finish()?.into_paths(&t.lines)?.into_iter();
                 t.lines = vec![];
             }
-            if t.paths.len() == 0 {
+            if !super::write_page(out, t.paths.by_ref(), None)
+                && !super::write_page(out, t.commands.by_ref(), None)
+            {
                 *task = None;
-            } else {
-                let page: Vec<_> = t.paths.by_ref().take(512).collect();
-                write_json(out, &page);
             }
         }
         Command::Page => {
@@ -106,7 +113,7 @@ pub(super) fn command(
                 t.report = None;
             }
         }
-        Command::Finish(_) => return Err(Error::Limit),
+        Command::Commands | Command::Paths | Command::Finish(_) => return Err(Error::Limit),
         Command::Files => {
             let notices = t
                 .shell
@@ -149,7 +156,7 @@ impl Task {
         for row in rows.iter_mut() {
             let fields = row.as_object_mut().ok_or(Error::Limit)?;
             let source = fields.get_mut("source").ok_or(Error::Limit)?;
-            *source = if self.paths_only {
+            *source = if self.selective {
                 source["sequence"].take()
             } else {
                 Value::Array(vec![
@@ -171,7 +178,7 @@ impl Task {
             rows.first_mut().ok_or(Error::Limit)?["script"] =
                 serde_json::to_value(script).map_err(|_| Error::Limit)?;
         }
-        if self.paths_only {
+        if self.selective {
             // No JS source objects are needed for a directory search. Return
             // only work the host actually needs to perform, in input order.
             rows.retain(|r| {

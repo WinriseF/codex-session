@@ -13,7 +13,7 @@ export function decodeExecSource(source: string, outerCallId: string) {
 }
 
 /** @internal Private reader state for one audit job. */
-export function detailCollector(max = 64 * 1024 ** 2, mode?: Blob[] | 'paths') {
+export function detailCollector(max = 64 * 1024 ** 2, mode?: Blob[] | 'selection') {
   const refs: SourceRef[] = []
   const restored = new Map<string, unknown>()
   let engine: ReturnType<typeof bind>, exec: ExecDecoder
@@ -21,10 +21,10 @@ export function detailCollector(max = 64 * 1024 ** 2, mode?: Blob[] | 'paths') {
     connect(reader) {
       engine = reader
       exec = new ExecDecoder(reader)
-      reader.audit({ detail: mode === 'paths' ? { startPaths: max } : { start: max } })
+      reader.audit({ detail: mode === 'selection' ? { startSelection: max } : { start: max } })
     },
     consume(page, rows) {
-      if (page && mode && mode !== 'paths') {
+      if (page && mode && mode !== 'selection') {
         // Blob rejects shared or resizable backing buffers in some browsers.
         const bytes =
           page.buffer instanceof ArrayBuffer && !page.buffer.resizable
@@ -59,7 +59,7 @@ export function detailCollector(max = 64 * 1024 ** 2, mode?: Blob[] | 'paths') {
 export async function readProjection(
   input: Input,
   options: Pick<Options, 'onProgress' | 'signal'> & { maxDecodedBytes?: number; maxRecordBytes?: number },
-  mode?: Blob[] | 'paths'
+  mode?: Blob[] | 'selection'
 ) {
   const { signal, onProgress } = options
   const source = describe(input)
@@ -74,7 +74,32 @@ export async function readProjection(
     .finally(() => db.dispose())
   const file = source.input instanceof File ? source.input : undefined
   if (!job.completed) throw new SessionError('WASM_RUNTIME')
-  if (mode !== 'paths' && refs.length !== analysis.summary.recordCount) throw new SessionError('INPUT_READ')
+  if (mode !== 'selection' && refs.length !== analysis.summary.recordCount)
+    throw new SessionError('INPUT_READ')
   const task = job.completed
   return { file, analysis, refs, restored, task }
+}
+
+/** @internal Discard full detail before returning the requested projection. */
+export async function selectPages<K extends 'paths' | 'commands'>(
+  input: Input,
+  mode: K,
+  signal: AbortSignal | undefined,
+  consume: (rows: { commands: string[]; paths: [string[], number[]][] }[K]) => void
+) {
+  const { task, analysis } = await readProjection(
+    input,
+    { signal, maxDecodedBytes: 8 * 1024 ** 3, maxRecordBytes: 512 * 1024 ** 2 },
+    'selection'
+  )
+  if (task.audit<boolean>({ detail: mode })) {
+    const { driveShell } = await import('./shell-analysis.js')
+    await driveShell([], task.audit, undefined, signal)
+  }
+  for (;;) {
+    signal?.throwIfAborted()
+    const page = task.audit<Parameters<typeof consume>[0] | undefined>({ detail: 'page' })
+    if (!page) return analysis.truncatedFields
+    consume(page)
+  }
 }

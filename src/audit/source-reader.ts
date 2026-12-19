@@ -3,7 +3,7 @@ import { combineSignals, decodeInput, readChunks, readRange, sliceOf, waitFor } 
 import { SessionError } from '../types.js'
 import { auditTask } from './core.js'
 import { describe } from '../compression.js'
-import { analyzeDetail } from './index.js'
+import { selectPages } from './projection.js'
 import { searchTrace, inspectTrace, createTraceIndex, type TraceIndex } from './trajectory-reader.js'
 
 // Bound the number of simultaneous Blob slices, including for multi-GiB logs.
@@ -70,16 +70,9 @@ export async function inspectEvent(file: File, event: TraceEvent, signal?: Abort
 
 export async function exportCommands(file: File, refs: SourceRef[], signal?: AbortSignal) {
   const input = describe(file).compression === 'none' ? commandInput(file, refs) : file
-  const { result } = await analyzeDetail(input, {
-    signal,
-    shell: false,
-    maxRecordBytes: 512 * 1024 ** 2,
-    maxDecodedBytes: 8 * 1024 ** 3
-  })
-  return result.processes
-    .sort((a, b) => a.sequence - b.sequence)
-    .map((p) => p.command)
-    .filter((cmd) => cmd.trim())
+  const commands: string[] = []
+  await selectPages(input, 'commands', signal, (page) => commands.push(...page))
+  return commands
 }
 
 // One immutable source per reader. Compressed files stay streaming. If indexing

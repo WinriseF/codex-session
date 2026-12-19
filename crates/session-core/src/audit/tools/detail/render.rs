@@ -193,6 +193,10 @@ fn row(rows: &[Entry], seq: Row) -> &Entry {
     &rows[seq as usize - 1]
 }
 
+fn sequence(t: &Tool) -> f64 {
+    f64::from(t.seq) + t.child.map_or(0., |n| (n + 1) as f64 / 1000.)
+}
+
 fn activity(rows: &[Entry], links: &[Tool]) -> Vec<Activity> {
     let mut out: Vec<Activity> = Vec::with_capacity(links.len());
     for t in links {
@@ -224,7 +228,7 @@ fn activity(rows: &[Entry], links: &[Tool]) -> Vec<Activity> {
                 .or_else(|| d.parent.clone())
                 .unwrap_or(key),
             turn_id: r.scope.clone(),
-            sequence: f64::from(t.seq) + t.child.map_or(0., |n| (n + 1) as f64 / 1000.),
+            sequence: sequence(t),
             name: d.name.as_str().into(),
             normalized_name: d.normalized.clone(),
             origin: d.origin,
@@ -388,6 +392,24 @@ impl Journal {
             add(seq, code, message, process)
         }
         notices
+    }
+
+    /// Command export shares process association with detail. Sort decoded
+    /// subcalls by the same fractional sequence that the public trace uses.
+    pub fn finish_commands(mut self) -> Result<Vec<String>, Error> {
+        let mut graph = self.join()?;
+        let key = |p: &crate::audit::tools::Process| sequence(&graph.tools[p.tool]);
+        graph.processes.sort_by(|a, b| key(a).total_cmp(&key(b)));
+        let mut out = Vec::with_capacity(graph.processes.len());
+        for process in graph.processes {
+            let tool = &graph.tools[process.tool];
+            let desc = row(&self.rows, tool.seq).description(tool.child);
+            let cmd = &desc.command.as_ref().ok_or(Error::Limit)?.command;
+            if !cmd.trim_matches(crate::text::space).is_empty() {
+                out.push(cmd.clone());
+            }
+        }
+        Ok(out)
     }
 
     fn file_evidence(&mut self) -> Result<(Graph, Vec<Activity>), Error> {

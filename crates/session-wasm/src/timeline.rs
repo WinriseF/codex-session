@@ -71,31 +71,6 @@ impl std::io::Write for Bounded<'_> {
     }
 }
 
-// Large repeated project names must not inflate one transfer to the size
-// of the whole ledger. Only the final row can overrun the target page.
-fn snapshot_page(
-    out: &mut Vec<u8>,
-    rows: impl Iterator<Item = impl serde::Serialize>,
-    prefix: &[u8],
-) -> bool {
-    for row in rows {
-        if out.is_empty() {
-            out.extend_from_slice(prefix)
-        } else {
-            out.push(b',')
-        }
-        write_json(out, &row);
-        if out.len() >= super::CAPACITY {
-            break;
-        }
-    }
-    if out.is_empty() {
-        return false;
-    }
-    out.extend_from_slice(b"]}");
-    true
-}
-
 // Commands can exceed the 64 KiB input page. No mutation until the complete
 // message has been decoded and validated. Each instance has its own store.
 #[unsafe(no_mangle)]
@@ -166,8 +141,8 @@ pub extern "C" fn timeline_v2(len: usize, first: bool, last: bool) -> i32 {
                 }
                 Command::SnapshotPage => {
                     let data = bridge.projection.as_mut().ok_or(Error::Limit)?;
-                    if !snapshot_page(out, data.samples(), b"{\"samples\":[")
-                        && !snapshot_page(out, data.timings(), b"{\"turns\":[")
+                    if !super::write_page(out, data.samples(), Some("samples"))
+                        && !super::write_page(out, data.timings(), Some("turns"))
                     {
                         bridge.projection = None;
                     }

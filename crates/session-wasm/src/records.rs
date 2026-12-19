@@ -4,7 +4,7 @@ use super::write_json;
 use codex_session_core::audit::search::{conversation, display};
 use codex_session_core::{
     Error,
-    audit::archive::{self, Options, Scanner},
+    audit::archive::{self, Options, Scanner, plan},
 };
 use serde::Deserialize;
 
@@ -14,6 +14,9 @@ const MAX: usize = 512 * 1024 * 1024;
 #[serde(rename_all = "camelCase")]
 pub(super) enum Control {
     Begin(u64),
+    Plan(plan::Source),
+    Check(Vec<plan::Candidate>),
+    Commit(Vec<(u32, u64)>),
     Options(Options),
     Finish,
 }
@@ -21,7 +24,9 @@ pub(super) enum Control {
 #[derive(Default)]
 pub(super) struct Records {
     scan: Option<Scanner>,
+    plan: Option<plan::Plan>,
     settings: Options,
+    expected: Option<Vec<String>>,
     pending: Vec<u8>,
 }
 
@@ -33,6 +38,17 @@ impl Records {
                     scan: Some(Scanner::new(threshold)),
                     ..Self::default()
                 }
+            }
+            Control::Plan(source) => self.plan = Some(plan::Plan::new(source)?),
+            Control::Check(rows) => match self.plan.as_mut().ok_or(Error::Limit)?.check(rows) {
+                Ok(page) => write_json(out, &page),
+                Err(issue) => {
+                    self.plan = None;
+                    write_json(out, &issue)
+                }
+            },
+            Control::Commit(applied) => {
+                write_json(out, &self.plan.take().ok_or(Error::Limit)?.finish(applied)?)
             }
             Control::Options(options) => self.settings = options,
             Control::Finish => write_json(out, &self.scan.take().ok_or(Error::Limit)?.finish()),
@@ -96,6 +112,18 @@ impl Records {
                 }
             }
             9 => write_json(out, &archive::without_inline(&display::message(text)?)),
+            10 => write_json(out, &archive::preview(text, &settings)?),
+            11 => self.expected = Some(archive::retained(text, settings)?),
+            12 => {
+                let expected = self.expected.take().ok_or(Error::Limit)?;
+                let actual = if text.is_empty() {
+                    Vec::new()
+                } else {
+                    archive::retained(text, settings)?
+                };
+                write_json(out, &(actual == expected).then_some(actual.len()));
+            }
+            13 => out.extend_from_slice(archive::pretty(text)?.as_bytes()),
             _ => return Err(Error::Limit),
         }
         Ok(())

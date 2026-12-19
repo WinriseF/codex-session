@@ -12,7 +12,7 @@ import type {
 import { auditEngine } from '../core.js'
 import { historyRange } from './scan.js'
 import { rewriteRecord } from './transform.js'
-import { dropRules, type OutputOptions, type Plan } from './rules.js'
+import type { OutputOptions, Plan } from './rules.js'
 
 export type Edits = { plan: Plan; options: OutputOptions; keep: Map<number, number[]> }
 export type CachedEdit = { key: string; body: Blob | null }
@@ -58,110 +58,80 @@ export async function prepare(
 ): Promise<Prepared> {
   signal?.throwIfAborted()
   await assertSource(file, scan.sourceFingerprint, signal)
-  // Never apply stale or invalid bounds to a new byte stream.
-  let previous = 0
-  for (const [i, row] of scan.rows.entries()) {
-    const { byteStart, byteEnd } = row.ref
-    if (
-      row.sequence !== i + 1 ||
-      !Number.isSafeInteger(byteStart) ||
-      !Number.isSafeInteger(byteEnd) ||
-      !Number.isSafeInteger(row.end) ||
-      byteStart < previous ||
-      byteEnd <= byteStart ||
-      byteEnd - byteStart !== row.byteSize ||
-      row.end < byteEnd ||
-      row.end - byteEnd > 2 ||
-      row.end > file.size
-    )
-      throw new SessionError('SOURCE_MISMATCH')
-    previous = row.end
+  const { plan, keep } = edits
+  const options = { ...edits.options }
+  const first = scan.rows[0]
+  const bom =
+    !!first &&
+    first.ref.byteStart >= 3 &&
+    new Uint8Array(await file.slice(0, 3).arrayBuffer()).join(',') === '239,187,191'
+  const run = auditEngine().audit
+  run({
+    records: {
+      plan: {
+        size: file.size,
+        records: scan.rows.length,
+        invalid: scan.invalidRecords,
+        rules: scan.rules,
+        bom
+      }
+    }
+  })
+  type Checked = [number, boolean][] | 'mismatch' | 'conflict' | { invalid: number }
+  const pending: { seq: number; drop: boolean; actions: Rule[]; retained?: number[] }[] = []
+  for (let i = 0; i < scan.rows.length; i += 2048) {
+    signal?.throwIfAborted()
+    const check = scan.rows.slice(i, i + 2048).map((r) => {
+      const actions = plan.get(r.sequence)
+      return [
+        [r.sequence, r.ref.byteStart, r.ref.byteEnd, r.end, r.byteSize],
+        actions?.length ? [r.line, r.actions, actions] : null
+      ]
+    })
+    const result = run<Checked>({ records: { check } })
+    if (result === 'mismatch') throw new SessionError('SOURCE_MISMATCH')
+    if (result === 'conflict') throw new Error('整条删除与字段操作不能同时使用')
+    if (!Array.isArray(result)) throw new Error('第 ' + result.invalid + ' 行包含无效操作')
+    for (const [seq, drop] of result)
+      pending.push({ seq, drop, actions: plan.get(seq)!.slice(), retained: keep.get(seq)?.slice() })
   }
-  if (sources.get(cache) !== file) {
-    cache.clear()
-    sources.set(cache, file)
-  }
-  const { plan, options, keep } = edits
+  // Prepare a complete revision before publishing any caller-owned edits.
+  const previous = sources.get(cache) === file ? cache : undefined
+  const staged = new Map<number, CachedEdit>()
+  const sizes = new Map<number, number>()
   if (![options.threshold, options.head, options.tail].every((v) => Number.isSafeInteger(v) && v >= 0))
     throw new RangeError('Invalid output budget')
   for (const n of plan.keys()) if (scan.rows[n - 1]?.sequence !== n) throw new RangeError('Unknown record')
-  const sizes = new Map<number, number>()
-  const parts: BlobPart[] = []
-  const counts = new Map<Rule, number>()
-  let droppedRecords = 0,
-    rewrittenRecords = 0
-  const first = scan.rows[0]
-  const bom =
-    first &&
-    first.ref.byteStart >= 3 &&
-    new Uint8Array(await file.slice(0, 3).arrayBuffer()).join(',') === '239,187,191'
-      ? 3
-      : 0
-  let cursor = bom
-  for (const row of scan.rows) {
+  for (const { seq, drop, actions, retained } of pending) {
     signal?.throwIfAborted()
-    const seq = row.sequence
-    const selected = plan.get(seq)
-    if (!selected?.length) {
-      cache.delete(seq)
-      continue
-    }
-    if (!selected.every((rule) => row.actions.includes(rule)))
-      throw new Error('第 ' + row.line + ' 行包含无效操作')
-    const drop = selected.some((rule) => dropRules.has(rule))
-    if (drop && selected.length !== 1) throw new Error('整条删除与字段操作不能同时使用')
-    const key = JSON.stringify([selected, selected.includes('tool-outputs') ? options : null, keep.get(seq)])
-    let edit = cache.get(seq)
+    const key = JSON.stringify([actions, actions.includes('tool-outputs') ? options : null, retained])
+    let edit = previous?.get(seq)
     if (edit?.key !== key) {
-      if (drop) edit = { key, body: null }
-      else {
-        const body = await editedBody(file, row, selected, options, keep.get(seq), signal)
-        if (!body) {
-          cache.delete(seq)
-          continue
-        }
-        edit = { key, body }
-      }
-      cache.set(seq, edit)
+      const body = drop
+        ? null
+        : await editedBody(file, scan.rows[seq - 1], actions, options, retained, signal)
+      if (body === undefined) continue
+      edit = { key, body }
     }
-    if (cursor < row.ref.byteStart) parts.push(file.slice(cursor, row.ref.byteStart))
-    if (edit.body) {
-      parts.push(edit.body)
-      cursor = row.ref.byteEnd
-      rewrittenRecords++
-    } else {
-      cursor = row.end
-      droppedRecords++
-    }
+    staged.set(seq, edit)
     sizes.set(seq, edit.body?.size ?? 0)
-    for (const id of selected) counts.set(id, (counts.get(id) ?? 0) + 1)
   }
-  if (cursor < file.size) parts.push(file.slice(cursor))
-  if (sizes.size) {
-    const manifest = {
-      type: 'audit_compaction_meta',
-      payload: {
-        version: 2,
-        source_bytes: file.size,
-        selections: Array.from(counts, ([rule_id, records]) => ({ rule_id, records }))
-      }
-    }
-    parts.unshift(JSON.stringify(manifest) + '\n')
+  signal?.throwIfAborted()
+  const { manifest, parts, report } = run<{
+    manifest: string
+    parts: [number, number, number][]
+    report: SessionCompressionReport
+  }>({ records: { commit: [...sizes] } })
+  const slices: BlobPart[] = bom ? [file.slice(0, 3), manifest] : [manifest]
+  for (const [start, end, seq] of parts) {
+    if (start < end) slices.push(file.slice(start, end))
+    if (seq) slices.push(staged.get(seq)!.body!)
   }
-  if (bom) parts.unshift(file.slice(0, bom))
-  const blob = sizes.size ? new Blob(parts, { type: 'application/x-ndjson;charset=utf-8' }) : file
-  const report = {
-    sourceBytes: file.size,
-    outputBytes: blob.size,
-    sourceRecords: scan.rows.length,
-    outputRecords: scan.rows.length - droppedRecords + Number(sizes.size > 0),
-    droppedRecords,
-    rewrittenRecords,
-    invalidRecords: scan.invalidRecords,
-    rules: scan.rules
-      .filter((rule) => counts.has(rule.id))
-      .map((rule) => ({ ...rule, affectedRecords: counts.get(rule.id)! }))
-  }
+  const blob = manifest ? new Blob(slices, { type: 'application/x-ndjson;charset=utf-8' }) : file
+  if (blob.size !== report.outputBytes) throw new SessionError('SOURCE_MISMATCH')
+  cache.clear()
+  for (const [seq, edit] of staged) cache.set(seq, edit)
+  sources.set(cache, file)
   return { blob, report, sizes }
 }
 

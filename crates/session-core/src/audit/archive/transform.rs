@@ -54,6 +54,10 @@ pub struct Options {
     keep: HashSet<usize>,
     preview_index: Option<usize>,
     collect: bool,
+    #[serde(skip)]
+    exclude_history: bool,
+    #[serde(skip)]
+    explicit_keep: bool,
     fields: Vec<String>,
     // Only validated, complete ASCII image fields can be sent by range.
     pub images: Vec<(String, usize)>,
@@ -125,7 +129,10 @@ impl Walk<'_> {
         if history && text.starts_with('\0') && size > text.len() {
             self.report.history_extra += size.saturating_sub(quoted_len(text) - 2);
         }
-        if self.settings.collect {
+        if self.settings.collect
+            && !(history && self.settings.exclude_history)
+            && (!self.settings.explicit_keep || self.settings.keep.contains(&index))
+        {
             self.report.collected.push(text.to_owned());
         }
         if Some(index) == self.settings.preview_index
@@ -275,6 +282,39 @@ pub(super) fn record(source: &str) -> Result<Value<'_>, Error> {
             .insert(Cow::Borrowed("payload"), Value::Object(Fields::new()));
     }
     Ok(record)
+}
+
+pub fn pretty(text: &str) -> Result<String, Error> {
+    Value::parse(text)
+        .map(|v| v.stringify(true, true))
+        .ok_or(Error::Limit)
+}
+
+// Return only the selected output. A preview or an attachment comparison
+// must not serialize the entire payload a second time.
+fn inspect(source: &str, settings: &Options) -> Result<Transform, Error> {
+    let mut doc = record(source)?;
+    let kind = doc["type"].text().unwrap_or_default().to_owned();
+    let payload = doc
+        .object_mut()
+        .and_then(|m| m.get_mut("payload"))
+        .ok_or(Error::Limit)?;
+    Ok(transform(&kind, payload, settings))
+}
+
+pub fn preview(source: &str, settings: &Options) -> Result<Option<String>, Error> {
+    Ok(inspect(source, settings)?.preview)
+}
+
+pub fn retained(source: &str, mut settings: Options) -> Result<Vec<String>, Error> {
+    let selection = std::mem::take(&mut settings.rules);
+    if selection.iter().any(|r| super::DROP.contains(r)) {
+        return Ok(Vec::new());
+    }
+    settings.exclude_history = selection.contains(&Rule::CompactionHistory);
+    settings.explicit_keep = selection.contains(&Rule::InlineMedia);
+    settings.collect = true;
+    Ok(inspect(source, &settings)?.collected)
 }
 
 pub fn process(source: &str, settings: &Options) -> Result<(String, Transform), Error> {

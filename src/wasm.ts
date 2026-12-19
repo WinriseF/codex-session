@@ -408,38 +408,29 @@ export function bind(
     if (!entry) throw new SessionError('WASM_INIT')
     return binary<T>(data, (len, first, last) => entry(len, first, last, sequence, at))
   }
-  function record<T>(
-    op:
-      | 'scan'
-      | 'process'
-      | 'edit'
-      | 'withoutMedia'
-      | 'search'
-      | 'inspect'
-      | 'message'
-      | 'visible'
-      | 'markdown',
-    data: Uint8Array | string,
-    sequence = 0,
-    size = 0
-  ) {
+  const records = {
+    scan: 1,
+    process: 2,
+    edit: 3,
+    withoutMedia: 4,
+    search: 5,
+    inspect: 6,
+    message: 7,
+    visible: 8,
+    markdown: 9,
+    preview: 10,
+    retained: 11,
+    compareMedia: 12,
+    pretty: 13
+  }
+  function record<T>(op: keyof typeof records, data: Uint8Array | string, sequence = 0, size = 0) {
     const entry = wasm.record_v1
     if (!entry) throw new SessionError('WASM_INIT')
-    const mode = {
-      scan: 1,
-      process: 2,
-      edit: 3,
-      withoutMedia: 4,
-      search: 5,
-      inspect: 6,
-      message: 7,
-      visible: 8,
-      markdown: 9
-    }[op]
+    const mode = records[op]
     return binary<T>(
       typeof data === 'string' ? encoder.encode(data) : data,
       (len, first, last) => entry(len, first, last, mode, sequence, size),
-      op === 'edit'
+      op === 'edit' || op === 'pretty'
     ) as T
   }
   function directoryPage(token: number, bytes: Uint8Array) {

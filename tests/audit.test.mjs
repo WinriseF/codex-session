@@ -1452,3 +1452,52 @@ test('native detail pages retain timestamp fallbacks, response evidence and shar
   assert.equal(Object.hasOwn(sample, 'contextWindow'), false)
   assert.equal(result.trajectory.find((e) => e.step?.sequence === sample.sequence).step, requests[8192])
 })
+
+test('failed or cancelled export leaves the caller’s previous edits intact', async () => {
+  const record = item('message', {
+    role: 'user',
+    content: 'visible',
+    internal_chat_message_metadata_passthrough: { hidden: true }
+  })
+  const source = new File([bytes(record, record)], 'records.jsonl')
+  const scan = await scanSessionCompression(source)
+  const cache = new Map()
+  const edits = { plan: new Map([[1, ['internal-metadata']]]), keep: new Map(), options: defaults }
+  const previous = await prepare(source, scan, edits, cache)
+  assert.equal(cache.size, 1)
+  const before = [...cache]
+  edits.plan.set(1, ['conversation-user'])
+  edits.plan.set(2, ['conversation-user', 'internal-metadata'])
+  await assert.rejects(prepare(source, scan, edits, cache), /不能同时使用/)
+  assert.deepEqual([...cache], before)
+  edits.plan.set(2, ['internal-metadata'])
+  const controller = new AbortController()
+  const pending = prepare(source, scan, edits, cache, controller.signal)
+  queueMicrotask(() => controller.abort())
+  await assert.rejects(pending, { name: 'AbortError' })
+  assert.deepEqual([...cache], before)
+  assert.equal(previous.report.outputBytes, previous.blob.size)
+  for (const value of [-1, NaN, 0.5, '3', null]) {
+    const stale = structuredClone(scan)
+    stale.rows[1].ref.byteStart = value
+    await assert.rejects(prepare(source, stale, edits, cache), { code: 'SOURCE_MISMATCH' })
+    assert.deepEqual([...cache], before)
+  }
+})
+
+test('preview preserves the original numeric lexemes and limits image selection to the requested payload', async () => {
+  const { previewEdit } = await import('../dist/audit/index.js')
+  const photo = 'data:image/png;base64,' + 'A'.repeat(80)
+  const original =
+    '{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_image","image_url":"' +
+    photo +
+    '"}],"numbers":[9007199254740993,-0,2.00e+12]}}'
+  const source = new File([original], 'source.jsonl')
+  const scan = await scanSessionCompression(source)
+  const view = await previewEdit(source, scan.rows[0], undefined, 0)
+  assert.equal(view.image, photo)
+  assert.ok(view.before.includes('9007199254740993'))
+  assert.ok(view.before.includes('2.00e+12'))
+  assert.ok(view.before.includes('-0'))
+  assert.equal(view.after, view.before)
+})

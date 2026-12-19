@@ -47,7 +47,7 @@ enum Command {
     Select(Vec<[serde_json::Value; 2]>),
     Catalog,
     Preset(bool, Vec<(u32, Vec<archive::Rule>)>),
-    Links(Vec<archive::Link>, Vec<archive::Link>),
+    Compare(archive::checks::Compare),
     Breakdown(u64, Vec<archive::Size>),
     Detail(super::detail::Command),
     Shell(command::shell::Request),
@@ -69,6 +69,7 @@ struct State {
     directory: Directory,
     conversation: Option<Conversation>,
     records: super::records::Records,
+    verify: archive::checks::Verifier,
     shell: command::shell::Job,
     dialects: command::dialect::Plan,
     pending: Vec<u8>,
@@ -126,7 +127,11 @@ pub extern "C" fn audit_v1(len: usize, first: bool, last: bool) -> i32 {
                 }
                 Command::Catalog => write_json(out, &archive::catalog()),
                 Command::Preset(deep, rows) => write_json(out, &archive::preset(deep, rows)),
-                Command::Links(a, b) => write_json(out, &archive::compare_links(a, b)),
+                Command::Compare(page) => {
+                    if let Some(checks) = state.verify.apply(page)? {
+                        write_json(out, &checks)
+                    }
+                }
                 Command::Breakdown(size, rows) => write_json(out, &archive::breakdown(size, rows)?),
                 Command::Detail(cmd) => super::detail::command(&mut bridge.detail, cmd, out)?,
                 Command::Shell(request) => write_json(out, &state.shell.request(request)?),

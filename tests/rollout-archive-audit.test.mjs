@@ -125,3 +125,24 @@ it('仍然检出工具调用原文和续接目标的变化', async () => {
     ['工具调用原文', '工具与关联']
   )
 })
+
+it('跨页关联与诊断定位使用完整序号，样本字段顺序不改变结果', async () => {
+  const source = file(Array.from({ length: 260 }, (_, i) => call({ call_id: 'id' + i })))
+  const before = await parse(source)
+  const after = structuredClone(before)
+  before.activity.tools[0].continuationTargetId = before.activity.tools[259].id
+  after.activity.tools[0].continuationTargetId = after.activity.tools[259].id
+  after.activity.tools[257].continuationTargetId = after.activity.tools[2].id
+  const sample = { input: 1, output: 0, model: 'm', reasoningOutput: 0, sequence: 1 }
+  before.tokenUsage.samples = [sample]
+  after.tokenUsage.samples = [Object.fromEntries(Object.entries({ ...sample, sequence: 2 }).reverse())]
+  after.diagnostics.push({ code: 'SYNTHETIC', severity: 'warning' })
+  const checks = await compareAudit(before, source, after, source)
+  assert.deepEqual(
+    checks.filter((c) => !c.equal).map((c) => [c.label, c.difference]),
+    [
+      ['工具与关联', 258],
+      ['解析诊断', before.diagnostics.length + 1]
+    ]
+  )
+})

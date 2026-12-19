@@ -218,12 +218,14 @@ export async function previewEdit(
   imageIndex?: number
 ) {
   const text = await readRow(file, row)
-  const image =
-    imageIndex !== undefined
-      ? processRecord(JSON.parse(text), { previewIndex: imageIndex }).preview
-      : undefined
+  const reader = auditEngine()
+  let image
+  if (imageIndex !== undefined) {
+    reader.audit({ records: { options: { previewIndex: imageIndex } } })
+    image = reader.record<string | null>('preview', text) ?? undefined
+  }
   const format = (value: string) =>
-    value.length < 100000 && row.kind !== 'invalid' ? JSON.stringify(JSON.parse(value), null, 2) : value
+    value.length < 100000 && row.kind !== 'invalid' ? reader.record<string>('pretty', value) : value
   const before = format(text)
   return { before, after: !edit ? before : edit.body ? format(await edit.body.text()) : undefined, image }
 }

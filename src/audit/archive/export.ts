@@ -1,4 +1,4 @@
-import type { ArchiveExport } from '../../contracts.js'
+import type { ArchiveExport, ArchiveProblem, ArchiveOperation } from '../../contracts.js'
 // Adapted from the MIT reference. See vendor/README.md.
 import { SessionError } from '../../types.js'
 import { readRange, sliceOf } from '../../input.js'
@@ -7,7 +7,6 @@ import type {
   SessionCompressionScan,
   SessionCompressionRecord as Entry,
   SessionCompressionReport,
-  SessionCompressionRuleId as Rule,
   TraceEvent
 } from '../types.js'
 import { auditEngine } from '../core.js'
@@ -26,14 +25,13 @@ const decoder = new TextDecoder()
 async function editedBody(
   file: File,
   row: Entry,
-  selected: Rule[],
+  job: ArchiveOperation,
   options: OutputOptions,
-  keep?: number[],
   signal?: AbortSignal
 ) {
   // Preserve both brackets, and keep the complete row when individual
   // media selections depend on the original attachment indices.
-  const range = !keep?.length && selected.includes('compaction-history') && historyRange(file, row)
+  const range = job.skipHistory && historyRange(file, row)
   const { byteStart, byteEnd } = row.ref
   const source = range
     ? new Blob([
@@ -41,9 +39,9 @@ async function editedBody(
         sliceOf(file, { byteStart: range[1], byteEnd })
       ])
     : sliceOf(file, row.ref)
-  const body = await rewriteRecord(source, row, selected, options, keep, signal)
+  const body = await rewriteRecord(source, row, job.actions, options, job.retained, signal)
   if (!body) return
-  if (selected.length === 1 && selected[0] === 'tool-outputs' && body.size >= row.byteSize) return
+  if (job.requireSaving && body.size >= row.byteSize) return
   return body
 }
 
@@ -75,23 +73,22 @@ export async function prepare(
       }
     }
   })
-  type Checked = [number, boolean][] | 'mismatch' | 'conflict' | { invalid: number }
-  const pending: { seq: number; drop: boolean; actions: Rule[]; retained?: number[] }[] = []
+  const pending: ArchiveOperation[] = []
   for (let i = 0; i < scan.rows.length; i += 2048) {
     signal?.throwIfAborted()
     const check = scan.rows.slice(i, i + 2048).map((r) => {
       const actions = plan.get(r.sequence)
       return [
         [r.sequence, r.ref.byteStart, r.ref.byteEnd, r.end, r.byteSize],
-        actions?.length ? [r.line, r.actions, actions] : null
+        actions?.length ? [r.line, r.actions, actions, keep.get(r.sequence), r.media.length] : null
       ]
     })
-    const result = run<Checked>({ records: { check } })
+    const result = run<ArchiveOperation[] | ArchiveProblem>({ records: { check } })
     if (result === 'mismatch') throw new SessionError('SOURCE_MISMATCH')
     if (result === 'conflict') throw new Error('整条删除与字段操作不能同时使用')
-    if (!Array.isArray(result)) throw new Error('第 ' + result.invalid + ' 行包含无效操作')
-    for (const [seq, drop] of result)
-      pending.push({ seq, drop, actions: plan.get(seq)!.slice(), retained: keep.get(seq)?.slice() })
+    if ('invalidMedia' in result) throw new RangeError('第 ' + result.invalidMedia + ' 行包含无效附件索引')
+    if ('invalid' in result) throw new Error('第 ' + result.invalid + ' 行包含无效操作')
+    pending.push(...result)
   }
   // Prepare a complete revision before publishing any caller-owned edits.
   const previous = sources.get(cache) === file ? cache : undefined
@@ -100,14 +97,13 @@ export async function prepare(
   if (![options.threshold, options.head, options.tail].every((v) => Number.isSafeInteger(v) && v >= 0))
     throw new RangeError('Invalid output budget')
   for (const n of plan.keys()) if (scan.rows[n - 1]?.sequence !== n) throw new RangeError('Unknown record')
-  for (const { seq, drop, actions, retained } of pending) {
+  for (const job of pending) {
+    const { seq, drop, actions, retained } = job
     signal?.throwIfAborted()
-    const key = JSON.stringify([actions, actions.includes('tool-outputs') ? options : null, retained])
+    const key = JSON.stringify([actions, job.budgeted ? options : null, retained])
     let edit = previous?.get(seq)
     if (edit?.key !== key) {
-      const body = drop
-        ? null
-        : await editedBody(file, scan.rows[seq - 1], actions, options, retained, signal)
+      const body = drop ? null : await editedBody(file, scan.rows[seq - 1], job, options, signal)
       if (body === undefined) continue
       edit = { key, body }
     }

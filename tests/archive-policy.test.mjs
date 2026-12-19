@@ -169,3 +169,27 @@ it('large edits stream a row without calling arrayBuffer on the whole image', as
   assert.match(value.payload.replacement_history[0].image_url, /裁剪/)
   assert.equal(value.payload.replacement_history[1].image_url, second)
 })
+
+it('repeated actions count once and an out-of-range media choice never drops another attachment', async () => {
+  const record = {
+    type: 'compacted',
+    payload: { replacement_history: [{ image_url: 'data:image/png;base64,QUJD' }] }
+  }
+  const file = new File([JSON.stringify(record)], 'apply.jsonl')
+  const scan = await scanSessionCompression(file)
+  const plan = new Map([[1, ['inline-media', 'inline-media']]])
+  const keep = new Map()
+  const cache = new Map()
+  const { report, blob } = await prepare(file, scan, { plan, keep, options: defaults }, cache)
+  assert.equal(report.rules[0].affectedRecords, 1)
+  assert.equal(JSON.parse((await blob.text()).split('\n')[0]).payload.selections[0].records, 1)
+  const previous = [...cache]
+  for (const index of [1, -1, NaN, 0.5]) {
+    keep.set(1, [index])
+    await assert.rejects(prepare(file, scan, { plan, keep, options: defaults }, cache), RangeError)
+    assert.deepEqual([...cache], previous)
+  }
+  keep.set(1, [0])
+  const protectedResult = await prepare(file, scan, { plan, keep, options: defaults }, cache)
+  assert.equal(protectedResult.blob, file)
+})

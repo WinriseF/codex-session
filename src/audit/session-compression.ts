@@ -14,7 +14,10 @@ export async function compressSessionRecords(
 ) {
   const scan = await scanSessionCompression(file, progress, signal)
   const plan: Plan = new Map()
-  for (const { sequence, ruleId } of selections)
-    plan.set(sequence, [...new Set([...(plan.get(sequence) ?? []), ruleId])])
+  for (const { sequence, ruleId } of selections) {
+    const list = plan.get(sequence)
+    if (list) list.push(ruleId)
+    else plan.set(sequence, [ruleId])
+  }
   return prepare(file, scan, { plan, options: defaults, keep: new Map() }, undefined, signal)
 }

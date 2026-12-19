@@ -46,7 +46,28 @@ pub struct Source {
 #[derive(Deserialize)]
 pub struct Candidate([Value; 5], Option<Choice>);
 #[derive(Deserialize)]
-struct Choice(u64, Vec<Rule>, Vec<Value>);
+struct Choice(u64, Vec<Rule>, Vec<Value>, Option<Vec<Value>>, usize);
+
+/// The host reads only these validated decisions during asynchronous Blob
+/// operations. Re-reading a mutable rule or retention array could apply a
+/// different revision from the one charged to the output manifest.
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "ArchiveOperation", optional_fields)
+)]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Operation {
+    seq: u32,
+    drop: bool,
+    actions: Vec<Rule>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retained: Option<Vec<usize>>,
+    skip_history: bool,
+    budgeted: bool,
+    require_saving: bool,
+}
 
 struct Action {
     seq: u32,
@@ -56,11 +77,13 @@ struct Action {
     selected: Vec<Rule>,
 }
 
-#[derive(Serialize)]
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "ArchiveProblem"))]
+#[derive(Serialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum Problem {
     Mismatch,
     Invalid(u64),
+    InvalidMedia(u64),
     Conflict,
 }
 
@@ -129,7 +152,7 @@ impl Plan {
         })
     }
 
-    pub fn check(&mut self, rows: Vec<Candidate>) -> Result<Vec<(u32, bool)>, Problem> {
+    pub fn check(&mut self, rows: Vec<Candidate>) -> Result<Vec<Operation>, Problem> {
         let mut choices = Vec::new();
         for Candidate(bounds, choice) in rows {
             let [Some(seq), Some(start), Some(end), Some(tail), Some(size)] =
@@ -151,25 +174,51 @@ impl Plan {
             }
             self.previous = tail;
             self.seen += 1;
-            let Some(Choice(line, allowed, rules)) = choice else {
+            let Some(Choice(line, allowed, rules, keep, media)) = choice else {
                 continue;
             };
             if rules.is_empty() {
                 continue;
             }
-            let mut selected = Vec::with_capacity(rules.len());
+            let mut selected = Vec::with_capacity(rules.len().min(super::ORDER.len()));
             for value in rules {
                 let rule = Rule::deserialize(value).map_err(|_| Problem::Invalid(line))?;
                 if !allowed.contains(&rule) {
                     return Err(Problem::Invalid(line));
                 }
-                selected.push(rule);
+                if !selected.contains(&rule) {
+                    selected.push(rule);
+                }
             }
             let drop = selected.iter().any(|r| r.deletes_record());
             if drop && selected.len() != 1 {
                 return Err(Problem::Conflict);
             }
-            choices.push((seq as u32, drop));
+            let retained = keep
+                .map(|values| {
+                    values
+                        .into_iter()
+                        .map(|value| {
+                            value
+                                .as_u64()
+                                .and_then(|i| usize::try_from(i).ok())
+                                .filter(|&i| i < media)
+                                .ok_or(Problem::InvalidMedia(line))
+                        })
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .transpose()?;
+            let skip_history = selected.contains(&Rule::CompactionHistory)
+                && retained.as_ref().is_none_or(Vec::is_empty);
+            choices.push(Operation {
+                seq: seq as u32,
+                drop,
+                actions: selected.clone(),
+                retained,
+                skip_history,
+                budgeted: selected.contains(&Rule::ToolOutputs),
+                require_saving: selected == [Rule::ToolOutputs],
+            });
             self.selected.push(Action {
                 seq: seq as u32,
                 start,

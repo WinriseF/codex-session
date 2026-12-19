@@ -69,6 +69,8 @@ fn main() {
     api.visit::<core::audit::archive::Effect>();
     api.visit::<core::audit::archive::Output>();
     api.visit::<core::audit::archive::plan::Export>();
+    api.visit::<core::audit::archive::plan::Operation>();
+    api.visit::<core::audit::archive::plan::Problem>();
     api.visit::<core::audit::pricing::Estimate>();
     api.visit::<core::audit::pricing::Bucket>();
     api.visit::<core::audit::pricing::Row>();

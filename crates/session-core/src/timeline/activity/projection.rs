@@ -4,6 +4,29 @@ use super::{Event, Kind, bindings::Decoded};
 use crate::{Location, Record, reader::FieldValue};
 use serde::{Deserialize, Serialize};
 
+fn handle(input: &serde_json::Value) -> Option<String> {
+    if let Some(raw) = input.as_str() {
+        return crate::audit::results::argument_handle(raw);
+    }
+    for (prefix, key, alias) in [
+        ("session", "session_id", "sessionId"),
+        ("cell", "cell_id", "cellId"),
+    ] {
+        let id = if input[key].is_null() {
+            &input[alias]
+        } else {
+            &input[key]
+        };
+        if let Some(s) = id.as_str().filter(|s| !s.is_empty()) {
+            return Some(format!("{prefix}:{s}"));
+        }
+        if let Some(n) = id.as_f64() {
+            return Some(format!("{prefix}:{}", crate::audit::document::number(n)));
+        }
+    }
+    None
+}
+
 fn off(v: &bool) -> bool {
     !*v
 }
@@ -237,7 +260,7 @@ impl Event {
             && (host.exec.is_none() || !value.is_string())
         {
             if let Some(target) = self.calls.first_mut() {
-                target.1 = super::legacy::handle(value);
+                target.1 = handle(value);
             }
             host.input = None;
         }

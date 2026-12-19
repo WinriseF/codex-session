@@ -7,7 +7,6 @@ export type {
   TimelineFileResult,
   TimelineFileReport
 } from './timeline-batch.js'
-import type { Alias } from './exec.js'
 import { filter as baseFilter, key, page } from './database.js'
 import { bind, limit, loadModule, type DetailJob } from './wasm.js'
 import { check, combineSignals, createScheduler, pump } from './input.js'
@@ -17,7 +16,6 @@ import {
   type Options,
   type Summary,
   type WasmSource,
-  type Location,
   type PageOptions,
   type DatabaseSource,
   type ManyOptions,
@@ -69,10 +67,8 @@ export interface TimelineImport {
 export interface TimelineMetrics extends Omit<Native.TimelineMetrics, 'daily'> {
   daily: Omit<Native.TimelineBucket, 'lastUsedAt'>[]
 }
-type Row = { source: Location; timestamp?: string; kind: string; payload: Record<string, unknown> }
 const object = (v: unknown): Record<string, unknown> =>
   v && typeof v === 'object' ? (v as Record<string, unknown>) : {}
-const text = (v: unknown) => (typeof v === 'string' ? v : undefined)
 function instant(s?: string) {
   const n = s ? Date.parse(s) : NaN
   return Number.isFinite(n) ? n : undefined
@@ -91,103 +87,12 @@ function handle(value: unknown) {
   const obj = object(v)
   return identifier(obj, 'session') ?? identifier(obj, 'cell')
 }
-type Decode = (
-  source: string,
-  id: string,
-  sequence: number
-) => { calls: readonly ToolCall[]; toolFree?: boolean; partial?: boolean; sessionAlias?: Alias } | undefined
-type Coverage = Pick<TimelineAnalysis, 'truncatedFields' | 'execCount' | 'opaqueExecs' | 'partialExecs'>
-type Legacy = ReturnType<typeof bind>['timeline']
-// Only dates outside the native parser and unresolved calls need a host
-// patch. Legacy binaries also request printed-handle resolution.
 type HostRow = {
-  source?: Location
   timestamp?: string
   start?: string
   call?: string
   exec?: number
-  memo?: boolean
-  literal?: boolean
   input?: unknown
-  result?: boolean
-  duration?: number
-  truncated?: boolean
-  printed?: string[]
-  tail?: string
-  numeric?: boolean
-  canRun?: boolean
-  invalidId?: boolean
-}
-function activityPatch(
-  row: HostRow,
-  decode: Decode,
-  stats: Coverage,
-  decoder?: import('./exec.js').ExecDecoder,
-  legacy?: Legacy
-) {
-  const at = instant(row.start) ?? instant(row.timestamp)
-  if (row.truncated) stats.truncatedFields++
-  if (row.result) {
-    const alias = legacy && row.call ? decoder?.takeAlias(row.call) : undefined
-    const [printed, sessions] =
-      legacy && (row.printed || (row.tail && alias))
-        ? legacy<[string | null, string[] | null]>({
-            legacyHeaders: {
-              printed: row.printed,
-              tail: row.tail,
-              alias,
-              numeric: row.numeric,
-              invalidId: row.invalidId
-            }
-          })
-        : []
-    const id = printed
-    return id || sessions ? [at, null, id || null, sessions, !!row.canRun] : [at]
-  }
-  if (row.exec !== undefined) {
-    stats.execCount++
-    if (row.literal) {
-      decoder?.takeAlias(row.call ?? String(row.exec))
-      return [at]
-    }
-    if (!legacy && decoder && typeof row.input === 'string') {
-      decoder.project(row.input, row.exec)
-      return [at]
-    }
-    const batch =
-      typeof row.input === 'string' ? decode(row.input, row.call ?? String(row.exec), row.exec) : undefined
-    if (batch?.calls.length) {
-      if (batch.partial) stats.partialExecs++
-      const linked = batch.calls.map((c) => [c.name, handle(c.input)])
-      return [at, linked]
-    }
-    if (!batch?.toolFree) stats.opaqueExecs++
-  }
-  const link = row.input === undefined ? undefined : handle(row.input)
-  return link ? [at, null, link] : [at]
-}
-
-// Compatibility adapter for a caller-supplied pre-projection WASM module.
-function evidence(row: Row, decode: Decode, stats: Coverage, decoder?: import('./exec.js').ExecDecoder) {
-  const { payload: p, kind, source, timestamp } = row
-  const sub = text(p.type)
-  const call = text(p.call_id) ?? text(p.id)
-  const alias = call && sub?.endsWith('_output') ? decoder?.takeAlias(call) : undefined
-  const at =
-    (kind === 'event_msg' && sub === 'task_started' ? instant(text(p.started_at)) : undefined) ??
-    instant(timestamp)
-  let calls
-  if (kind === 'response_item' && sub === 'custom_tool_call' && text(p.name)?.toLowerCase() === 'exec') {
-    stats.execCount++
-    const input = p.arguments ?? p.input ?? p.params
-    const batch =
-      typeof input === 'string' ? decode(input, call ?? String(source.sequence), source.sequence) : undefined
-    if (batch?.calls.length) {
-      if (batch.partial) stats.partialExecs++
-      calls = batch.calls.map((c) => [c.name, handle(c.input)])
-    } else if (!batch?.toolFree) stats.opaqueExecs++
-  }
-  return { source, kind, payload: p, alias, at, calls }
 }
 
 // The host owns its local calendar and custom callbacks. Keep their
@@ -324,74 +229,58 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
     let offset = 0,
       size = 0,
       published = false,
-      active = false,
-      weight = 0
+      active = false
     const controller = new AbortController()
-    const events: string[] = []
-    // One-shot readers own the staging instance. Live tails must still be
-    // able to undo the last provisional record and replay earlier evidence.
-    const nativeEvents = exports.has('begin_activity_v1')
-    const compat = legacyModule ? bind(legacyModule, {}, 'database') : undefined
+    // Older readers own the input and ledger. Send their raw output pages
+    // straight to the current activity engine, including provisional rows.
+    let compat = legacyModule ? bind(legacyModule, {}, 'database') : undefined
+    let decoder: import('./exec.js').ExecDecoder | undefined
     const patches: unknown[][] = []
     function flush() {
       if (patches.length) {
-        parser!.timeline({ patch: patches })
+        ;(compat ?? parser!).timeline({ patch: patches })
         patches.length = 0
       }
     }
-    const nativeSteps = exports.has('next_activity_steps_v1')
-    const stage = !live && exports.has('timeline_v2')
-    let staged = 0
-    let decoder: import('./exec.js').ExecDecoder | undefined
-    const decode = (source: string, id: string, sequence: number) => {
-      if (options.decodeExec) return { calls: options.decodeExec(source, id) }
-      return decoder?.decode(source, id)
-    }
-    const stats = { truncatedFields: 0, execCount: 0, opaqueExecs: 0, partialExecs: 0 }
-    const inputs: ReturnType<typeof evidence>[] = []
-    function projectLegacy() {
-      if (!inputs.length) return
-      const [projected, truncated] = compat!.timeline<[string[], number]>({ legacy: inputs })
-      inputs.length = 0
-      stats.truncatedFields += truncated
-      for (const encoded of projected) {
-        weight += encoded.length
-        if (weight > 48 * 1024 ** 2) throw new SessionError('RESOURCE_LIMIT')
-        if (stage && events.length === 1024) {
-          parser!.eventPage(events)
-          staged += events.length
-          events.length = 0
+    function handleHost(row: unknown) {
+      const { timestamp, start, exec, input, call } = row as HostRow
+      const at = instant(start) ?? instant(timestamp)
+      let calls
+      if (exec !== undefined && typeof input === 'string') {
+        if (decoder) decoder.project(input, exec)
+        else if (options.decodeExec) {
+          const batch = options.decodeExec(input, call ?? String(exec))
+          if (batch.length) calls = batch.map((c) => [c.name, handle(c.input)])
         }
-        events.push(encoded)
       }
-      if (staged + events.length > 250000) throw new SessionError('RESOURCE_LIMIT')
+      patches.push(calls ? [at, calls] : [at])
+      if (patches.length >= 1024) flush()
+    }
+    function projectLegacy(data: Uint8Array, snapshot: boolean, steps: boolean) {
+      if (steps) {
+        const times = compat!.legacyPage<[number, string][]>(data, 4)
+        if (times) compat!.timeline({ legacyTimes: times.map(([i, t]) => [i, instant(t)]) })
+        return
+      }
+      const flags = Number(!!Decoder) | (snapshot ? 2 : 0)
+      for (const row of compat!.legacyPage<HostRow[]>(data, flags) ?? []) handleHost(row)
     }
     let parser: ReturnType<typeof bind> | undefined = bind(
       module,
       opts,
       'events',
-      (row) => {
-        if (nativeEvents) {
-          patches.push(activityPatch(row as HostRow, decode, stats, decoder, compat?.timeline))
-          if (patches.length >= 1024) flush()
-          return
-        }
-        inputs.push(evidence(row as Row, decode, stats, decoder))
-        if (inputs.length >= 32) projectLegacy()
-      },
-      detail?.consume
+      handleHost,
+      detail?.consume,
+      compat ? projectLegacy : undefined
     )
     detail?.connect(parser)
     parser.configureActivity?.(+!!Decoder)
-    if (Decoder) {
-      decoder = new Decoder(compat ?? parser, false, false, !!compat, !!compat)
-    }
+    if (Decoder) decoder = new Decoder(compat ?? parser, false)
     function release() {
       parser = undefined
+      compat = undefined
       decoder = undefined
       patches.length = 0
-      events.length = 0
-      inputs.length = 0
       life.signal.removeEventListener('abort', release)
     }
     if (live) life.signal.addEventListener('abort', release, { once: true })
@@ -419,14 +308,9 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
             throw new SessionError('WASM_RUNTIME')
           // Snapshot may provisionally finish an unterminated line. Its
           // evidence participates in this answer only, never the next suffix.
-          projectLegacy()
-          const count = events.length,
-            priorWeight = weight,
-            prior = { ...stats }
           const saved = decoder
           if (live) decoder = decoder?.fork()
           const summary = reader.feed(undefined, live)
-          projectLegacy()
           decoder = saved
           if (live && !summary) {
             // Appending to the first unterminated record can invalidate the
@@ -460,36 +344,13 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
             }
           callbacks.onProgress?.(summary.bytesRead)
           check(signal)
-          const samples = nativeSteps
-            ? undefined
-            : steps.map((s) => ({
-                sequence: s.sourceRef.sequence,
-                turn: s.turnId,
-                at: instant(s.timestamp ?? undefined),
-                cwd: s.cwd,
-                model: s.model,
-                reasoning: s.usage.reasoningOutput,
-                output: s.usage.output
-              }))
           if (!store) throw new SessionError('DISPOSED')
-          if (nativeEvents) flush()
-          const analysis = nativeEvents
-            ? reader.timeline<Native.TimelineAnalysis>({ complete: { detail: !!detail, live } })
-            : (stage || nativeSteps ? reader : store).analyzeEvents<Native.TimelineAnalysis>(
-                events,
-                samples,
-                !!detail
-              )
-          const answer = {
-            ...analysis,
-            ...(compat ? stats : {}),
-            summary,
-            sizeBytes: size + scheduler.sourceBytes
-          }
+          flush()
+          const analysis = (compat ?? reader).timeline<Native.TimelineAnalysis>({
+            complete: { detail: !!detail, live }
+          })
+          const answer = { ...analysis, summary, sizeBytes: size + scheduler.sourceBytes }
           if (live) {
-            events.length = count
-            weight = priorWeight
-            Object.assign(stats, prior)
             insert(timelineFile(opts.sourceId!, answer), signal)
             published = true
           }

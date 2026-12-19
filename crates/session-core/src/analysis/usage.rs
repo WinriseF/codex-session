@@ -67,7 +67,7 @@ impl Counts {
 }
 
 #[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Step {
     pub source_ref: Location,

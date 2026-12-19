@@ -36,7 +36,7 @@ interface Binding {
   fingerprint_v1?(len: number): bigint
   begin_headers_v3?(compaction: number): number
   history_page_v1?(): number
-  begin_detail?(samples: number, diagnostics: number): number
+  legacy_page_v1?(len: number, first: number, last: number, flags: number): number
   literal_calls_v1?(len: number): number
   configure_activity_v2?(literals: number): void
   begin_activity_v1?(samples: number, diagnostics: number, detail: number): number
@@ -221,7 +221,8 @@ export function bind(
   options: Options,
   mode: 'index' | 'inspect' | 'summary' | 'tail' | 'database' | 'events' | 'headers' | 'compaction',
   onEvent?: (row: unknown) => void,
-  detail?: DetailPage
+  detail?: DetailPage,
+  legacy?: (data: Uint8Array, snapshot: boolean, steps: boolean) => void
 ) {
   const wasm = new WebAssembly.Instance(module).exports as unknown as Binding
   const capacity = wasm.capacity()
@@ -234,12 +235,9 @@ export function bind(
       return wasm.begin_headers_v3(+(mode === 'compaction'))
     }
     if (mode === 'events') {
-      if (wasm.begin_activity_v1) return wasm.begin_activity_v1(maxSamples, maxDiagnostics, Number(!!detail))
-      if (!wasm.begin_events || !wasm.begin_v2) throw new SessionError('WASM_INIT')
-      if (detail) {
-        if (!wasm.begin_detail) throw new SessionError('WASM_INIT')
-        return wasm.begin_detail(maxSamples, maxDiagnostics)
-      }
+      if (!legacy && wasm.begin_activity_v1)
+        return wasm.begin_activity_v1(maxSamples, maxDiagnostics, Number(!!detail))
+      if (!legacy || !wasm.begin_events || !wasm.begin_v2 || detail) throw new SessionError('WASM_INIT')
       return wasm.begin_events(maxSamples, maxDiagnostics)
     }
     if (mode === 'inspect') {
@@ -310,12 +308,16 @@ export function bind(
         for (const row of rows) if (row.activity || !detail || Object.hasOwn(row, 'payload')) onEvent!(row)
       }
       if (data) {
-        if (length || detail) emit(readResult<DetailRow[]>(length) ?? [])
+        if (legacy) {
+          if (length) legacy(new Uint8Array(wasm.memory.buffer, wasm.output(), length), false, false)
+        } else if (length || detail) emit(readResult<DetailRow[]>(length) ?? [])
         return
       }
       const summary = readResult<Summary & { events?: DetailRow[] }>(length)
       if (!summary) return
-      emit(summary.events ?? [])
+      if (legacy) {
+        if (summary.events?.length) legacy(encoder.encode(JSON.stringify(summary.events)), snapshot, false)
+      } else emit(summary.events ?? [])
       delete summary.events
       return summary
     }
@@ -343,15 +345,14 @@ export function bind(
     readResult(wasm.begin_trace(bytes.length, limit(max, 100000)))
   }
   function stepPage<T>(previous: T[] | undefined, stamp: (value: T) => string | null): T[] | undefined {
-    if (mode === 'events' && wasm.next_activity_steps_v1) {
+    if (mode === 'events' && !legacy && wasm.next_activity_steps_v1) {
       if (previous) {
         if (previous.length * 8 > capacity) throw new SessionError('RESOURCE_LIMIT')
         const data = new DataView(wasm.memory.buffer, ptr, previous.length * 8)
-        const sparse = !!wasm.configure_activity_v2
-        const count = sparse ? data.getUint32(0, true) : previous.length
+        const count = data.getUint32(0, true)
         if (count > previous.length) throw new SessionError('WASM_RUNTIME')
         for (let i = 0; i < count; i++) {
-          const index = sparse ? data.getUint32(i * 8 + 4, true) : i
+          const index = data.getUint32(i * 8 + 4, true)
           if (index >= previous.length) throw new SessionError('WASM_RUNTIME')
           const t = stamp(previous[index])
           data.setFloat64(i * 8, t ? Date.parse(t) : NaN, true)
@@ -359,7 +360,11 @@ export function bind(
       }
       return readResult<T[]>(wasm.next_activity_steps_v1(previous?.length ?? 0))
     }
-    if (wasm.begin_v2) return readResult<T[]>(wasm.next_steps!())
+    if (wasm.begin_v2) {
+      const length = wasm.next_steps!()
+      if (legacy && length > 0) legacy(new Uint8Array(wasm.memory.buffer, wasm.output(), length), false, true)
+      return readResult<T[]>(length)
+    }
   }
   function command<T>(value: unknown): T {
     const bytes = encoder.encode(JSON.stringify(value))
@@ -369,7 +374,7 @@ export function bind(
   }
   // Reacquire the view after every call because WASM may grow memory.
   // Even an empty search field needs a final page to mark its boundary.
-  function writePages(text: string, entry: PageWriter, start = true, end = true) {
+  function writePages(text: string, entry: PageWriter) {
     let pos = 0
     for (;;) {
       const page = new Uint8Array(wasm.memory.buffer, ptr, capacity)
@@ -377,7 +382,7 @@ export function bind(
       if (!read && pos < text.length) throw new SessionError('WASM_INIT')
       const first = pos === 0
       pos += read
-      const length = entry(written, Number(start && first), Number(end && pos === text.length))
+      const length = entry(written, Number(first), Number(pos === text.length))
       if (length < 0 || pos === text.length) return length
     }
   }
@@ -463,30 +468,6 @@ export function bind(
   const timelineEntry = wasm.timeline_v2 ?? wasm.timeline_v1
   const timeline = <T>(message: unknown) => send<T>(timelineEntry, JSON.stringify(message))
   const audit = <T>(message: unknown) => send<T>(wasm.audit_v1, JSON.stringify(message))
-  // Send complete JSON tokens so mixed Unicode doesn't widen a whole session
-  // into one UTF-16 string. Only the final page may commit the command.
-  function analyzeEvents<T>(events: string[], samples: unknown[] | undefined, detail = false) {
-    const entry = timelineEntry
-    if (!entry) throw new SessionError('WASM_INIT')
-    const prefix = '{"analyze":{"detail":' + detail + ',"events":['
-    const batch = 1024
-    if (!samples && events.length <= batch) return send<T>(entry, prefix + events.join(',') + ']}}')
-    if (events.length <= batch && samples && samples.length <= batch)
-      return send<T>(entry, prefix + events.join(',') + '],"samples":' + JSON.stringify(samples) + '}}')
-    const fragment = (text: string, first = false) => {
-      const result = writePages(text, entry, first, false)
-      if (result < 0) readResult(result)
-    }
-    fragment(prefix, true)
-    for (let i = 0; i < events.length; i += batch)
-      fragment((i ? ',' : '') + events.slice(i, i + batch).join(','))
-    if (samples) {
-      fragment('],"samples":[')
-      for (let i = 0; i < samples.length; i += batch)
-        fragment((i ? ',' : '') + JSON.stringify(samples.slice(i, i + batch)).slice(1, -1))
-    }
-    return readResult<T>(writePages(']}}', entry, false, true)) as T
-  }
   return {
     capacity,
     literalCalls,
@@ -509,8 +490,11 @@ export function bind(
     audit,
     detailBody,
     directoryPage,
-    analyzeEvents,
-    eventPage: (events: string[]) => send<void>(wasm.timeline_v2, '{"eventPage":[' + events.join(',') + ']}'),
+    legacyPage<T>(data: Uint8Array, flags: number) {
+      const entry = wasm.legacy_page_v1
+      if (!entry) throw new SessionError('WASM_INIT')
+      return binary<T>(data, (n, f, l) => entry(n, f, l, flags))
+    },
     archive,
     media,
     mediaText,

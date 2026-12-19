@@ -1208,3 +1208,41 @@ test('flat snapshots retain grouping callback order, clamp visible output and re
     db.dispose()
   }
 })
+
+test('older reader protocol shares activity, sparse dates and provisional replay with the current SDK', async () => {
+  const { readFileSync } = await import('node:fs')
+  // Hide the opt-in export without keeping a second binary in the repo.
+  const wasm = readFileSync(new URL('../dist/session.wasm', import.meta.url))
+  const index = wasm.indexOf('configure_activity_v2')
+  assert.ok(index >= 0)
+  wasm.write('configure_activity_v0', index)
+  assert.ok(
+    !WebAssembly.Module.exports(new WebAssembly.Module(wasm)).some((e) => e.name === 'configure_activity_v2')
+  )
+  const original = await createTimeline()
+  const adapter = await createTimeline({ wasm })
+  const tail = adapter.follow('s')
+  const time = 'Thu, 01 Jan 2026 00:00:01 GMT'
+  const raw = bytes(
+    context(),
+    execRow('a', 'const cmd = "echo" + " check"; text(await tools.exec_command({cmd}))'),
+    result(3, 'a', { session_id: 123 }),
+    call(4, 'b', 'write_stdin', '{"session_id":123}'),
+    ...Array.from({ length: 300 }, (_, i) => step(i + 5).replace(stamp(i + 5), time)),
+    execRow('c', 'text(await tools.read_file({path:"x"}))')
+  )
+  try {
+    assert.deepEqual(await tail.append(0, raw), await original.analyze(raw, { sourceId: 's' }))
+    const suffix = bytes('bad', step(1400))
+    const all = Buffer.concat([raw, suffix])
+    const final = await original.analyze(all, { sourceId: 's' })
+    assert.deepEqual(await tail.append(raw.length, suffix), final)
+    assert.deepEqual(await adapter.analyze(all, { sourceId: 's' }), final)
+    original.put(timelineFile('s', final))
+    assert.deepEqual(adapter.query(), original.query())
+  } finally {
+    tail.dispose()
+    adapter.dispose()
+    original.dispose()
+  }
+})

@@ -13,8 +13,7 @@ use std::cell::RefCell;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum Command {
-    Legacy(Vec<codex_session_core::timeline::activity::legacy::Row>),
-    LegacyHeaders(codex_session_core::timeline::activity::legacy::Headers),
+    LegacyTimes(Vec<(usize, Option<i64>)>),
     EventPage(Vec<Event>),
     Patch(Vec<Patch>),
     Complete {
@@ -80,19 +79,18 @@ pub extern "C" fn timeline_v2(len: usize, first: bool, last: bool) -> i32 {
             };
             let out = &mut bridge.output;
             match cmd {
-                Command::Legacy(rows) => {
-                    let mut truncated = 0;
-                    let events: Vec<_> = rows
-                        .into_iter()
-                        .filter_map(|row| {
-                            let (event, cut) = row.project()?;
-                            truncated += usize::from(cut);
-                            Some(serde_json::to_string(&event).expect("serializable legacy event"))
-                        })
-                        .collect();
-                    write_json(out, &(events, truncated))
+                Command::LegacyTimes(times) => {
+                    for (index, ms) in times {
+                        if ms.is_some_and(|v| v.unsigned_abs() > 8_640_000_000_000_000) {
+                            return Err(Error::Limit);
+                        }
+                        bridge
+                            .activity
+                            .get_mut(index)
+                            .ok_or(Error::Limit)?
+                            .set_timestamp(ms)
+                    }
                 }
-                Command::LegacyHeaders(fields) => write_json(out, &fields.resolve()),
                 Command::Patch(patches) => bridge.log.patch(patches)?,
                 Command::Complete { detail, live } => {
                     if bridge.timed != bridge.activity.len() || bridge.steps.len() != 0 {
@@ -181,6 +179,67 @@ pub extern "C" fn timeline_v2(len: usize, first: bool, last: bool) -> i32 {
                 }
                 Command::Remove(id) => write_json(out, &state.store.remove(&id)),
                 Command::Clear => state.store = Timeline::default(),
+            }
+            Ok(())
+        })
+    })
+}
+
+// Forward the projected JSON from an older reader directly from one linear
+// memory to the other. Only unresolved scripts or timestamps go through JS.
+#[unsafe(no_mangle)]
+pub extern "C" fn legacy_page_v1(len: usize, first: bool, last: bool, flags: u32) -> i32 {
+    respond(|bridge| {
+        STATE.with_borrow_mut(|state| {
+            if flags == 4 {
+                let Some((steps, _)) = super::receive::<Vec<codex_session_core::Step>>(
+                    bridge,
+                    &mut state.pending,
+                    len,
+                    first,
+                    last,
+                )?
+                else {
+                    return Ok(());
+                };
+                if bridge.activity.len() + steps.len() > 100_000 {
+                    return Err(Error::Limit);
+                }
+                let mut missing = Vec::new();
+                for step in steps {
+                    let sample = Sample::from(&step);
+                    if sample.missing_timestamp()
+                        && let Some(t) = step.timestamp
+                    {
+                        missing.push((bridge.activity.len(), t));
+                    }
+                    bridge.activity.push(sample);
+                }
+                bridge.timed = bridge.activity.len();
+                if !missing.is_empty() {
+                    write_json(&mut bridge.output, &missing)
+                }
+            } else {
+                let Some((rows, _)) = super::receive::<
+                    Vec<codex_session_core::timeline::activity::legacy::Row>,
+                >(
+                    bridge, &mut state.pending, len, first, last
+                )?
+                else {
+                    return Ok(());
+                };
+                let mut events = Vec::with_capacity(rows.len());
+                let mut host = Vec::new();
+                for row in rows {
+                    if let Some((event, patch)) = row.project(flags & 1 != 0) {
+                        events.push(event);
+                        host.extend(patch);
+                    }
+                }
+                bridge.log.append(events, flags & 2 != 0)?;
+                if !host.is_empty() {
+                    write_json(&mut bridge.output, &host)
+                }
             }
             Ok(())
         })

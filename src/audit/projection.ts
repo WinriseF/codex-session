@@ -44,7 +44,7 @@ export function detailCollector(max = 64 * 1024 ** 2, snapshot?: Blob[]) {
   const job: DetailJob = {
     connect(reader) {
       engine = reader
-      exec = new ExecDecoder(reader, true, false, false)
+      exec = new ExecDecoder(reader)
       reader.audit({ detail: { start: max } })
     },
     consume(page, rows, historyPage) {

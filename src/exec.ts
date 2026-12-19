@@ -173,33 +173,16 @@ function restore(site: Pick<Site, 'input' | 'special'>) {
 /** @internal Per-input decoder. A fork can query prior stores without committing writes. */
 export class ExecDecoder {
   private page?: Uint8Array
-  private aliases = new Map<string, Alias>()
   constructor(
     private engine: Engine,
     private diagnostics = true,
     private provisional = false,
-    private fast = true,
-    private trackAliases = false
+    private fast = true
   ) {}
   fork() {
-    const copy = new ExecDecoder(this.engine, this.diagnostics, true, this.fast, this.trackAliases)
-    copy.aliases = new Map(this.aliases)
-    return copy
-  }
-  takeAlias(id: string) {
-    const alias = this.aliases.get(id)
-    this.aliases.delete(id)
-    return alias
+    return new ExecDecoder(this.engine, this.diagnostics, true, this.fast)
   }
   decode(source: string, id: string): ExecDecodeResult {
-    const result = this.read(source, id)
-    if (!this.trackAliases) return result
-    if (result.sessionAlias && id.length <= 256 && this.aliases.size < 128)
-      this.aliases.set(id, result.sessionAlias)
-    else this.aliases.delete(id)
-    return result
-  }
-  private read(source: string, id: string): ExecDecodeResult {
     const direct = this.fast && this.engine.literalCalls(source)
     if (direct)
       return {

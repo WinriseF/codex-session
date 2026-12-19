@@ -52,12 +52,17 @@ pub struct Record {
 }
 
 impl Record {
-    pub(crate) fn projected(location: Location, kind: String, payload: Value) -> Self {
+    pub(crate) fn projected(
+        location: Location,
+        kind: String,
+        timestamp: Option<String>,
+        payload: Value,
+    ) -> Self {
         Self {
             location,
             kind: Some(kind),
             diagnostic: None,
-            timestamp: None,
+            timestamp,
             history: None,
             media_ranges: vec![],
             fields: FieldValue::projected(payload, selection::Scope::Payload),

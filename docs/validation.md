@@ -6,6 +6,10 @@
 
 [15 项计算职责](migration.md)按功能列出对应测试。下表 A01–A14 是跨功能的边界用例。安装包测试还在浏览器 Worker 中以同一份合成样本核对单文件活动、筛选比率、重复搜索分页接口、精简候选及跨文件图片复用。搜索索引的跨页、取消和释放由 audit.test.mjs 单独验证。
 
+## 原生与 WASM 对照
+
+[原生读取说明](native.md)列出了显式本地验证命令、计时边界及内存口径。单元用例覆盖逐字节输入、多帧压缩、尾行、取消、损坏末帧和压缩前后的位置。对照脚本不写入真实会话。
+
 ## 摘要解析速度与峰值内存
 
 2026-12-18 在 Apple M6 上复测 [SDK v0.2.0](https://github.com/WinriseF/codex-session/tree/ce3671c5d8d46cbbce8e8f677ba55fbab16eebe6) 和[迁移前的 TypeScript 解析器](https://github.com/WinriseF/2025-blog-public/tree/6e4cc131498edea36d2181e00b0c95b8969329ea/src/lib/codex-session)。两组测试使用合成 JSONL，分别测量内存文件的摘要解析速度和读取含内嵌图片的磁盘文件时的进程峰值内存。

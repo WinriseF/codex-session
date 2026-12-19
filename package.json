@@ -50,6 +50,7 @@
     "test": "cargo test --locked && npm run build && node --test tests/*.test.mjs",
     "bench:real": "node scripts/bench-real.mjs",
     "test:worker:real": "node scripts/check-worker-real.mjs",
+    "test:native:real": "node scripts/check-native.mjs",
     "test:real": "node scripts/check-real.mjs",
     "test:large": "node scripts/check-large.mjs",
     "stats:source": "node scripts/source-stats.mjs",

@@ -20,6 +20,7 @@
 - Generate shared TypeScript declarations directly from Rust models at build time. Add public contract comparisons and reproducible production source counts.
 - Reconcile usage and pricing by page in Rust. Keep token counts but leave grouped steps unpriced when recorded totals are missing or lower than the known steps.
 - Keep decoded calls and process IDs on the reader instance. Share script coverage with the timeline and return only stored helper inputs needed for detail inspection.
+- Add a workspace-only native Rust adapter for bounded JSONL, Gzip and Zstd streams with progress, cancellation, summaries and timeline evidence. Share the same event log as the browser reader.
 - Add opt-in local reconciliation and move synthetic parser regressions to the SDK.
 
 ## 0.2.0 · 2026-12-18

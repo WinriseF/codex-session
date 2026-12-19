@@ -4,6 +4,8 @@
 
 Read Codex rollout JSONL locally in Node.js or a desktop browser Worker. Reconcile token counters, locate records by byte range and query many sessions without reopening files. Rust handles the core calculations. One ESM package includes the session engine, TypeScript declarations, Acorn and on-demand WASM for Zstandard, shell grammars and image analysis. No separate runtime packages are needed.
 
+Rust applications can use the [native streaming reader](docs/native.md) from this workspace for JSONL, Gzip and Zstd inputs.
+
 ## Installation
 
 ```sh

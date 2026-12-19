@@ -1,5 +1,7 @@
 //! Correlate evidence by source order. Timestamps affect intervals, never pairing.
 mod bindings;
+mod log;
+pub use log::Log;
 pub mod legacy;
 pub use bindings::Bindings;
 pub(crate) mod output;

@@ -1,6 +1,10 @@
 mod decoder;
+#[cfg(not(target_arch = "wasm32"))]
+mod stream;
 use decoder::{Decoder, Failure};
 use std::cell::RefCell;
+#[cfg(not(target_arch = "wasm32"))]
+pub use stream::ZstdReader;
 
 thread_local! {
     static DECODER: RefCell<Decoder> = RefCell::new(Decoder::default());

@@ -4,6 +4,8 @@
 
 在 Node.js 或桌面浏览器 Worker 中本地分析 Codex 会话。按字节定位记录，核对新旧格式的 Token 用量，导入一次后反复筛选多份会话。Rust 负责核心计算。一个 ESM 包提供会话引擎、TypeScript 声明、Acorn，以及按需加载的 Zstandard、Shell 与图片分析 WASM，无需另装运行时依赖。
 
+Rust 宿主可以在 SDK 源码工作区直接使用[原生流式读取器](docs/native.md)，支持普通 JSONL、Gzip 和 Zstd。
+
 ## 安装
 
 ```sh

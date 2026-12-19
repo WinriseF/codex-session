@@ -1,0 +1,17 @@
+[package]
+name = "codex-session-native"
+version = "0.2.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+codex-session-core = { path = "../session-core" }
+codex-session-compression = { path = "../session-compression" }
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+sha2 = { version = "0.11.3", default-features = false }
+ryu-js = "1.0.4"

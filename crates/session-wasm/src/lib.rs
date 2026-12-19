@@ -33,7 +33,7 @@ struct Bridge {
     activity: Vec<codex_session_core::timeline::activity::Sample>,
     timed: usize,
     sparse: bool,
-    log: timeline::Activity,
+    log: codex_session_core::timeline::activity::Log,
     detail: Option<Box<detail::Task>>,
 }
 

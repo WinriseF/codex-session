@@ -1,0 +1,107 @@
+//! Drive the same evidence log used by the WASM binding. Parsing a tool
+//! declaration never invokes that tool. User-defined dates are opt-in.
+use crate::{Compression, Error, Options, Progress, input};
+use codex_session_core::{
+    Analyzer, Summary,
+    timeline::activity::{Analysis, Log, Sample, projection::Patch},
+};
+use serde::Serialize;
+use serde_json::Value;
+use std::{io::Read, ops::ControlFlow};
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub enum Tools {
+    /// Same policy as createTimeline({ decodeExec: false }).
+    Opaque,
+    /// Expand scripts only when the complete literal subset is recognized.
+    #[default]
+    Literals,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineAnalysis {
+    #[serde(flatten)]
+    pub activity: Analysis,
+    pub summary: Summary,
+    pub size_bytes: u64,
+}
+
+pub type DateParser<'a> = &'a dyn Fn(&str) -> Option<i64>;
+
+#[derive(Default)]
+pub struct ActivityReader<'a> {
+    pub tools: Tools,
+    pub options: Options,
+    /// Invoked only for timestamps outside the standard zoned ISO format.
+    /// An absent policy leaves ambiguous local timestamps unknown.
+    pub fallback: Option<DateParser<'a>>,
+}
+
+impl ActivityReader<'_> {
+    pub fn analyze<R: Read + Send>(
+        &self,
+        input: R,
+        format: Compression,
+    ) -> Result<TimelineAnalysis, Error> {
+        self.analyze_with(input, format, |_| ControlFlow::Continue(()))
+    }
+    fn time(&self, text: &str) -> Option<i64> {
+        if text.is_empty() {
+            return None;
+        }
+        self.fallback?(text).filter(|n| n.unsigned_abs() <= 8_640_000_000_000_000)
+    }
+    pub fn analyze_with<R: Read + Send>(
+        &self,
+        input: R,
+        format: Compression,
+        progress: impl FnMut(Progress) -> ControlFlow<()>,
+    ) -> Result<TimelineAnalysis, Error> {
+        self.options.validate()?;
+        let mut reader =
+            Analyzer::with_events(self.options.max_samples, self.options.max_diagnostics);
+        reader.enable_activity();
+        reader.configure_activity(self.tools != Tools::Opaque);
+        let mut log = Log::default();
+        let mut append = |events, rows: Vec<Value>| {
+            log.append(events, false)?;
+            let mut patches = Vec::with_capacity(rows.len());
+            for row in rows {
+                let at = row["start"]
+                    .as_str()
+                    .and_then(|s| self.time(s))
+                    .or_else(|| row["timestamp"].as_str().and_then(|s| self.time(s)));
+                patches.push(Patch::timestamp(at));
+            }
+            log.patch(patches)
+        };
+        let physical = input::read(input, format, &self.options, progress, |page| {
+            reader.push(page)?;
+            append(reader.take_activity(), reader.take_events())
+        })?;
+        let mut summary = reader.finish()?;
+        append(
+            std::mem::take(&mut summary.activity_events),
+            std::mem::take(&mut summary.events),
+        )?;
+        let samples = summary
+            .token_usage
+            .steps
+            .iter()
+            .map(|step| {
+                let mut sample = Sample::from(step);
+                if sample.missing_timestamp() {
+                    sample.set_timestamp(step.timestamp.as_deref().and_then(|s| self.time(s)))
+                }
+                sample
+            })
+            .collect();
+        let activity = log.complete(samples, false, false)?;
+        Ok(TimelineAnalysis {
+            activity,
+            summary,
+            size_bytes: physical.source_bytes,
+        })
+    }
+}

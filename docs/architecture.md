@@ -28,6 +28,7 @@
 | 层 | 当前职责 |
 | --- | --- |
 | `codex-session-core`（`crates/session-core`） | 原生 Rust 库，负责流式读取、元数据、Token 对账和诊断。可独立测试，不依赖浏览器、文件路径、系统时钟或网络 |
+| `codex-session-native`（`crates/session-native`） | 原生输入流、解压、进度与取消，复用同一核心的摘要和时间线事件日志。详见[原生接口](native.md) |
 | `codex-session-wasm`（`crates/session-wasm`） | 依赖核心库，编译成 `session.wasm`，负责实例状态、缓冲区、结果编码和错误转换 |
 | `codex-session-images` | 独立的 `images.wasm` 计算图片特征、可选 WebP 编码和逐像素复核。每次分析使用独立实例，原件归档不调用编解码器 |
 | `codex-session-compression` | 单独生成 `zstd.wasm`，Rust 通过 zstd-safe 调用 libzstd，解压、检查帧边界及校验和。每个实例保留 256 KiB 输入区和 128 KiB 输出区，窗口上限 8 MiB |

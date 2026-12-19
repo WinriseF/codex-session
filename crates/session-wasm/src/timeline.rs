@@ -3,7 +3,7 @@ use codex_session_core::{
     Error,
     timeline::{
         File, Filter, Order, Timeline,
-        activity::{Bindings, Event, Sample, analyze_mode, projection::Patch},
+        activity::{Event, Sample, analyze_mode, projection::Patch},
         import::Import,
     },
 };
@@ -41,104 +41,6 @@ enum Command {
     },
     Remove(String),
     Clear,
-}
-
-// Keep complete pages stable for live append. Only the last, provisional
-// record is rolled back following a snapshot.
-const PAGE: usize = 1024;
-const EVENT_BUDGET: usize = 48 << 20;
-#[derive(Default)]
-pub(super) struct Activity {
-    bindings: Bindings,
-    pages: Vec<Vec<Event>>,
-    count: usize,
-    patched: usize,
-    bytes: usize,
-    provisional: usize,
-}
-impl Activity {
-    pub(super) fn append(&mut self, events: Vec<Event>, provisional: bool) -> Result<(), Error> {
-        if self.count + events.len() > 250_000 {
-            return Err(Error::Limit);
-        }
-        if provisional {
-            self.provisional = events.len();
-        }
-        for event in events {
-            self.bytes += event.retained_bytes();
-            if self.bytes > EVENT_BUDGET {
-                return Err(Error::Limit);
-            }
-            if self.count.is_multiple_of(PAGE) {
-                self.pages.push(Vec::new())
-            }
-            self.pages.last_mut().unwrap().push(event);
-            self.count += 1;
-        }
-        Ok(())
-    }
-    /// A detail body arrives before the patch flush for its page. Find
-    /// the original physical record without assuming that every record
-    /// generated a timeline event (oversized projections can be absent).
-    pub(super) fn attach(&mut self, seq: u32, edit: impl FnOnce(&mut Event)) -> Result<(), Error> {
-        let seq = u64::from(seq);
-        let page = self
-            .pages
-            .partition_point(|p| p.last().is_some_and(|e| e.sequence() < seq));
-        let Some(rows) = self.pages.get_mut(page) else {
-            return Ok(());
-        };
-        let Ok(index) = rows.binary_search_by_key(&seq, Event::sequence) else {
-            return Ok(());
-        };
-        if page * PAGE + index < self.patched {
-            return Err(Error::Limit);
-        }
-        let event = &mut rows[index];
-        let before = event.retained_bytes();
-        edit(event);
-        self.bytes = self.bytes - before + event.retained_bytes();
-        if self.bytes > EVENT_BUDGET {
-            return Err(Error::Limit);
-        }
-        Ok(())
-    }
-
-    fn patch(&mut self, patches: Vec<Patch>) -> Result<(), Error> {
-        let mut patches = patches.into_iter();
-        while self.patched < self.count {
-            let event = &mut self.pages[self.patched / PAGE][self.patched % PAGE];
-            let retained = event.retained_bytes();
-            if event.needs_patch() {
-                let Some(patch) = patches.next() else {
-                    break;
-                };
-                event.patch(patch)?;
-            }
-            self.bindings
-                .apply(event, self.patched >= self.count - self.provisional);
-            self.bytes = self.bytes - retained + event.retained_bytes();
-            if self.bytes > EVENT_BUDGET {
-                return Err(Error::Limit);
-            }
-            self.patched += 1;
-        }
-        if patches.len() != 0 {
-            return Err(Error::Limit);
-        }
-        Ok(())
-    }
-    fn restore(&mut self) {
-        for _ in 0..std::mem::take(&mut self.provisional) {
-            let page = self.pages.last_mut().unwrap();
-            self.bytes -= page.pop().unwrap().retained_bytes();
-            self.count -= 1;
-            if page.is_empty() {
-                self.pages.pop();
-            }
-        }
-        self.patched = self.count;
-    }
 }
 
 #[derive(Default)]
@@ -193,24 +95,14 @@ pub extern "C" fn timeline_v2(len: usize, first: bool, last: bool) -> i32 {
                 Command::LegacyHeaders(fields) => write_json(out, &fields.resolve()),
                 Command::Patch(patches) => bridge.log.patch(patches)?,
                 Command::Complete { detail, live } => {
-                    bridge.log.patch(Vec::new())?;
-                    if bridge.log.count != bridge.log.patched
-                        || bridge.timed != bridge.activity.len()
-                        || bridge.steps.len() != 0
-                    {
+                    if bridge.timed != bridge.activity.len() || bridge.steps.len() != 0 {
                         return Err(Error::Limit);
                     }
                     bridge.timed = 0;
-                    let mut result = analyze_mode(
-                        &bridge.log.pages,
-                        std::mem::take(&mut bridge.activity),
-                        detail,
-                    )?;
-                    if live {
-                        bridge.log.restore()
-                    } else {
-                        bridge.log = Activity::default()
-                    }
+                    let mut result =
+                        bridge
+                            .log
+                            .complete(std::mem::take(&mut bridge.activity), detail, live)?;
                     if detail {
                         result.omit_executions();
                         if let Some(task) = &mut bridge.detail {

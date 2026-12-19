@@ -67,6 +67,13 @@ pub struct Patch(
     #[serde(default)] bool,
 );
 
+impl Patch {
+    /// A host may supplement nonstandard dates without changing any other evidence.
+    pub fn timestamp(at: Option<i64>) -> Self {
+        Self(at, None, None, None, false)
+    }
+}
+
 impl Event {
     pub fn project(row: &Record, detail: bool, literals: bool) -> Option<(Self, Host)> {
         use Kind::*;

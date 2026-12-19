@@ -84,6 +84,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "codex-session-native"
+version = "0.2.0"
+dependencies = [
+ "codex-session-compression",
+ "codex-session-core",
+ "flate2",
+ "ryu-js",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "codex-session-wasm"
 version = "0.2.0"
 dependencies = [

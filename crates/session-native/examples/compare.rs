@@ -1,0 +1,114 @@
+//! Opt-in local verifier. stdin contains explicit [path, length, encoding]
+//! tuples, never a directory. No record, text or file names reach stdout.
+use codex_session_native::{ActivityReader, Compression, Options, Tools, summarize};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::{
+    fs::File,
+    io::{self, Read, Write},
+    time::{Duration, Instant},
+};
+
+struct Json;
+impl serde_json::ser::Formatter for Json {
+    fn write_f64<W: ?Sized + Write>(&mut self, out: &mut W, n: f64) -> io::Result<()> {
+        out.write_all(ryu_js::Buffer::new().format(n).as_bytes())
+    }
+}
+struct Sink(Sha256);
+impl Write for Sink {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.0.update(data);
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+fn fingerprint(item: &impl Serialize) -> Result<String, serde_json::Error> {
+    let mut out = io::BufWriter::new(Sink(Sha256::new()));
+    item.serialize(&mut serde_json::Serializer::with_formatter(&mut out, Json))?;
+    out.flush().map_err(serde_json::Error::io)?;
+    use std::fmt::Write as _;
+    let mut text = String::with_capacity(64);
+    for byte in out.get_ref().0.clone().finalize() {
+        write!(&mut text, "{byte:02x}").unwrap();
+    }
+    Ok(text)
+}
+
+#[derive(Default, Serialize)]
+struct Stats {
+    digests: Vec<String>,
+    steps: usize,
+    decoded: u64,
+    records: u64,
+    ms: f64,
+}
+
+fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let mode = std::env::args().nth(1).ok_or("mode")?;
+    let manifest: Vec<(String, u64, String)> = serde_json::from_reader(io::stdin().lock())?;
+    let options = Options {
+        read_ahead: std::env::var_os("NATIVE_SERIAL").is_none(),
+        ..Options::default()
+    };
+    let mut stats = Stats::default();
+    let mut time = Duration::ZERO;
+    for (path, size, encoding) in manifest {
+        let format = match encoding.as_str() {
+            "none" => Compression::Plain,
+            "zstd" => Compression::Zstd,
+            "gzip" => Compression::Gzip,
+            _ => return Err("format".into()),
+        };
+        let start = Instant::now();
+        let file = File::open(path)?;
+        if !file.metadata()?.is_file() {
+            return Err("input".into());
+        }
+        let input = file.take(size);
+        let (digest, source, summary) = match mode.as_str() {
+            "summary" => {
+                let file = summarize(input, format, options)?;
+                time += start.elapsed();
+                (fingerprint(&file.result)?, file.source_bytes, file.result)
+            }
+            "opaque" | "literal" => {
+                let reader = ActivityReader {
+                    options,
+                    tools: if mode == "opaque" {
+                        Tools::Opaque
+                    } else {
+                        Tools::Literals
+                    },
+                    ..Default::default()
+                };
+                let file = reader.analyze(input, format)?;
+                time += start.elapsed();
+                (fingerprint(&file)?, file.size_bytes, file.summary)
+            }
+            _ => return Err("mode".into()),
+        };
+        if source != size {
+            return Err("length".into());
+        }
+        stats.digests.push(digest);
+        stats.records += summary.record_count;
+        stats.steps += summary.token_usage.steps.len();
+        stats.decoded += summary.bytes_read;
+    }
+    stats.ms = time.as_secs_f64() * 1e3;
+    serde_json::to_writer(io::stdout().lock(), &stats)?;
+    Ok(())
+}
+fn main() {
+    if let Err(e) = run() {
+        eprintln!(
+            "{}",
+            e.downcast_ref::<codex_session_native::Error>()
+                .map_or("Native check failed", |e| e.code())
+        );
+        std::process::exit(1)
+    }
+}

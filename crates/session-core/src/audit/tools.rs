@@ -74,6 +74,8 @@ pub struct Fact {
     duration: Option<f64>,
     #[serde(default)]
     synthetic: bool,
+    #[serde(skip)]
+    script_only: bool,
     // Only request facts have usage (output, reasoning, timestamp present).
     usage: Option<(u64, u64, bool)>,
 }
@@ -322,6 +324,7 @@ struct State {
     graph: Graph,
     ids: HashMap<Id, usize>,
     direct: HashMap<Id, usize>,
+    ambiguous: HashSet<Id>,
     links: Links,
     runs: Links,
     steps: HashMap<Option<Id>, Vec<usize>>,
@@ -381,31 +384,33 @@ impl State {
             self.ids.insert(c.id, i);
         }
         if direct && !e.synthetic {
-            if let Some(&prev) = self.direct.get(&c.id) {
+            if let Some(prev) = self.direct.insert(c.id, i) {
                 self.graph
                     .diagnostics
                     .push((e.seq, "DUPLICATE_TOOL_CALL", prev));
-            } else {
-                self.direct.insert(c.id, i);
-                tool.track = true;
-                if c.process {
-                    tool.process = Some(self.graph.processes.len());
-                    let mut p = Process {
-                        tool: i,
-                        ..Process::default()
-                    };
-                    p.push(e.seq);
-                    self.graph.processes.push(p);
-                } else if wait
-                    && let Some(p) = self.runs.resolve(&c.handle, e.turn, |i| {
-                        self.graph.tools[self.graph.processes[i].tool].seq
-                    })
-                {
-                    let run = &mut self.graph.processes[p];
-                    run.continuations.push(i);
-                    run.push(e.seq);
-                    tool.process = Some(p);
+                // A second open call makes subsequent ID-only results ambiguous.
+                if self.graph.tools[prev].result_count == 0 {
+                    self.ambiguous.insert(c.id);
                 }
+            }
+            tool.track = true;
+            if c.process {
+                tool.process = Some(self.graph.processes.len());
+                let mut p = Process {
+                    tool: i,
+                    ..Process::default()
+                };
+                p.push(e.seq);
+                self.graph.processes.push(p);
+            } else if wait
+                && let Some(p) = self.runs.resolve(&c.handle, e.turn, |i| {
+                    self.graph.tools[self.graph.processes[i].tool].seq
+                })
+            {
+                let run = &mut self.graph.processes[p];
+                run.continuations.push(i);
+                run.push(e.seq);
+                tool.process = Some(p);
             }
         }
         self.graph.tools.push(tool);
@@ -422,13 +427,13 @@ impl State {
                 .diagnostics
                 .push((e.seq, "DUPLICATE_TOOL_RESULT", i))
         }
-        tool.evidence = if shared { Status::Unknown } else { e.status };
+        tool.evidence = if shared { Status::Unknown } else { tool.status };
         if let Some(index) = tool.process {
             let p = &mut self.graph.processes[index];
             p.push(e.seq);
             if !shared {
                 p.results.push(e.seq);
-                p.status = e.status;
+                p.status = tool.evidence;
                 self.runs.remember(index, &e.call.handle);
             } else {
                 p.status = p.status.settled();
@@ -441,7 +446,15 @@ impl State {
         let result = matches!(e.kind, Kind::Result);
         let tools = &mut self.graph.tools;
         let t = &mut tools[i];
-        t.status = e.status;
+        // Completing the outer script does not establish the shell exit.
+        let outcome = |t: &Tool| {
+            if e.script_only && (t.command || t.process.is_some()) {
+                Status::Unknown
+            } else {
+                e.status
+            }
+        };
+        t.status = outcome(t);
         if t.refs.last() != Some(&e.seq) {
             t.refs.push(e.seq);
         }
@@ -462,7 +475,7 @@ impl State {
                 n.refs.push(e.seq)
             }
             if children == 1 {
-                n.status = e.status;
+                n.status = outcome(n);
                 n.timing(end, stop, ms, recorded);
                 execution = j;
             } else if result {
@@ -496,7 +509,7 @@ impl State {
         }
         if let Some(k) = exec.target {
             let parent = &mut tools[k];
-            parent.status = e.status;
+            parent.status = outcome(parent);
             if parent.refs.last() != Some(&e.seq) {
                 parent.refs.push(e.seq)
             }
@@ -512,12 +525,11 @@ impl State {
                 self.links.cells.insert(cell, k);
             }
         }
-        if let Some(&first) = self.direct.get(&e.call.id) {
-            self.evidence(first, e, false);
-            let count = self.graph.tools[first].children;
-            for j in first + 1..first + 1 + count {
+        if self.graph.tools[i].track {
+            self.evidence(i, e, false);
+            for j in i + 1..i + 1 + children {
                 if self.graph.tools[j].result_count == 0 {
-                    self.evidence(j, e, count > 1);
+                    self.evidence(j, e, children > 1);
                 }
             }
         }
@@ -640,6 +652,12 @@ pub fn analyze_pages(pages: &[Vec<Fact>], markers: Vec<Marker>) -> Result<Graph,
                         }
                     }
                 }
+            }
+            Kind::Result | Kind::End if state.ambiguous.contains(&e.call.id) => {
+                state
+                    .graph
+                    .diagnostics
+                    .push((e.seq, "TOOL_RESULT_AMBIGUOUS", 0));
             }
             Kind::Result => {
                 if let Some(&i) = state.ids.get(&e.call.id) {

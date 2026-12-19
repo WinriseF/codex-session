@@ -4,7 +4,7 @@ use super::{document::Value, handles::Id, tools::Status};
 use crate::{
     MAX_SAFE,
     text::{space, units},
-    timeline::activity::output::{exit_text, header, running},
+    timeline::activity::output::{envelope, exit_text, header, running},
 };
 use indexmap::IndexSet;
 use std::borrow::Cow;
@@ -17,6 +17,9 @@ fn valid(id: &str) -> bool {
 pub(crate) struct Sessions {
     ids: IndexSet<String>,
     seen: usize,
+    require_process: bool,
+    processes: usize,
+    exit_code: Option<f64>,
 }
 
 impl Sessions {
@@ -24,8 +27,14 @@ impl Sessions {
         self.seen += 1;
         let process = item["chunk_id"].text().is_some()
             && (!item["output"].missing() || !item["wall_time_seconds"].missing());
+        if process {
+            self.processes += 1;
+            self.exit_code = item["exit_code"]
+                .finite()
+                .filter(|n| n.fract() == 0. && n.abs() <= MAX_SAFE as f64);
+        }
         let id = &item["session_id"];
-        if (depth == 0 || process)
+        if (process || (depth == 0 && !self.require_process))
             && (id.text().is_some_and(valid)
                 || id
                     .finite()
@@ -55,7 +64,36 @@ impl Sessions {
             }
         }
     }
-    pub fn line(&mut self, line: &str) {
+    // Only a script wrapper can contain printed tool returns after Output:.
+    // Keep the stricter process shape there, never arbitrary stdout IDs.
+    pub(crate) fn scan<'a>(body: &'a str, header: &'a str) -> (Vec<String>, &'a str, Option<f64>) {
+        let printed = if starts_with_word(header, "Script completed")
+            || starts_with_word(header, "Script running")
+        {
+            body
+        } else {
+            header
+        };
+        let mut batch = Self {
+            require_process: printed.len() != header.len(),
+            ..Self::default()
+        };
+        for line in printed.split('\n').take(256) {
+            if line.trim_start_matches(space).starts_with(['[', '{'])
+                && (line.contains("\"session_id\"") || line.contains("\"chunk_id\""))
+            {
+                batch.line(line);
+            }
+        }
+        let exit = if batch.processes == 1 && batch.seen < 512 && printed.lines().nth(256).is_none()
+        {
+            batch.exit_code
+        } else {
+            None
+        };
+        (batch.ids.into_iter().collect(), printed, exit)
+    }
+    fn line(&mut self, line: &str) {
         if self.seen >= 512 || units(line) > 256 * 1024 {
             return;
         }
@@ -70,9 +108,6 @@ impl Sessions {
                 }
             }
         }
-    }
-    pub fn finish(self) -> Vec<String> {
-        self.ids.into_iter().collect()
     }
 }
 
@@ -112,6 +147,8 @@ pub(crate) struct Identifiers {
     pub session_id: Option<String>,
     pub cell_id: Option<String>,
     pub sessions: Vec<String>,
+    #[serde(skip)]
+    printed_exit: Option<f64>,
 }
 impl Identifiers {
     pub fn structured(p: &Value<'_>) -> Self {
@@ -123,12 +160,14 @@ impl Identifiers {
                 .aliases(Id::document(&p["cellId"]))
                 .known(),
             sessions: Vec::new(),
+            printed_exit: None,
         }
     }
     pub fn printed(body: &str, alias: Option<&str>, numeric: bool) -> Self {
         let (mut session, mut cell) = (None, None);
-        let mut batch = Sessions::default();
-        for (i, line) in body.split('\n').enumerate() {
+        let headers = envelope(body);
+        let (sessions, printed, printed_exit) = Sessions::scan(body, headers);
+        for line in headers.split('\n') {
             let start = line.trim_start_matches([' ', '\t']);
             if session.is_none() && start.starts_with(['s', 'S', 'p', 'P']) {
                 session = header(start, false)
@@ -136,23 +175,17 @@ impl Identifiers {
             if cell.is_none() && start.starts_with(['s', 'S', 'c', 'C', '{']) {
                 cell = header(start, true)
             }
-            if i < 256
-                && line.trim_start_matches(space).starts_with(['[', '{'])
-                && line.contains("\"session_id\"")
-            {
-                batch.line(line);
-            }
         }
-        let sessions = batch.finish();
         let session_id = session
             .or_else(|| (sessions.len() == 1).then(|| sessions[0].as_str()))
             .filter(|s| valid(s))
             .map(str::to_owned)
-            .or_else(|| alias.and_then(|name| printed_alias(body, name, numeric)));
+            .or_else(|| alias.and_then(|name| printed_alias(printed, name, numeric)));
         Self {
             session_id,
             cell_id: cell.filter(|s| valid(s)).map(str::to_owned),
             sessions,
+            printed_exit,
         }
     }
 }
@@ -261,6 +294,7 @@ pub(crate) fn append(output: &mut String, next: &str) {
 pub(crate) struct ResultData {
     pub output: String,
     pub status: Status,
+    pub script_only: bool,
     pub exit_code: Option<f64>,
     pub ids: Identifiers,
 }
@@ -298,7 +332,8 @@ pub(crate) fn parse(payload: &Value<'_>, alias: Option<&str>, keep: bool) -> Res
     } else {
         payload
     };
-    let text = strip_ansi(value.extract());
+    let output_text = strip_ansi(value.extract());
+    let text = envelope(&output_text);
     let items = [
         payload,
         value,
@@ -310,26 +345,18 @@ pub(crate) fn parse(payload: &Value<'_>, alias: Option<&str>, keep: bool) -> Res
         .iter()
         .find_map(|item| item["is_error"].bool().or_else(|| item["isError"].bool()));
     let success = items.iter().find_map(|item| item["success"].bool());
-    let exit_code = items
-        .iter()
-        .find_map(|item| {
-            item["exit_code"]
-                .finite()
-                .or_else(|| item["exitCode"].finite())
-        })
-        .or_else(|| {
-            exit_text(&text)?
-                .parse::<f64>()
-                .ok()
-                .filter(|n| n.is_finite())
-        });
+    let exit_code = items.iter().find_map(|item| {
+        item["exit_code"]
+            .finite()
+            .or_else(|| item["exitCode"].finite())
+    });
     let numeric = alias == Some("outputThenId")
         && value["output"].or(value).array().is_some_and(|blocks| {
             blocks.len() == 3
                 && blocks[0].extract().starts_with("Script completed")
                 && digits(blocks[2].extract().trim_matches(space), 15)
         });
-    let mut ids = Identifiers::printed(&text, alias, numeric);
+    let mut ids = Identifiers::printed(&output_text, alias, numeric);
     let mut explicit = None;
     let mut session = None;
     let mut cell = None;
@@ -343,25 +370,42 @@ pub(crate) fn parse(payload: &Value<'_>, alias: Option<&str>, keep: bool) -> Res
     }
     ids.session_id = session.or(ids.session_id);
     ids.cell_id = cell.or(ids.cell_id);
-    let status = explicit_status(error, success, exit_code, explicit).unwrap_or_else(|| {
-        if ids.session_id.is_some() || ids.cell_id.is_some() || running(&text) {
-            Status::Running
-        } else if success == Some(true) {
-            Status::Completed
-        } else {
-            text_status(&text)
-        }
-    });
+    let structured = explicit_status(error, success, exit_code, explicit);
+    let exit_code = if structured.is_some() {
+        exit_code
+    } else if ids.printed_exit.is_some() {
+        ids.printed_exit
+    } else {
+        exit_text(text)
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|n| n.is_finite())
+    };
+    let status = structured
+        .or_else(|| explicit_status(None, None, exit_code, None))
+        .unwrap_or_else(|| {
+            if ids.session_id.is_some() || ids.cell_id.is_some() || running(text) {
+                Status::Running
+            } else if success == Some(true) {
+                Status::Completed
+            } else {
+                text_status(text)
+            }
+        });
+    let script_only = status == Status::Completed
+        && structured.is_none()
+        && exit_code.is_none()
+        && starts_with_word(text, "Script completed");
     let output = if !keep {
         String::new()
-    } else if let Some(end) = prefix(&text) {
-        format!("{}{NOTE}", &text[..end])
+    } else if let Some(end) = prefix(&output_text) {
+        format!("{}{NOTE}", &output_text[..end])
     } else {
-        text.into_owned()
+        output_text.into_owned()
     };
     ResultData {
         output,
         status,
+        script_only,
         exit_code,
         ids,
     }

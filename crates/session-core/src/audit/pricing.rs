@@ -122,7 +122,10 @@ struct Step {
     cumulative: f64,
 }
 fn price(values: [u64; 5], model: &Model, unit: f64, parts: &mut Rates<f64>) -> Option<f64> {
-    let [input, cached, write, output, _] = values;
+    let [input, cached, write, output, total] = values;
+    if input.checked_add(output)? != total {
+        return None;
+    }
     let rates = model
         .long_context
         .as_ref()
@@ -165,6 +168,8 @@ pub struct Group {
     complete: bool,
     #[serde(default)]
     recorded_tokens: Counter,
+    #[serde(default)]
+    pricing_conflict: bool,
     #[serde(default)]
     tokens: Counter,
     catalog: Option<Catalog>,
@@ -288,6 +293,7 @@ pub struct Grouping {
 impl Grouping {
     pub fn new(group: Group) -> Self {
         let eligible = group.complete
+            && !group.pricing_conflict
             && group.scope == "session"
             && group.recorded_tokens.0.is_some()
             && group.recorded_tokens.0 == group.tokens.0;

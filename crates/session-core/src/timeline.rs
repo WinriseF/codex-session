@@ -46,6 +46,10 @@ pub struct File {
     primary: String,
     started_ms: Option<i64>,
     ended_ms: Option<i64>,
+    #[serde(skip)]
+    first_day: Option<String>,
+    #[serde(skip)]
+    last_day: Option<String>,
     start: Option<String>,
     end: Option<String>,
     last: Option<String>,
@@ -73,6 +77,20 @@ impl File {
     // The host supplies local dates. Rust owns membership, tie breaking and
     // attribution of each physical file to exactly one project.
     fn index(&mut self) -> Result<(), Error> {
+        // File endpoints reflect physical order, not necessarily the range
+        // of actual samples. Keep them intact for unallocated usage.
+        let mut dates = self
+            .start
+            .iter()
+            .chain(&self.end)
+            .map(String::as_str)
+            .chain(self.samples.iter().filter_map(|p| p.day.as_deref()))
+            .chain(self.turns.iter().filter_map(|t| t.day.as_deref()));
+        if let Some(day) = dates.next() {
+            let (lo, hi) = dates.fold((day, day), |(lo, hi), d| (lo.min(d), hi.max(d)));
+            self.first_day = Some(lo.to_owned());
+            self.last_day = Some(hi.to_owned());
+        }
         let mut observed = 0;
         let mut counts = HashMap::<&str, usize>::new();
         let mut models = std::collections::BTreeSet::<&str>::new();
@@ -153,7 +171,7 @@ impl Filter {
             && self.model.as_ref().is_none_or(|m| f.models.contains(m))
             && self.min_bytes.is_none_or(|n| n <= f.size)
             && self.max_bytes.is_none_or(|n| n > f.size)
-            && self.dates(f.start.as_deref(), f.end.as_deref())
+            && self.dates(f.first_day.as_deref(), f.last_day.as_deref())
     }
 }
 
@@ -169,6 +187,8 @@ struct Bucket<'a> {
     last_used_at: Option<&'a str>,
     #[serde(skip)]
     last_file: usize,
+    #[serde(skip)]
+    latest: Option<i64>,
 }
 impl<'a> Bucket<'a> {
     fn add(
@@ -186,7 +206,11 @@ impl<'a> Bucket<'a> {
         }
         self.counts.add(usage)?;
         self.unallocated = checked_sum(self.unallocated, missing)?;
-        self.last_used_at = self.last_used_at.max(time);
+        let instant = time.and_then(calendar::instant);
+        if instant > self.latest || (instant == self.latest && time > self.last_used_at) {
+            self.last_used_at = time;
+            self.latest = instant;
+        }
         Ok(())
     }
 }

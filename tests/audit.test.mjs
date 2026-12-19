@@ -817,7 +817,7 @@ test('discarded shared previews stay inspectable and process outputs keep their 
         exec('early', command),
         call('exec_command', 'dup', { cmd: 'echo original' }),
         exec('dup', read),
-        out('dup', 'first wins'),
+        out('dup', 'ambiguous'),
         exec('nested', command + ';' + read),
         out('nested:0', 'child only'),
         step
@@ -830,7 +830,8 @@ test('discarded shared previews stay inspectable and process outputs keep their 
   assert.equal(outputs.get('many:0'), undefined)
   assert.equal(outputs.get('one:0'), 'kept')
   assert.equal(outputs.get('early:0'), 'before')
-  assert.equal(outputs.get('dup'), 'first wins')
+  assert.equal(outputs.get('dup'), undefined)
+  assert.ok(r.diagnostics.some((d) => d.code === 'TOOL_RESULT_AMBIGUOUS'))
   assert.equal(outputs.get('nested:0'), 'child only')
   const group = r.trajectory.find((e) => e.tool?.callId === 'many')
   assert.equal((await inspectTrace(snapshot, group)).output, marker)
@@ -1276,7 +1277,7 @@ test('skipped history pages preserve byte positions, duplicate keys and invalid 
   assert.deepEqual(Buffer.from(await snapshot.arrayBuffer()), data)
 })
 
-test('zero recorded duration keeps raw evidence and uses elapsed time in detail metrics', async () => {
+test('zero recorded duration keeps raw evidence and excludes the turn from throughput', async () => {
   const data = bytes(
     context,
     event('user_message', { message: 'start' }),
@@ -1288,7 +1289,7 @@ test('zero recorded duration keeps raw evidence and uses elapsed time in detail 
   const { summarizePerformance } = await import('../dist/audit/analytics.js')
   assert.equal(result.performance.turns[0].durationMs, 0)
   assert.deepEqual(performanceMetrics, summarizePerformance(result.performance.turns))
-  assert.equal(performanceMetrics.completedTurnCount, 1)
+  assert.equal(performanceMetrics.completedTurnCount, 0)
 })
 
 test('literal exec and the general decoder agree on values, property order and UTF-16 ranges', async () => {

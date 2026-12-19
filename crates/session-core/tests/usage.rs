@@ -279,3 +279,31 @@ fn prefix_snapshots_match_full_replay_without_committing_partial_lines() {
     assert_eq!(result.token_usage.steps.len(), 1);
     assert_eq!(result.diagnostics.count, 0);
 }
+
+#[test]
+fn conflicting_response_is_counted_once_and_only_confirmed_by_a_complete_line() {
+    let mut analyzer = Analyzer::default();
+    analyzer.push(b"{\"type\":\"token_usage_record\",\"payload\":{\"response_id\":\"r\",\"usage\":{\"total_tokens\":3}}}\r\n").unwrap();
+    let row =
+        r#"{"type":"token_usage_record","payload":{"response_id":"r","usage":{"total_tokens":4}}}"#;
+    for part in row.as_bytes().chunks(3) {
+        analyzer.push(part).unwrap();
+    }
+    let conflict = analyzer.snapshot().unwrap();
+    assert_eq!(conflict.token_usage.steps.len(), 1);
+    assert_eq!(conflict.token_usage.step_totals.total, 3);
+    assert!(!conflict.token_usage.complete);
+    assert_eq!(
+        conflict.diagnostics.samples[0].code,
+        "TOKEN_RESPONSE_CONFLICT"
+    );
+    assert_eq!(conflict.diagnostics.samples[0].source_ref.line, 2);
+    analyzer.push(b"!\n").unwrap();
+    let replay = analyzer.finish().unwrap();
+    assert_eq!(replay.invalid_records, 1);
+    assert_eq!(replay.diagnostics.count, 1);
+    assert_ne!(
+        replay.diagnostics.samples[0].code,
+        "TOKEN_RESPONSE_CONFLICT"
+    );
+}

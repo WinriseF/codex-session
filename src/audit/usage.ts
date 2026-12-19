@@ -11,7 +11,17 @@ export function usageBuckets(
 ) {
   const run = auditTask()
   const { complete, scope, tokens, recordedTokens } = card
-  run({ grouping: { cwd: entry.cwd, complete, scope, tokens, recordedTokens, catalog } })
+  run({
+    grouping: {
+      cwd: entry.cwd,
+      pricingConflict: entry.pricingConflict,
+      complete,
+      scope,
+      tokens,
+      recordedTokens,
+      catalog
+    }
+  })
   for (let i = 0; i < entry.samples.length; i += 1024) {
     const page = entry.samples.slice(i, i + 1024)
     run({ usagePage: [page, page.map((s) => localDateKey(s.timestamp ?? undefined))] })

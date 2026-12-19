@@ -84,8 +84,7 @@ export function summarizePerformance(turns: TurnPerformance[]): PerformanceMetri
       latencies.push(latency)
       totalLatency += latency
     }
-    const duration =
-      turn.durationMs && turn.durationMs > 0 ? turn.durationMs : elapsed(turn.startedAt, turn.endedAt)
+    const duration = turn.durationMs ?? elapsed(turn.startedAt, turn.endedAt)
     if (duration > 0) {
       completedTurnCount++
       totalDuration += duration

@@ -114,13 +114,7 @@ async function readDetail(input: Input, options: StreamOptions, parts?: Blob[]) 
     inferredModels,
     performanceMetrics: optional(analysis.performance),
     commandStats,
-    cost: options.catalog
-      ? estimateApiCost(
-          result.tokenUsage,
-          options.catalog,
-          result.meta.models.length === 1 ? result.meta.model : undefined
-        )
-      : undefined,
+    cost: options.catalog ? estimateApiCost(result.tokenUsage, options.catalog) : undefined,
     coverage
   }
 }
@@ -162,7 +156,7 @@ export async function verifyPrepared(
     maxRecordBytes: 512 * 1024 ** 2
   })
   const checks = await compareAudit(before, source, after, output, signal, catalog)
-  checks.push(await compareMedia(source, rows, edits, cache, signal ?? new AbortController().signal))
+  checks.push(await compareMedia(source, rows, edits, cache, signal ?? new AbortController().signal, output))
   return checks
 }
 

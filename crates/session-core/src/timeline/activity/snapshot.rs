@@ -56,6 +56,8 @@ pub struct Header {
     model: Option<String>,
     models: Vec<String>,
     total: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pricing_conflict: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -133,6 +135,7 @@ impl Analysis {
                 model: models.last().cloned(),
                 models,
                 total: usage.total.map(|t| t.total),
+                pricing_conflict: usage.pricing_conflict,
             },
             steps: usage.steps.into_iter().zip(self.requests),
             turns: self.turns.into_iter(),

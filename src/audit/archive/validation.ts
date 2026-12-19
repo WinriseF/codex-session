@@ -1,10 +1,26 @@
 // Adapted from the MIT reference. See vendor/README.md.
+import { visitJsonlFile } from '../jsonl-reader.js'
+import { defaults, dropRules } from './rules.js'
 import { auditEngine } from '../core.js'
 import { readBytes, readRange, sliceOf } from '../../input.js'
 import type { CachedEdit, Edits } from './export.js'
 import { estimateApiCost, type PriceCatalog } from '../api-cost.js'
 import type { SourceRef, SessionParseResult, SessionCompressionRecord as Entry } from '../types.js'
 export type Check = import('../../contracts.js').ArchiveCheck
+
+async function sameBytes(left: Blob, right: Blob, signal?: AbortSignal) {
+  if (left.size !== right.size) return false
+  // Inline attachments can make a single call hundreds of MiB.
+  const page = 1024 ** 2
+  for (let start = 0; start < left.size; start += page) {
+    signal?.throwIfAborted()
+    const range = { byteStart: start, byteEnd: Math.min(start + page, left.size) }
+    const l = left.size <= page ? await readBytes(left) : await readRange(left, range)
+    const r = right.size <= page ? await readBytes(right) : await readRange(right, range)
+    for (let j = 0; j < l.length; j++) if (l[j] !== r[j]) return false
+  }
+  return true
+}
 
 // Compare content in order, ignoring physical offsets and sequence numbers that change after export.
 export async function compareAudit(
@@ -47,17 +63,7 @@ export async function compareAudit(
         dest = b.sourceRefs[0]
       const left = sliceOf(source, src)
       const right = sliceOf(output, dest)
-      if (left.size !== right.size) return false
-      // Inline attachments can make a single call hundreds of MiB.
-      const page = 1024 ** 2
-      for (let start = 0; start < left.size; start += page) {
-        signal?.throwIfAborted()
-        const range = { byteStart: start, byteEnd: Math.min(start + page, left.size) }
-        const l = left.size <= page ? await readBytes(left) : await readRange(left, range)
-        const r = right.size <= page ? await readBytes(right) : await readRange(right, range)
-        for (let j = 0; j < l.length; j++) if (l[j] !== r[j]) return false
-      }
-      return true
+      return sameBytes(left, right, signal)
     }
   )
   function pages(group: string, read: (r: SessionParseResult) => unknown[]) {
@@ -76,10 +82,14 @@ export async function compareAudit(
   pages('samples', (r) => r.tokenUsage.samples)
   pages('diagnostics', (r) => r.diagnostics)
   const totals = sides.map(({ tokenUsage: usage, meta }) => {
-    const amount =
-      catalog && estimateApiCost(usage, catalog, meta.models.length === 1 ? meta.model : undefined)?.total
+    const amount = catalog && estimateApiCost(usage, catalog)?.total
     return {
-      tokens: [usage.total, usage.contextWindow, usage.complete, meta.models],
+      tokens: [
+        usage.total,
+        usage.contextWindow,
+        usage.complete,
+        [meta.models, usage.scope, meta.forkedFromId, meta.isSubagent]
+      ],
       display: usage.total?.total.toLocaleString() ?? '—',
       price: catalog && [amount, amount === undefined ? '—' : '$' + amount.toFixed(5)]
     }
@@ -90,14 +100,46 @@ export async function compareAudit(
   return checks
 }
 
-// Untouched ranges use original Blob slices. Compare each retained payload in edited lines byte-for-byte.
+// Match physical records by their surviving position, including blank lines,
+// an optional generated manifest and whole-record deletions. Retain only
+// references to rows containing attachments, never the output bodies.
+async function outputMedia(output: File, rows: Entry[], edits: Edits, signal: AbortSignal) {
+  const refs = new Map<number, SourceRef>()
+  const reader = auditEngine()
+  reader.audit({ records: { begin: defaults.threshold } })
+  let manifest = false
+  let records = 0
+  await visitJsonlFile(output, reader, signal, ({ row }) => {
+    records = row.sequence
+    if (row.sequence === 1) manifest = row.recordType === 'audit_compaction_meta' && !row.media.length
+    if (row.media.length) refs.set(row.sequence, row.ref)
+  })
+  const dropped = (row: Entry) => edits.plan.get(row.sequence)?.some((rule) => dropRules.has(rule))
+  const surviving = rows.reduce((n, row) => n + Number(!dropped(row)), 0)
+  let seq = records - surviving
+  if (seq !== 0 && !(seq === 1 && manifest)) throw new Error('附件核验失败，输出记录与计划不一致')
+  const actual = new Map<number, Blob>()
+  for (const row of rows) {
+    if (dropped(row)) continue
+    const ref = refs.get(++seq)
+    if (!ref) continue
+    if (!row.media.length) throw new Error('第 ' + row.line + ' 行出现计划外附件')
+    actual.set(row.sequence, sliceOf(output, ref))
+  }
+  return actual
+}
+
+// Standalone editor previews may compare cached edits. Final verification
+// always passes the exported File and never trusts a cached body.
 export async function compareMedia(
   source: File,
   rows: Entry[],
   edits: Edits,
   cache: Map<number, CachedEdit>,
-  signal: AbortSignal
+  signal: AbortSignal,
+  output?: File
 ) {
+  const actual = output && (await outputMedia(output, rows, edits, signal))
   let before = 0,
     after = 0
   const reader = auditEngine()
@@ -105,8 +147,16 @@ export async function compareMedia(
     if (!row.media.length) continue
     signal.throwIfAborted()
     before += row.media.length
-    const edit = cache.get(row.sequence)
-    if (!edit) {
+    const edit = actual ? undefined : cache.get(row.sequence)
+    const body = actual ? actual.get(row.sequence) : edit?.body
+    if (actual && !edits.plan.get(row.sequence)?.length) {
+      if (!body || !(await sameBytes(sliceOf(source, row.ref), body, signal)))
+        throw new Error('第 ' + row.line + ' 行的未编辑附件记录发生变化')
+      signal.throwIfAborted()
+      after += row.media.length
+      continue
+    }
+    if (!actual && !edit) {
       after += row.media.length
       continue
     }
@@ -117,7 +167,7 @@ export async function compareMedia(
     signal.throwIfAborted()
     const count = reader.record<number | null>(
       'compareMedia',
-      edit.body ? await readBytes(edit.body) : new Uint8Array()
+      body ? await readBytes(body) : new Uint8Array()
     )
     signal.throwIfAborted()
     if (count === null) throw new Error('第 ' + row.line + ' 行的附件与保留计划不一致，已停止导出')

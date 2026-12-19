@@ -2,6 +2,11 @@
 
 ## 0.3.0-rc.1 · Unreleased
 
+- Keep separate process identities when calls reuse an ID. Reject ambiguous results, ignore command bodies after output delimiters and keep late terminal events scoped to their original turn.
+- Diagnose conflicting response IDs, clear turn-specific defaults on a turn change and reject unsupported pricing splits. Rebuild previous timeline snapshots to pick up the optional pricingConflict flag.
+- Include out-of-order steps and turns in date filtering, compare zoned timestamps by instant and preserve recorded zero durations across detail and analytics.
+- Check inherited usage and parent identity during compaction. Verify retained attachments against the exported file, including untouched rows.
+
 - Add a WASM-free analytics entry, optional usage pricing, structured compaction hints and one-pass timeline identity.
 - Provide conversation paging, file and trace search, command export, normalized patches and interactive archive checks through public APIs.
 - Keep timeline steps in Rust during activity analysis and reuse detail performance totals. Move compaction hints, usage groups, nested shell recognition and recovery into the Rust core.

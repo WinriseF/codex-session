@@ -199,6 +199,7 @@ fn sequence(t: &Tool) -> f64 {
 
 fn activity(rows: &[Entry], links: &[Tool]) -> Vec<Activity> {
     let mut out: Vec<Activity> = Vec::with_capacity(links.len());
+    let mut used = std::collections::HashSet::<Text>::new();
     for t in links {
         let r = row(rows, t.seq);
         let d = r.description(t.child);
@@ -209,6 +210,11 @@ fn activity(rows: &[Entry], links: &[Tool]) -> Vec<Activity> {
                 format!("web-search-{}", t.seq).into()
             }
         });
+        let mut id: Text = format!("tool-{key}").into();
+        if !used.insert(id.clone()) {
+            // A distinct namespace cannot collide with a literal "tool-..." ID.
+            id = format!("reused-{}-{key}", out.len()).into();
+        }
         let target = t.target.map(|i| &out[i]);
         let start = t
             .start
@@ -221,7 +227,7 @@ fn activity(rows: &[Entry], links: &[Tool]) -> Vec<Activity> {
                 }
             });
         out.push(Activity {
-            id: format!("tool-{key}").into(),
+            id,
             call_id: d.call_id.clone(),
             execution_id: target
                 .map(|a| a.execution_id.clone())
@@ -247,6 +253,13 @@ fn activity(rows: &[Entry], links: &[Tool]) -> Vec<Activity> {
         })
     }
     out
+}
+
+fn process_id(tool: &Activity) -> String {
+    match tool.id.strip_prefix("tool-") {
+        Some(key) => format!("process-{key}"),
+        None => format!("reused-process-{}", tool.id),
+    }
 }
 
 fn runs(rows: &mut [Entry], graph: &Graph, tools: &[Activity]) -> Result<VecDeque<Run>, Error> {
@@ -294,7 +307,7 @@ fn runs(rows: &mut [Entry], graph: &Graph, tools: &[Activity]) -> Result<VecDequ
         // underlying log never supplied a code or a handle.
         let linked = !p.results.is_empty();
         runs.push_back(Run {
-            id: format!("process-{id}"),
+            id: process_id(tool),
             sequence: tool.sequence,
             call_id: id.clone(),
             parent_call_id: tool.parent_call_id.clone(),
@@ -364,7 +377,10 @@ impl Journal {
             add(seq, code, msg, None);
         }
         for &(seq, code, i) in &graph.diagnostics {
-            let tool = if matches!(code, "TOOL_RESULT_MISSING_SUMMARY" | "TOOL_CALL_MISSING") {
+            let tool = if matches!(
+                code,
+                "TOOL_RESULT_MISSING_SUMMARY" | "TOOL_CALL_MISSING" | "TOOL_RESULT_AMBIGUOUS"
+            ) {
                 None
             } else {
                 tools.get(i)
@@ -381,6 +397,7 @@ impl Journal {
                 .unwrap_or_else(|| format!("missing-call-id-{seq}").into());
             let message = match code {
                 "TOOL_RESULT_MISSING_SUMMARY" => format!("另有 {i} 个调用缺少可关联结果"),
+                "TOOL_RESULT_AMBIGUOUS" => format!("结果 {id} 对应多个未完成调用"),
                 "TOOL_CALL_MISSING" => format!("结果 {id} 没有可关联的调用"),
                 "DUPLICATE_TOOL_CALL" => format!("调用 ID {id} 被重复使用"),
                 "DUPLICATE_TOOL_RESULT" => format!("调用 {id} 出现多个结果"),
@@ -388,7 +405,7 @@ impl Journal {
             };
             let process = tool
                 .filter(|t| code != "DUPLICATE_TOOL_CALL" && command(&t.normalized_name))
-                .map(|_| format!("process-{id}"));
+                .map(process_id);
             add(seq, code, message, process)
         }
         notices

@@ -350,6 +350,8 @@ fn union(mut intervals: Vec<(f64, f64)>, start: Option<f64>, end: Option<f64>) -
 struct Tools<'a> {
     units: Vec<Execution>,
     calls: HashMap<&'a str, (usize, bool)>,
+    open_calls: HashSet<&'a str>,
+    ambiguous: HashSet<&'a str>,
     shared_polls: HashMap<&'a str, Vec<usize>>,
     handles: HashMap<&'a str, usize>,
     owners: Vec<(Option<&'a str>, &'a Event)>,
@@ -409,6 +411,20 @@ impl<'a> Tools<'a> {
     }
     fn observe(&mut self, e: &'a Event, turn: Option<&'a str>) {
         let id = e.call.as_deref();
+        if let Some(id) = id {
+            if e.kind == Kind::Call {
+                if !self.open_calls.insert(id) {
+                    self.ambiguous.insert(id);
+                }
+                self.calls.remove(id);
+                self.shared_polls.remove(id);
+            } else if self.ambiguous.contains(id) {
+                self.unlinked += usize::from(e.kind == Kind::Result);
+                return;
+            } else if e.kind == Kind::Result {
+                self.open_calls.remove(id);
+            }
+        }
         if e.kind != Kind::Call {
             if let Some((i, c)) = id.and_then(|k| self.calls.get(k)).copied() {
                 self.result(i, c, e);
@@ -492,6 +508,7 @@ impl<'a> Tools<'a> {
                         && let Some(index) = pending.iter().position(|r| r.kind == Kind::Result)
                     {
                         let result = pending.remove(index);
+                        self.open_calls.remove(id);
                         self.shared_result(id, result);
                     }
                 }
@@ -527,6 +544,9 @@ impl<'a> Tools<'a> {
         if let Some(id) = id {
             self.calls.insert(id, (i, continued));
             for result in self.pending.remove(id).unwrap_or_default() {
+                if result.kind == Kind::Result {
+                    self.open_calls.remove(id);
+                }
                 self.result(i, continued, result)
             }
         }
@@ -543,12 +563,11 @@ pub fn analyze_pages(pages: &[Vec<Event>], samples: Vec<Sample>) -> Result<Analy
     analyze_mode(pages, samples, false)
 }
 
-/// Detail historically falls back to the elapsed interval on recorded
-/// zero-duration turns. Preserve the recorded value in the underlying turn.
+/// Preserve recorded durations across timeline and detail projections.
 pub fn analyze_mode(
     pages: &[Vec<Event>],
     samples: Vec<Sample>,
-    detail: bool,
+    _detail: bool,
 ) -> Result<Analysis, Error> {
     use Kind::*;
     if pages.iter().map(Vec::len).sum::<usize>() > 250_000 || samples.len() > 100_000 {
@@ -571,7 +590,7 @@ pub fn analyze_mode(
         {
             coverage.truncated_fields += usize::from(e.binding.truncated);
             coverage.observe_exec(e.binding.decoded);
-            if matches!(e.kind, Context | Start | End | Abort)
+            if matches!(e.kind, Context | Start)
                 && let Some(id) = e.turn.as_deref()
             {
                 if current != Some(id)
@@ -761,11 +780,7 @@ pub fn analyze_mode(
     for t in &turns {
         performance.observe(
             t.first_response_latency_ms,
-            if detail && t.duration_ms == Some(0.) {
-                delta(t.start, t.end)
-            } else {
-                t.duration_ms
-            },
+            t.duration_ms,
             t.output_tokens,
             t.request_count as u64,
         )?;

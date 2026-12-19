@@ -86,9 +86,27 @@ fn valid(value: &&str) -> bool {
     value.len() <= 256 && !matches!(*value, "null" | "undefined")
 }
 
+// Free-form text after the output delimiter cannot supply runner headers.
+// Script result objects and proven aliases are checked separately.
+pub(crate) fn envelope(text: &str) -> &str {
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        let label = line.trim();
+        if label.eq_ignore_ascii_case("Output:") || label.eq_ignore_ascii_case("Final output:") {
+            return &text[..offset];
+        }
+        offset += line.len();
+    }
+    text
+}
+
 pub(crate) fn exit_text(s: &str) -> Option<&str> {
-    memchr2_iter(b'e', b'E', s.as_bytes()).find_map(|i| {
-        let rest = strip(&s[i..], "exit")?;
+    s.lines().find_map(|line| {
+        let line = line
+            .split_once(r"\n")
+            .map_or(line, |(header, _)| header)
+            .trim();
+        let rest = strip(strip(line, "Process ").unwrap_or(line), "exit")?;
         let rest = strip(rest, "_code")
             .or_else(|| strip(rest, " code"))
             .or_else(|| strip(rest, "ed with code"))?;
@@ -98,7 +116,7 @@ pub(crate) fn exit_text(s: &str) -> Option<&str> {
         }
         let digits = code.strip_prefix('-').unwrap_or(code);
         let n = digits.bytes().take_while(u8::is_ascii_digit).count();
-        (n != 0).then(|| &code[..code.len() - digits.len() + n])
+        (n != 0 && n == digits.len()).then_some(code)
     })
 }
 fn exited(s: &str) -> bool {
@@ -138,6 +156,9 @@ pub(super) fn observe(e: &mut Event, host: &mut Host, p: &FieldValue) {
         .or_else(|| out["text"].as_str())
         .or_else(|| out["output"].as_str())
         .unwrap_or_default();
+    let headers = envelope(text);
+    let (sessions, printed, printed_exit) = crate::audit::results::Sessions::scan(text, headers);
+    let text = headers;
     let mut seconds = [p, out, &out["data"], &out["result"], &out["output"]]
         .into_iter()
         .find_map(|o| {
@@ -152,9 +173,8 @@ pub(super) fn observe(e: &mut Event, host: &mut Host, p: &FieldValue) {
     let mut session = None;
     // Apply the same bounded envelope rules as the detail reader. Keep
     // ordered IDs in the native event, not copies of potentially huge lines.
-    let mut printed = crate::audit::results::Sessions::default();
     let mut offset = 0;
-    for (i, line) in text.split('\n').enumerate() {
+    for line in text.split('\n') {
         if seconds.is_none() && matches!(line.as_bytes().first(), Some(b'w' | b'W')) {
             // Whitespace between the label, number and unit may include
             // a newline. Only the label must begin on a physical text line.
@@ -173,14 +193,7 @@ pub(super) fn observe(e: &mut Event, host: &mut Host, p: &FieldValue) {
         {
             session = header(trimmed, false)
         }
-        if i < 256
-            && line.trim_start_matches(space).starts_with(['[', '{'])
-            && line.contains("\"session_id\"")
-        {
-            printed.line(line)
-        }
     }
-    let sessions = printed.finish();
     if session.is_none() && sessions.len() == 1 {
         session = Some(&sessions[0]);
     }
@@ -204,7 +217,7 @@ pub(super) fn observe(e: &mut Event, host: &mut Host, p: &FieldValue) {
         .map(|s| format!("session:{s}"))
         .collect();
     if e.handle.is_none()
-        && let Some(last) = text.trim_end_matches(space).rsplit('\n').next()
+        && let Some(last) = printed.trim_end_matches(space).rsplit('\n').next()
     {
         let last = last.trim_matches(space);
         if (last.len() <= 15 && !last.is_empty() && last.bytes().all(|c| c.is_ascii_digit()))
@@ -242,7 +255,9 @@ pub(super) fn observe(e: &mut Event, host: &mut Host, p: &FieldValue) {
     // The host may supply an alias or a detail-only process ID after the
     // projection. Explicit exits still override any such evidence.
     let may_link = host.source.is_some() || host.tail.is_some() || !e.sessions.is_empty();
-    host.can_run = eligible && (e.running || may_link) && !exited(text);
+    host.can_run = eligible
+        && (e.running || may_link)
+        && (status == Some(Status::Running) || (printed_exit.is_none() && !exited(text)));
     e.running &= host.can_run;
 }
 

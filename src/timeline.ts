@@ -39,6 +39,7 @@ export interface TimelineAnalysis extends Native.TimelineAnalysis {
 }
 export interface TimelineFile extends Omit<Native.TimelineFile, 'models' | 'samples' | 'turns'> {
   model?: string | null
+  pricingConflict?: boolean
   models: readonly string[]
   samples: readonly Native.TimelineSample[]
   turns: readonly (Native.TimelineTurn & { startedAt?: string; endedAt?: string })[]
@@ -125,6 +126,7 @@ export function timelineFile(id: string, result: TimelineAnalysis): TimelineFile
     model: models.at(-1),
     models,
     total: tokenUsage.total?.total,
+    ...(tokenUsage.pricingConflict && { pricingConflict: true }),
     samples: tokenUsage.steps.map((s, i) => ({
       ...s.usage,
       ...requests[i],

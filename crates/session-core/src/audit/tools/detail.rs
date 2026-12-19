@@ -360,9 +360,10 @@ impl Journal {
                         }
                         self.aliases.remove(&id);
                         if !id.is_empty() && !id.contains(':') {
-                            self.omit.entry(id.clone()).or_insert_with(|| {
-                                desc.children.len() != 1 || !desc.children[0].needs_output()
-                            });
+                            self.omit.insert(
+                                id.clone(),
+                                desc.children.len() != 1 || !desc.children[0].needs_output(),
+                            );
                         }
                         hint = Some(Hint {
                             native,
@@ -380,7 +381,7 @@ impl Journal {
                         self.coverage.observe_exec(Decoded::Opaque);
                     }
                     if !synthetic && !id.is_empty() && !id.contains(':') {
-                        self.omit.entry(id).or_insert(false);
+                        self.omit.insert(id, false);
                     }
                 }
                 Body::Call(Box::new(desc))
@@ -503,9 +504,10 @@ impl Journal {
             outer.children.push(d);
         }
         if !id.is_empty() && !id.contains(':') {
-            self.omit
-                .entry(id)
-                .or_insert_with(|| outer.children.len() != 1 || !outer.children[0].needs_output());
+            self.omit.insert(
+                id,
+                outer.children.len() != 1 || !outer.children[0].needs_output(),
+            );
         }
         Ok(keys)
     }

@@ -170,6 +170,8 @@ try {
 - `scan` 返回异步生成器，每批包含可选的 `sourceId` 和 `records`。损坏行的 `type` 为 null，附带 `diagnostic`。空行不产生记录。每消费完一批再拉取下一批，提前退出请用 for-await 的 break 或显式关闭迭代器。暂停在批次之间时，取消或释放引擎也会异步关闭读取器，再次调用 next 会得到 ABORTED。上游异步迭代器的清理由生产者实现，SDK 不等待可能永远不结束的清理。
 - `summarize` 返回输入统计、`meta`、`diagnostics` 和 `tokenUsage`。没有任何已识别记录时抛出 `NO_CODEX_RECORDS`。两种调用各自消费一次输入，不能重复使用已读完的流。
 - `tokenUsage.total` 是采用的累计或重建结果，`stepTotals` 是配对后所有已知步骤的和。累计记录只报告总数时，缺少的分类计数按基线规则填零。需要已知输入和输出明细时用 `stepTotals`。步骤携带 `sourceRef` 和可选的 `responseRef`。大于零的差额单列为 `unallocatedTokens`。
+- 同一 response ID 的有效记录只计一次。用量或明确的模型、回合互相冲突时保留首次有效记录，报告 `TOKEN_RESPONSE_CONFLICT` 并将 `complete` 设为 false。切换到新回合时清除上一回合的专属目录与模型，保留会话元数据明确提供的默认值。
+- 记录总量与步骤总量相等但输入、缓存、缓存写入或输出分类不一致时，`tokenUsage.pricingConflict` 与 `TimelineFile.pricingConflict` 为 true。正常情况下省略该字段。旧快照请从原始日志重新生成。
 - 摘要最多接收 100,000 个配对前的有效样本，可调低。样本文本与去重 ID 合计上限 16 MiB，模型名最多 1,024 种。超限返回 `RESOURCE_LIMIT`。诊断默认保留前 32 条，最多可配置 1,024 条，诊断总数独立计算。
 - 输入按 64 KiB 的块送入 WASM。嵌套深度上限 128，选中字符串最多 16 KiB 原始内容，数字等字面量最多 256 字节。超过这些限制时该行记录 `JSON_DEPTH_LIMIT` 或 `JSON_FIELD_LIMIT`，后续行仍可读取。未选中的图片和正文不受这个字符串上限约束。
 - 解压后内容须为 UTF-8 JSONL。不会从输入中展开附件、执行脚本或读取外部引用。私有信息仍可能出现在元数据和工作目录字段中。
@@ -258,11 +260,13 @@ try {
 - `partialExecs` 单独统计已识别工具、但所用辅助函数含未知插值的外层 exec。仅在未知片段位于普通字符串字面量内时尝试展开，受影响的参数保持未知。详情用一条 `EXEC_PARTIAL_INPUT` 诊断指向首次出现的位置，具体命令与文件路径仅按已知参数提取。该指标不包含在 `opaqueExecs` 内，也不代表所有动态参数的数量。
 - `wait` 的 Cell ID 与 `write_stdin` 的进程 ID 分开匹配，保留冒号和字符串中的前导零。数字 ID 必须是 JS 安全整数。若同名字段的两种写法冲突、值无效或动态值无法确认，关联保持未知。只有确实缺少标识时，才允许按同回合唯一运行的命令推断。明确的失败、退出或回合中断会停止这种推断。单条命令依次打印输出和 `session_id` 时，要求脚本完成头、输出、数字 ID 各占一块。输出末行的数字不能单独证明关联。并行结果只能归属批次时，子进程状态仍为未知。多任务轮询的共同结果只提供来源，不重复分配耗时。可通过详情轨迹中的 `resolvedInput` 查看由已保存函数还原的输入，原始记录仍以 `refs` 为准。
 - `await timeline.analyze(file)` 单遍分析用量、工具批次、关联来源、步骤窗口和回合。工具结果可先于调用到达。共享批次仅有一份耗时。缺少显式耗时时尝试通过时间戳关联，无法确定则保留 null。超长工具正文字段按 256 KiB 上限跳过，检查 truncatedFields、opaqueExecs、partialExecs 和 unlinkedContinuations 决定是否回退。
+- 同一调用 ID 在返回结果后再次使用时，工具和进程保留各自的来源、状态和输出。原始 `callId` 可重复，引用请使用返回的 `id`。多个同名调用同时等待结果时，无法判定归属的结果记为 `TOOL_RESULT_AMBIGUOUS`。结果中的明确状态优先于正文，普通命令在独立的 `Output:` 或 `Final output:` 分隔行之后的正文不提供退出码、耗时和句柄。脚本分隔行之后仍可识别有 `chunk_id` 和输出或耗时字段的进程返回，以及静态分析证实的打印标识。脚本结束本身不能证明内部命令成功。
+- 旧回合的结束或中断事件只更新对应回合。明确记录的 0 ms 保留为零，只有缺少耗时才从时间戳推算。吞吐率与平均耗时仅使用耗时为正的回合。
 - 筛选模型时，首响应和回合耗时只统计模型匹配的回合。未知模型回合仍参与未指定模型的统计。文件的末次模型不用于补齐回合。升级时请从源文件重建旧版 `TimelineFile` 缓存。
 - 时间线和详情共用工具耗时证据。工具结果读取 payload、其 `output` 或 `result` 及结果下一层的 `data`、`result`、`output` 中的 `wall_time_seconds` 或 `wallTimeSeconds`，也识别文本行首的 `Wall time`。工具结束事件读取 `duration.secs` 和 `duration.nanos`。显式零值有效，忽略任意嵌套的元数据。步骤统计只计算执行区间与步骤窗口的交集。
 - 单文件 `analysis.activity` 与 `analysis.performance` 给出完整会话的活动及性能汇总。详情步骤的推理条数、助手消息和起始记录按回合分别结算。没有时间证据的批次仍计入执行次数。
 - `timeline.query(filter)` 的 `cacheRate` 等于缓存输入除以总输入。`outputPerStep` 使用命中回合的输出量除以对应步骤数。分母为零时返回 null。项目键由适配器提供，Rust 对每份文件决定唯一存储归属，项目 Token 仍按步骤拆分。
-- `timeline.put(timelineFile(id, analysis))` 提交或替换文件，也可用缓存中的 TimelineFile 恢复。单文件关联最多收集 25 万条事件，事件 JSON 字符总量上限为 48 × 1024²。单次命令上限 64 MiB，索引按编码大小限 128 MiB、最多一万个文件。调用 `query({ dateFrom, dateTo, project, model, minBytes, maxBytes })` 按闭区间日期查询，字节上界不含，未分配量只在未指定日期、模型及项目时加入。分位数由命中的原始样本重算。文件按时间跨度入选，每个命中文件只计算一次存储量。
+- `timeline.put(timelineFile(id, analysis))` 提交或替换文件，也可用缓存中的 TimelineFile 恢复。单文件关联最多收集 25 万条事件，事件 JSON 字符总量上限为 48 × 1024²。单次命令上限 64 MiB，索引按编码大小限 128 MiB、最多一万个文件。调用 `query({ dateFrom, dateTo, project, model, minBytes, maxBytes })` 按闭区间日期查询，字节上界不含，未分配量只在未指定日期、模型及项目时加入。分位数由命中的原始样本重算。文件按时间跨度入选，跨度覆盖文件首尾、步骤和回合的日期，乱序记录同样可筛选。每个命中文件只计算一次存储量。标准带时区时间按实际时刻比较，`lastUsedAt` 返回原始字符串。
 - `timeline.follow(id)` 为已验证只追加的来源保留一个解析实例。按已解压偏移调用 `append(offset, suffix)`，解析末行快照并原子替换索引。不要让多个写入者共用同一 ID。对账和关联仍基于已收集的全部证据。读取失败后丢弃跟踪器并重建。跟踪器与时间线各自调用 dispose。追加期间其他写请求返回 ENGINE_BUSY。若首条无换行记录被后缀破坏且无其他可识别记录，撤销该跟踪器的临时摘要，返回 null。
 - `decodeInput(input, { signal })` 逐块返回独立字节数组，用于需要按解压偏移读取的详情快照。对任意外部归档建议显式设置 maxDecodedBytes。
 
@@ -340,9 +344,10 @@ console.log(result.tokenUsage.total.total, result.trajectory.length, coverage)
 - `analyzeDetail(input, options)` 单次消费输入，保留选中字段、轨迹与工具关系。需要正文的单行默认最多 64 MiB，可用 maxRecordBytes 调至 512 MiB，超限返回 RESOURCE_LIMIT。压缩流按输入描述声明 compression，建议指定 maxDecodedBytes。source.size 统计原始输入字节，记录位置相对解压数据。内存随记录数和保留字段增长。
 - `parseDetail(file, options)` 在同一次读取中将实际解析的字节独立保存为可随机读取的 snapshot，源文件后续变更不影响下钻。默认解压上限 8 GiB，读取正文时单行上限 512 MiB。以该快照调用 `searchTrace(snapshot, query)`、`inspectTrace(snapshot, event)` 和 `conversation(snapshot, result.trajectory)`。这里的 inspectTrace 与包根入口同名，参数不同。
 - 两个入口都返回 result 和 coverage。检查 truncatedFields、opaqueExecs、partialExecs、unlinkedContinuations 和 unlinkedResults。详情按实际解码的正文统计 `opaqueExecs` 和 `partialExecs`。当 `JSON_FIELD_LIMIT` 导致时间线跳过整条记录而详情能从原文恢复时，这些计数可能不同。重复使用调用 ID 仍会产生诊断，轨迹中的预览和辅助函数参数按各自的来源记录关联。静态识别有上限，未知状态不能当作执行成功。默认启用 Bash、PowerShell 和 CMD 分析，按需加载本地 Tree-sitter 资源。shellBaseUrl 可指定以斜杠结尾的可信资源目录。设置 shell 为 false 可跳过命令语法解析及相关文件推断。
-- `estimateApiCost(result.tokenUsage, catalog, fallbackModel)` 按调用方提供的 PriceCatalog 估算费用。用量不完整、模型缺价或无法对账时返回 undefined。
+- `estimateApiCost(result.tokenUsage, catalog, fallbackModel)` 按调用方提供的 PriceCatalog 估算费用。用量不完整、模型缺价或无法对账时返回 undefined。单步输入与输出之和必须等于该步总量。仅有正总量时不显示零费用。自动计价不再使用文件中唯一出现过的回合模型补齐未知步骤。直接调用时可显式提供 `fallbackModel`，独立响应仍要求明确型号。
 - `scanSessionCompression(file)` 返回的 `sourceFingerprint` 绑定扫描时的文件内容。`prepare(file, scan, edits)` 对同一不可变 File 复用指纹，重新打开文件后流式校验。指纹缺失、文件变化或行范围越界时抛出 `SOURCE_MISMATCH`。请重新扫描并基于新行生成编辑计划。旧版扫描缓存需要重建一次。
 - Rust 在精简改写与重复判断时保留 JSON 数字原文，包括大整数、高精度小数、负零和指数。同一行的重复规则只计一次。整行删除与字段操作互斥。`edits.keep` 以记录序号为键，附件下标从 0 开始。选中行的无效附件下标会触发 `RangeError`。取消或校验失败时，传入的编辑缓存保持原样。
+- `verifyPrepared` 和 `verifyCompaction` 检查用量的继承范围与父会话标识。两者额外扫描最终输出，按保留记录顺序核对附件。未编辑的附件行按每块最多 1 MiB 比较原始字节，已编辑行逐条读取并核对保留的附件。附件不符会抛错。单独调用五参数的 `compareMedia` 只检查编辑缓存。
 - `verifyCompaction(file, { edits: 'audit' })` 返回编辑副本 blob、报告 report、记录大小 sizes、逐项 checks 和汇总结论 equal。也支持 deep 或自定义 Edits。精简可能删除内容。equal 只说明选定检查通过。要求原件可还原时使用根入口的 CSAR1 归档，并保留源文件。
 
 ### 详情搜索

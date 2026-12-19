@@ -90,6 +90,10 @@ pub struct TokenUsage {
     pub complete: bool,
     pub total: Option<Counts>,
     pub step_totals: Counts,
+    /// A recorded total covers exactly these steps but disagrees on billable classes.
+    #[cfg_attr(feature = "bindings", ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pricing_conflict: Option<bool>,
     #[cfg_attr(feature = "bindings", ts(type = "'cumulative' | 'samples' | null"))]
     pub total_source: Option<&'static str>,
     pub total_ref: Option<Location>,
@@ -103,8 +107,10 @@ pub(super) struct Ledger {
     turn: Option<Text>,
     model: Option<Text>,
     cwd: Option<Text>,
-    // A snapshot only needs to modify the ID set for an unterminated response.
-    ids: Arc<HashSet<String>>,
+    session_model: Option<Text>,
+    session_cwd: Option<Text>,
+    // Only an unterminated response can modify the ID index in a snapshot.
+    ids: Arc<HashMap<String, usize>>,
     // A response-only log often repeats a small number of model names.
     response_models: HashSet<Text>,
     legacy: Vec<Step>,
@@ -186,6 +192,16 @@ fn merge_steps(mut steps: Vec<Step>, responses: Vec<Step>) -> (Vec<Step>, usize)
 }
 
 impl Ledger {
+    fn enter_turn(&mut self, id: &FieldValue) {
+        if let Some(next) = id.as_str()
+            && self.turn.as_deref() != Some(next)
+        {
+            self.turn = Some(next.into());
+            self.model = self.session_model.clone();
+            self.cwd = self.session_cwd.clone();
+        }
+    }
+
     pub fn observe(
         &mut self,
         row: &Record,
@@ -195,16 +211,19 @@ impl Ledger {
         let p = row.fields();
         let step = match row.kind.as_deref() {
             Some("session_meta" | "turn_context") => {
+                if row.kind.as_deref() == Some("turn_context") {
+                    self.enter_turn(&p["turn_id"]);
+                } else {
+                    update_text(&mut self.session_model, &p["model"]);
+                    update_text(&mut self.session_cwd, &p["cwd"]);
+                }
                 update_text(&mut self.model, &p["model"]);
                 update_text(&mut self.cwd, &p["cwd"]);
-                if row.kind.as_deref() == Some("turn_context") {
-                    update_text(&mut self.turn, &p["turn_id"]);
-                }
                 None
             }
             Some("event_msg") => match p["type"].as_str() {
                 Some("task_started") => {
-                    update_text(&mut self.turn, &p["turn_id"]);
+                    self.enter_turn(&p["turn_id"]);
                     None
                 }
                 Some("token_count") => self.legacy_step(row, diagnostics),
@@ -268,9 +287,19 @@ impl Ledger {
             return None;
         };
         if let Some(id) = p["response_id"].as_str().filter(|id| !id.is_empty()) {
-            if !Arc::make_mut(&mut self.ids).insert(id.to_owned()) {
+            if let Some(&index) = self.ids.get(id) {
+                let prior = &self.responses[index];
+                let differs = |old: Option<&str>, new: Option<&str>| matches!((old,new), (Some(a),Some(b)) if a != b);
+                if prior.usage != usage
+                    || differs(prior.model.as_deref(), p["model"].as_str())
+                    || differs(prior.turn_id.as_deref(), p["turn_id"].as_str())
+                {
+                    self.incomplete = true;
+                    diagnostics.add("TOKEN_RESPONSE_CONFLICT", loc);
+                }
                 return None;
             }
+            Arc::make_mut(&mut self.ids).insert(id.to_owned(), self.responses.len());
             self.text_bytes += id.len();
         }
         self.thread = Counts::read(&p["thread_token_usage"]).map(|t| (t, loc));
@@ -374,6 +403,18 @@ impl Ledger {
             context_window: self.context,
             total,
             step_totals: sum,
+            pricing_conflict: total
+                .is_some_and(|t| {
+                    t.total == sum.total
+                        && (t.input, t.cached_input, t.cache_write_input, t.output)
+                            != (
+                                sum.input,
+                                sum.cached_input,
+                                sum.cache_write_input,
+                                sum.output,
+                            )
+                })
+                .then_some(true),
             total_source,
             total_ref,
             steps,

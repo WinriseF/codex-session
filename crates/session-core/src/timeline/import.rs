@@ -201,6 +201,8 @@ impl Import {
             primary: String::new(),
             started_ms: self.started_ms,
             ended_ms: self.ended_ms,
+            first_day: None,
+            last_day: None,
             start: days.next().flatten(),
             end: days.next().flatten(),
             last: f.ended_at.or(f.started_at),

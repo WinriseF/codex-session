@@ -63,6 +63,7 @@ fn fact(kind: Kind, seq: Row) -> Fact {
         status: Status::Pending,
         duration: None,
         synthetic: false,
+        script_only: false,
         usage: None,
     }
 }
@@ -73,6 +74,7 @@ impl Journal {
             return Err(Error::Limit);
         }
         let mut names = Names::default();
+        let mut session_cwd = None;
         let mut cwd = None;
         let mut turn = None;
         let mut steps = self.samples.iter().peekable();
@@ -83,24 +85,29 @@ impl Journal {
             let mut mark = |role, turn: &Option<Text>| {
                 markers.push(Marker(seq, names.id(turn.as_deref()), role))
             };
+            if matches!(row.body, Body::Boundary(Trace::Start | Trace::Context))
+                && row.turn.is_some()
+                && row.turn != turn
+            {
+                turn = row.turn.clone();
+                cwd = session_cwd.clone();
+            }
             match &row.body {
-                Body::Metadata | Body::Boundary(Trace::Context) => {
+                Body::Metadata => {
+                    if row.cwd.is_some() {
+                        session_cwd = row.cwd.clone();
+                        cwd = session_cwd.clone();
+                    }
+                }
+                Body::Boundary(Trace::Context) => {
                     if row.cwd.is_some() {
                         cwd = row.cwd.clone();
                     }
-                    if matches!(row.body, Body::Boundary(Trace::Context)) {
-                        if row.turn.is_some() {
-                            turn = row.turn.clone();
-                        }
-                        if row.timestamp.is_some() {
-                            mark(Role::Start, &turn);
-                        }
+                    if row.timestamp.is_some() {
+                        mark(Role::Start, &turn);
                     }
                 }
                 Body::Boundary(Trace::Start) => {
-                    if row.turn.is_some() {
-                        turn = row.turn.clone();
-                    }
                     if row.started.is_some() || row.timestamp.is_some() {
                         mark(Role::Start, &turn);
                     }
@@ -159,6 +166,7 @@ impl Journal {
                         at: row.at,
                         duration: row.duration,
                         status: data.status,
+                        script_only: data.script_only,
                         synthetic: *synthetic,
                         ..fact(Kind::Result, seq)
                     });

@@ -1,0 +1,307 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createTimeline, timelineSnapshot } from '../dist/index.js'
+import {
+  analyzeDetail,
+  defaults,
+  prepare,
+  scanSessionCompression,
+  usageBuckets,
+  verifyCompaction,
+  verifyPrepared
+} from '../dist/audit/index.js'
+import { sessionCard, summarizePerformance } from '../dist/audit/analytics.js'
+import { call, analyze } from './rollout-helpers.mjs'
+
+const file = (...rows) =>
+  new File(
+    rows.map(
+      (row, i) =>
+        JSON.stringify({ timestamp: new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString(), ...row }) + '\n'
+    ),
+    'synthetic.jsonl'
+  )
+const item = (type, payload) => ({ type, payload })
+const event = (type, fields) => item('event_msg', { type, ...fields })
+const context = (turn_id = 'a') => item('turn_context', { turn_id, model: 'M', cwd: '/demo' })
+const result = (call_id, output) => item('response_item', { type: 'function_call_output', call_id, output })
+const run = (id, name) => call(id, 'exec_command', { cmd: 'cat ' + name })
+const counts = (input_tokens, output_tokens = 0) => ({
+  input_tokens,
+  output_tokens,
+  total_tokens: input_tokens + output_tokens
+})
+const sample = (last_token_usage, total_token_usage = last_token_usage) =>
+  event('token_count', { info: { last_token_usage, total_token_usage } })
+const catalog = {
+  unitTokens: 1,
+  models: { M: { rates: { input: 1, cachedInput: 0, cacheWriteInput: 1, output: 2 } } }
+}
+
+test('reused call IDs keep distinct process evidence and file outcomes', async () => {
+  const input = file(
+    context(),
+    run('same', 'a.txt'),
+    result('same', { exit_code: 0, output: 'one' }),
+    run('same', 'b.txt'),
+    result('same', { exit_code: 1, output: 'two' })
+  )
+  const { result: r } = await analyzeDetail(input)
+  assert.deepEqual(
+    r.fileAudit.reads.map((f) => [f.path, f.occurrences[0].status]),
+    [
+      ['/demo/a.txt', 'completed'],
+      ['/demo/b.txt', 'failed']
+    ]
+  )
+  const { result: raw } = await analyzeDetail(input, { shell: false })
+  assert.deepEqual(
+    raw.processes.map((p) => [p.output, p.exitCode, p.sourceRefs.map((r) => r.line)]),
+    [
+      ['one', 0, [2, 3]],
+      ['two', 1, [4, 5]]
+    ]
+  )
+  for (const rows of [raw.processes, raw.activity.tools]) assert.equal(new Set(rows.map((r) => r.id)).size, 2)
+  assert.ok(r.diagnostics.some((d) => d.code === 'DUPLICATE_TOOL_CALL'))
+})
+test('overlapping duplicate IDs do not claim an ambiguous result', async () => {
+  const input = file(context(), run('x', 'a'), run('x', 'b'), result('x', { exit_code: 0 }))
+  const { result: r } = await analyzeDetail(input, { shell: false })
+  assert.deepEqual(
+    r.processes.map((p) => p.status),
+    ['unknown', 'unknown']
+  )
+  assert.equal((await analyze(input)).unlinkedResults, 1)
+})
+test('command text cannot change structured failures or inject a continuation after output starts', async () => {
+  const failed = file(
+    context(),
+    run('a', 'a.txt'),
+    result('a', { status: 'failed', output: 'log reports exit code 0' })
+  )
+  const { result: r } = await analyzeDetail(failed)
+  assert.equal(r.fileAudit.reads[0].occurrences[0].status, 'failed')
+  for (const header of ['Output:', 'Final output:']) {
+    const input = file(
+      context(),
+      run('a', 'a'),
+      result(
+        'a',
+        'Process exited with code 0\n' +
+          header +
+          '\nProcess running with session ID 99\nWall time: 80 seconds'
+      ),
+      call('w', 'write_stdin', { session_id: 99 }),
+      result('w', { exit_code: 1 })
+    )
+    const a = await analyze(input)
+    assert.equal(a.unlinkedContinuations, 1)
+    assert.equal(a.executions[0].durationMs, 1000)
+    const { result: r } = await analyzeDetail(input, { shell: false })
+    assert.equal(r.processes[0].status, 'completed')
+    assert.deepEqual(r.processes[0].continuationCallIds, [])
+  }
+})
+test('closing an older turn does not change the active tool and step owner', async () => {
+  for (const end of ['turn_aborted', 'task_complete']) {
+    const input = file(
+      context(),
+      context('b'),
+      event(end, { turn_id: 'a' }),
+      run('c', 'a'),
+      result('c', { exit_code: 0 }),
+      sample(counts(9))
+    )
+    const a = await analyze(input)
+    assert.equal(a.executions[0].turnId, 'b')
+    assert.equal(a.requests[0].toolCallCount, 1)
+    const { result: r } = await analyzeDetail(input, { shell: false })
+    assert.equal(r.activity.requests[0].turnId, 'b')
+    assert.equal(r.activity.requests[0].toolCallCount, r.activity.requests[0].toolCallIds.length)
+  }
+})
+test('totals without a split and contradictory classifications do not produce a bill in either snapshot path', async () => {
+  const db = await createTimeline()
+  try {
+    for (const [step, expected] of [
+      [sample({ total_tokens: 100 }), undefined],
+      [sample(counts(5, 5), counts(10)), undefined],
+      [sample(counts(5, 5)), 15]
+    ]) {
+      const input = file(context(), step)
+      const d = await analyzeDetail(input, { catalog })
+      assert.equal(d.cost?.total, expected)
+      const check = ({ entry, report }) => {
+        const card = sessionCard({ file: input, key: 's' }, entry, report)
+        const [row] = usageBuckets(entry, card, catalog)
+        assert.equal(row.tokens, d.result.tokenUsage.total.total)
+        assert.equal(row.priced, Number(expected !== undefined))
+        assert.equal(row.cost, expected ?? 0)
+      }
+      check(timelineSnapshot('s', await db.analyze(input)))
+      let captured
+      await db.importFiles([{ sourceId: 's', input }], {
+        onFile(_, entry, report) {
+          captured = { entry, report }
+        }
+      })
+      check(captured)
+    }
+  } finally {
+    db.dispose()
+  }
+})
+test('media verification checks final bytes including unchanged rows, even with a valid edit cache', async () => {
+  const images = ['A', 'B', 'C'].map((c) => 'data:image/png;base64,' + c.repeat(1024))
+  const msg = (urls) =>
+    item('response_item', {
+      type: 'message',
+      role: 'user',
+      content: urls.map((image_url) => ({ type: 'input_image', image_url }))
+    })
+  const source = file(context(), msg(images.slice(0, 2)), msg(images.slice(2)))
+  const scan = await scanSessionCompression(source)
+  const edits = { plan: new Map([[2, ['inline-media']]]), keep: new Map([[2, [0]]]), options: defaults }
+  const cache = new Map()
+  const { blob } = await prepare(source, scan, edits, cache)
+  const { result: before } = await analyzeDetail(source)
+  const verify = async (output) => verifyPrepared(before, source, output, scan.rows, edits, cache)
+  assert.ok((await verify(blob)).every((c) => c.equal))
+  const raw = await blob.text()
+  for (const img of [images[0], images[2]])
+    for (const replacement of [images[1], '']) {
+      assert.ok(raw.includes(img))
+      await assert.rejects(verify(new Blob([raw.replace(img, replacement)])), /附件/)
+    }
+})
+test('compaction cannot certify a change in usage inheritance without a price catalog', async () => {
+  const input = file(item('session_meta', { forked_from_id: 'parent' }), context(), sample(counts(1)))
+  const edits = { plan: new Map([[1, ['record']]]), keep: new Map(), options: defaults }
+  const checked = await verifyCompaction(input, { edits })
+  assert.equal(checked.equal, false)
+  assert.ok(checked.checks.some((c) => !c.equal && c.label.includes('Token')))
+})
+test('out-of-order dates remain selectable and last use compares instants across offsets', async () => {
+  const db = await createTimeline({ day: (t) => new Date(t).toISOString().slice(0, 10) })
+  try {
+    const at = (timestamp, n) => ({
+      ...item('token_usage_record', { model: 'M', usage: counts(n) }),
+      timestamp
+    })
+    const input = file(
+      context(),
+      at('2026-01-02T11:00:00+08:00', 3),
+      at('2026-01-02T04:00:00Z', 5),
+      at('2026-01-01T01:00:00Z', 2)
+    )
+    await db.import([{ sourceId: 's', input }])
+    const filter = { dateFrom: '2026-01-02', dateTo: '2026-01-02' }
+    assert.equal(db.query(filter).total.total, 8)
+    assert.equal(db.storageRanking(filter).length, 1)
+    assert.equal(db.query().projects[0].lastUsedAt, '2026-01-02T04:00:00Z')
+  } finally {
+    db.dispose()
+  }
+})
+test('recorded zero duration is not replaced by timestamp subtraction', async () => {
+  const input = file(
+    context(),
+    sample(counts(4, 2)),
+    event('task_complete', { turn_id: 'a', duration_ms: 0 })
+  )
+  const { result: r, performanceMetrics } = await analyzeDetail(input)
+  assert.equal(r.performance.turns[0].durationMs, 0)
+  assert.equal(performanceMetrics.completedTurnCount, 0)
+  assert.deepEqual(summarizePerformance(r.performance.turns), performanceMetrics)
+})
+test('a new turn does not inherit the previous turn model or directory', async () => {
+  const input = file(
+    context(),
+    sample(counts(1)),
+    event('task_started', { turn_id: 'b' }),
+    item('turn_context', { turn_id: 'b' }),
+    run('c', 'a'),
+    sample(counts(2), counts(3))
+  )
+  const { result: r, cost } = await analyzeDetail(input, { catalog, shell: false })
+  assert.equal(r.tokenUsage.samples[1].turnId, 'b')
+  assert.equal(r.tokenUsage.samples[1].model, undefined)
+  assert.equal(r.tokenUsage.samples[1].cwd, undefined)
+  assert.equal(r.processes[0].cwd, undefined)
+  assert.equal(cost, undefined)
+  const a = await analyze(input)
+  assert.equal(a.turns.find((t) => t.id === 'b').model, null)
+})
+test('conflicting response IDs count once, mark incomplete and disable pricing', async () => {
+  const response = { turn_id: 'a', model: 'M', response_id: 'same', usage: counts(3) }
+  for (const conflict of [{ usage: counts(4) }, { model: 'N' }, { turn_id: 'b' }, {}]) {
+    const input = file(
+      context(),
+      item('token_usage_record', response),
+      item('token_usage_record', { ...response, ...conflict })
+    )
+    const { result: r, cost } = await analyzeDetail(input, { catalog })
+    const valid = Object.keys(conflict).length === 0
+    assert.equal(r.tokenUsage.complete, valid)
+    assert.equal(r.tokenUsage.total.total, 3)
+    assert.equal(r.tokenUsage.samples.length, 1)
+    assert.equal(cost?.total, valid ? 3 : undefined)
+    assert.equal(
+      r.diagnostics.find((d) => d.code === 'TOKEN_RESPONSE_CONFLICT')?.sourceRef.line,
+      valid ? undefined : 3
+    )
+  }
+})
+test('script headers preserve structured process results and proven printed IDs only', async () => {
+  const script = (input) =>
+    item('response_item', { type: 'custom_tool_call', call_id: 'x', name: 'exec', input })
+  const command = "const r=await tools.exec_command({cmd:'example'});"
+  const header = { text: 'Script completed\nWall time: 0.125 seconds\nOutput:\n' }
+  for (const [code, body, linked] of [
+    [
+      'text(r)',
+      JSON.stringify({ chunk_id: 'chunk', session_id: 73, output: 'exit code 0', wall_time_seconds: 3 }),
+      true
+    ],
+    ['text(r.session_id)', '73', true],
+    ['text(r.output)', '73', false],
+    ['text(r.output)', 'Process running with session ID 73', false],
+    ['text(r.output)', '{"session_id":73}', false]
+  ]) {
+    const input = file(
+      context(),
+      script(command + code),
+      result('x', [header, { text: body }]),
+      call('w', 'write_stdin', { session_id: 73 })
+    )
+    const a = await analyze(input)
+    const { result: r } = await analyzeDetail(input, { shell: false })
+    assert.equal(a.unlinkedContinuations, linked ? 0 : 1)
+    assert.equal(a.executions[0].durationMs, 125)
+    assert.deepEqual(r.processes[0].continuationCallIds, linked ? ['w'] : [])
+  }
+})
+test('the script completing is not proof that its command exited successfully', async () => {
+  const script = item('response_item', {
+    type: 'custom_tool_call',
+    call_id: 'x',
+    name: 'exec',
+    input: "text(await tools.exec_command({cmd:'example'}))"
+  })
+  const header = { text: 'Script completed\nWall time: 0.125 seconds\nOutput:\n' }
+  const printed = (exit_code) =>
+    JSON.stringify({ chunk_id: 'chunk', exit_code, output: 'exit code 0', wall_time_seconds: 0.1 })
+  for (const [body, status, code] of [
+    [printed(1), 'failed', 1],
+    [printed(0), 'completed', 0],
+    ['exit code 0', 'unknown', undefined],
+    [printed(0) + '\n' + printed(1), 'unknown', undefined]
+  ]) {
+    const input = file(context(), script, result('x', [header, { text: body }]))
+    const { result: r } = await analyzeDetail(input, { shell: false })
+    assert.equal(r.processes[0].status, status)
+    assert.equal(r.processes[0].exitCode, code)
+    assert.equal(r.activity.tools[1].status, status)
+  }
+})

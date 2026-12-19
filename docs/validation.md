@@ -437,7 +437,7 @@ node scripts/compare-blob.mjs "$work/baseline.mjs"
 
 ## 本地对账
 
-`npm run test:real -- /path/to/rollouts` 仅在开发者显式提供目录时运行，要求至少一份磁盘大小达到 1 GiB 的日志。脚本以首次枚举时的长度为边界，用 Node 流与 JSON.parse 独立核对物理行、响应 ID、六项计数、回合与压缩证据，并比较 SDK 目录和详情。只输出计数与时间。没有独立响应的旧格式步骤单列为 unverifiedSteps。无效行、不匹配或未配对响应使检查失败。对会覆写前缀的写入器请使用静止的原件。该脚本不参加自动化测试，不提交原始数据和实测报告。
+`npm run test:real -- /path/to/rollouts` 仅在开发者显式提供目录时运行，要求至少一份磁盘大小达到 1 GiB 的日志。脚本以首次枚举时的长度为边界，用 Node 解压与 JSON.parse 独立核对物理行、类型和解压后的原始字节范围。再按回合和用量重新配对旧格式与响应记录，核验步骤计数、累计来源、未分配用量、直接工具调用、来源引用及压缩模型提示。只输出计数和固定的错误类别。没有独立响应的旧格式步骤单列为 legacyOnlySteps，并核对原始单步用量。`tests/reconcile.test.mjs` 会故意更改来源、配对和计数，确认核对脚本能发现差异。无效行、不匹配或未配对响应使检查失败。对会覆写前缀的写入器请使用静止的原件。该脚本不参加自动化测试，不提交原始数据和实测报告。
 
 tests/analytics.test.mjs 与 tests/rollout-*.test.mjs 使用合成输入验证公开 API、计价隔离、物理行、关联、取消与归档语义。
 

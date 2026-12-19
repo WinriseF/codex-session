@@ -89,16 +89,73 @@ struct ChangeGroup {
     patches: Vec<Patch>,
 }
 
+/// Commands count visible statements. Outcomes count processes, including
+/// processes without an analysis when the caller has disabled shell parsing.
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
+#[derive(Default, Copy, Clone, Serialize, Debug, PartialEq, Eq)]
+pub struct CommandStats {
+    pub count: usize,
+    pub successful: usize,
+    pub failed: usize,
+}
+
+impl CommandStats {
+    pub(crate) fn observe(&mut self, status: Status, commands: usize) {
+        self.count += commands;
+        match status {
+            Status::Completed => self.successful += 1,
+            Status::Failed | Status::Interrupted => self.failed += 1,
+            Status::Unknown | Status::Pending | Status::Running => {}
+        }
+    }
+}
+
 #[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "FileAudit"))]
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Audit {
+    #[serde(skip)]
+    pub command_stats: CommandStats,
     reads: Vec<ReadGroup>,
     changes: Vec<ChangeGroup>,
     read_operations: usize,
     search_operations: usize,
     patch_attempts: usize,
     failed_patch_attempts: usize,
+}
+impl Audit {
+    /// Consume file evidence, retaining only names and physical source lines.
+    /// Read occurrences and patch references use one-based record sequences.
+    pub fn into_paths(
+        self,
+        lines: &[u64],
+    ) -> Result<Vec<crate::audit::search::directory::Paths>, Error> {
+        use crate::audit::search::directory::Paths;
+        let line = |seq: u32| {
+            let index = seq.checked_sub(1).ok_or(Error::Limit)?;
+            lines.get(index as usize).copied().ok_or(Error::Limit)
+        };
+        let mut paths = Vec::with_capacity(self.reads.len() + self.changes.len());
+        for row in self.reads {
+            let refs = row
+                .occurrences
+                .into_iter()
+                .map(|o| line(o.source_ref))
+                .collect::<Result<_, _>>()?;
+            paths.push(Paths(vec![row.path.path], refs));
+        }
+        for row in self.changes {
+            let mut names = vec![row.path.path];
+            names.extend(row.original_paths);
+            let refs = row
+                .patches
+                .into_iter()
+                .map(|p| line(p.source_ref))
+                .collect::<Result<_, _>>()?;
+            paths.push(Paths(names, refs));
+        }
+        Ok(paths)
+    }
 }
 struct PatchInput {
     change: Change,
@@ -110,12 +167,16 @@ struct PatchInput {
 #[derive(Default)]
 pub struct Collector {
     report: Audit,
+    visible: Option<CommandStats>,
     patches: Vec<PatchInput>,
     tool_reads: Vec<Read>,
     shell_reads: Vec<Read>,
     sources: Vec<(String, Context)>,
 }
 impl Collector {
+    pub(crate) fn process(&mut self, status: Status) {
+        self.report.command_stats.observe(status, 0);
+    }
     pub(crate) fn patch(
         &mut self,
         seq: u32,
@@ -255,6 +316,9 @@ impl Collector {
                 .occurrences
                 .sort_by(|a, b| a.sequence.total_cmp(&b.sequence));
             self.report.reads.push(group)
+        }
+        if let Some(visible) = self.visible {
+            self.report.command_stats = visible;
         }
         Ok(self.report)
     }

@@ -34,6 +34,7 @@ pub fn handle(
         Control::Parsed(tree) => Some(tree),
     };
     out.extend_from_slice(br#"{"items":["#);
+    let paths_only = detail.as_ref().is_some_and(|task| task.paths_only);
     let mut count = 0;
     loop {
         let step = if let Some(task) = detail.as_mut() {
@@ -48,15 +49,17 @@ pub fn handle(
                 nested,
             } => {
                 out.extend_from_slice(br#"],"parse":"#);
-                write_json(out, &(dialect, nested.then_some(source)));
+                write_json(out, &(dialect, (nested || paths_only).then_some(source)));
                 out.push(b'}');
                 return Ok(());
             }
             Step::Ready(analysis) => {
-                if count > 0 {
-                    out.push(b',')
+                if !paths_only {
+                    if count > 0 {
+                        out.push(b',')
+                    }
+                    write_json(out, &analysis);
                 }
-                write_json(out, &analysis);
                 count += 1;
                 if count == 128 || out.len() >= 512 * 1024 {
                     out.extend_from_slice(b"]}");

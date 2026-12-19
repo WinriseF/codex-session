@@ -34,7 +34,7 @@ async function packagedDetail(files, start, shell) {
       }
       await grammar.driveShell(processes, run)
     }
-    const [audit, diagnostics] = run({ detail: 'files' })
+    const [audit, diagnostics, commandStats] = run({ detail: 'files' })
     stats.ms += performance.now() - t
     stats.records += summary.recordCount
     stats.decoded += summary.bytesRead
@@ -45,6 +45,7 @@ async function packagedDetail(files, start, shell) {
       hash(metrics),
       hash(overview),
       hash(audit),
+      hash(commandStats),
       hashHelpers(restored)
     ]
     if (shell) {

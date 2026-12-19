@@ -199,7 +199,7 @@ export function limits({ maxSamples, maxDiagnostics }: Pick<Options, 'maxSamples
 }
 
 type DetailRow = {
-  source: [number, number, number]
+  source: [number, number, number] | number
   activity?: boolean
   missing?: boolean
   timestamp?: string

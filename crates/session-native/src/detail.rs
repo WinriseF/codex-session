@@ -16,7 +16,7 @@ use codex_session_core::{
 pub use codex_session_core::{
     Location,
     audit::{
-        files::evidence::Audit,
+        files::evidence::{Audit, CommandStats},
         tools::detail::{Page, Summary},
     },
     timeline::activity::Analysis,

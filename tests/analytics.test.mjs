@@ -29,6 +29,7 @@ import {
   usageBreakdown,
   priceCoverage,
   commandSources,
+  commandStats,
   commandRows,
   tokenEvidence,
   peakUsage,
@@ -524,4 +525,70 @@ test('inspection validates whole references and truncates at character boundarie
     await assert.rejects(inspectTrace(input, { ...event, refs: [{ ...ref, ...invalid }] }), {
       code: 'INPUT_READ'
     })
+})
+
+test('visible commands and process outcomes are distinct with or without shell parsing', async () => {
+  const rows = [{ type: 'session_meta', payload: { cwd: '/demo' } }]
+  for (const [i, cmd] of ['git status; cargo test', 'cd .', 'cat c.txt', 'npm test', 'ls'].entries()) {
+    const call_id = 'c' + i
+    rows.push({
+      type: 'response_item',
+      payload: { type: 'function_call', name: 'exec_command', call_id, arguments: JSON.stringify({ cmd }) }
+    })
+    if (i < 4)
+      rows.push({
+        type: 'response_item',
+        payload: {
+          type: 'function_call_output',
+          call_id,
+          output: 'Process exited with code ' + (i % 2) + '\nFinal output:\nabc'
+        }
+      })
+  }
+  const source = file(rows.map((r) => JSON.stringify(r)).join('\r\n\r\n'))
+  for (const shell of [true, false]) {
+    const detail = await analyzeDetail(source, { shell })
+    assert.deepEqual(detail.commandStats, commandStats(detail.result.processes))
+    assert.deepEqual(
+      detail.commandStats,
+      shell ? { count: 3, successful: 1, failed: 1 } : { count: 0, successful: 2, failed: 2 }
+    )
+  }
+  const hidden = await analyzeDetail(file(raw.replace('echo hello', 'cat c.txt')))
+  assert.deepEqual(hidden.commandStats, { count: 0, successful: 0, failed: 0 })
+  assert.equal(hidden.result.fileAudit.reads[0].path, 'C:/demo/c.txt')
+})
+
+test('directory file pages use physical line numbers and both sides of a move', async () => {
+  const rows = [{ type: 'turn_context', timestamp: '2026-01-01 12:34:56', payload: { cwd: '/repo' } }]
+  for (let i = 0; i < 517; i++)
+    rows.push({
+      type: 'event_msg',
+      payload: {
+        type: 'patch_apply_end',
+        success: true,
+        changes: {
+          ['src/old' + i + '.ts']: {
+            type: 'update',
+            move_path: 'lib/next' + i + '.ts',
+            unified_diff: '-one\n+two'
+          }
+        }
+      }
+    })
+  const source = file(rows.map((r) => JSON.stringify(r)).join('\n\n'))
+  const cache = new SearchCache(1 << 20)
+  for (const query of ['SRC\\old516.ts', 'LIB/next516.ts', 'lib/next', 'src\\\\old516.ts']) {
+    const request = { file: source, mode: 'files', query }
+    const hit = await searchFile(request, { cache })
+    assert.deepEqual(hit, await searchFile(request))
+    if (query === 'lib/next') {
+      assert.equal(hit.count, 517)
+      assert.deepEqual(
+        hit.lines,
+        Array.from({ length: 20 }, (_, i) => 2 * i + 3)
+      )
+    } else assert.deepEqual(hit.lines, query.includes('\\\\') ? [] : [1035])
+  }
+  cache.clear()
 })

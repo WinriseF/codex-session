@@ -121,6 +121,7 @@ pub enum Page {
     Trace(Vec<Trace>),
 }
 
+#[derive(Default)]
 pub struct Report {
     tools: std::vec::IntoIter<Activity>,
     processes: VecDeque<Run>,
@@ -389,14 +390,12 @@ impl Journal {
         notices
     }
 
-    pub fn finish(mut self) -> Result<(Report, Summary, Collector), Error> {
+    fn file_evidence(&mut self) -> Result<(Graph, Vec<Activity>), Error> {
         self.omit = Default::default();
         self.aliases = Default::default();
         self.stored_keys = Default::default();
         let graph = self.join()?;
         let tools = activity(&self.rows, &graph.tools);
-        let diagnostics = self.diagnostics(&graph, &tools);
-        let processes = runs(&mut self.rows, &graph, &tools)?;
         self.files.associate(|seq| row(&self.rows, seq).cwd.clone());
         for &(i, status) in &graph.reads {
             let a = &tools[i];
@@ -415,6 +414,31 @@ impl Journal {
         }
         if graph.requests.len() != self.samples.len() {
             return Err(Error::Limit);
+        }
+        Ok((graph, tools))
+    }
+
+    /// File queries use the same graph and commands as full detail. They do
+    /// not need process output, notices, rendered steps or trace previews.
+    pub fn finish_paths(mut self) -> Result<(Vec<u64>, ShellAudit, Collector), Error> {
+        let (mut graph, tools) = self.file_evidence()?;
+        for process in &mut graph.processes {
+            process.results.clear();
+        }
+        let report = Report {
+            processes: runs(&mut self.rows, &graph, &tools)?,
+            ..Report::default()
+        };
+        let lines = self.rows.into_iter().map(|r| r.line).collect();
+        Ok((lines, report.shell()?, self.files))
+    }
+
+    pub fn finish(mut self) -> Result<(Report, Summary, Collector), Error> {
+        let (graph, tools) = self.file_evidence()?;
+        let diagnostics = self.diagnostics(&graph, &tools);
+        let processes = runs(&mut self.rows, &graph, &tools)?;
+        for p in &processes {
+            self.files.process(p.status);
         }
         let (trace, inferred) = self.trace(&graph, &tools)?;
         let steps = self

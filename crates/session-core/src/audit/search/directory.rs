@@ -40,8 +40,8 @@ pub enum Mode {
     Files,
 }
 
-#[derive(Deserialize)]
-pub struct Paths(Vec<String>, Vec<u64>);
+#[derive(Deserialize, Serialize)]
+pub struct Paths(pub(crate) Vec<String>, pub(crate) Vec<u64>);
 impl Paths {
     fn cost(&self) -> u64 {
         160 + self.1.len() as u64 * 8 + self.0.iter().map(|s| 48 + 2 * units(s) as u64).sum::<u64>()

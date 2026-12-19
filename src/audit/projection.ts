@@ -1,8 +1,11 @@
 // The binding only owns the source stream and the Acorn parser. The
 // current page's calls and session IDs are shared with timeline analysis.
+import { SessionError, type Input, type Options } from '../types.js'
+import { describe } from '../compression.js'
+import { openTimeline } from '../timeline.js'
 import { auditEngine } from './core.js'
 import { ExecDecoder } from '../exec.js'
-import type { DetailJob, bind } from '../wasm.js'
+import { limit, type DetailJob, type bind } from '../wasm.js'
 import type { SourceRef } from './types.js'
 
 export function decodeExecSource(source: string, outerCallId: string) {
@@ -10,7 +13,7 @@ export function decodeExecSource(source: string, outerCallId: string) {
 }
 
 /** @internal Private reader state for one audit job. */
-export function detailCollector(max = 64 * 1024 ** 2, snapshot?: Blob[]) {
+export function detailCollector(max = 64 * 1024 ** 2, mode?: Blob[] | 'paths') {
   const refs: SourceRef[] = []
   const restored = new Map<string, unknown>()
   let engine: ReturnType<typeof bind>, exec: ExecDecoder
@@ -18,16 +21,16 @@ export function detailCollector(max = 64 * 1024 ** 2, snapshot?: Blob[]) {
     connect(reader) {
       engine = reader
       exec = new ExecDecoder(reader)
-      reader.audit({ detail: { start: max } })
+      reader.audit({ detail: mode === 'paths' ? { startPaths: max } : { start: max } })
     },
     consume(page, rows) {
-      if (snapshot && page) {
+      if (page && mode && mode !== 'paths') {
         // Blob rejects shared or resizable backing buffers in some browsers.
         const bytes =
           page.buffer instanceof ArrayBuffer && !page.buffer.resizable
             ? (page as Uint8Array<ArrayBuffer>)
             : new Uint8Array(page)
-        snapshot.push(new Blob([bytes]))
+        mode.push(new Blob([bytes]))
       }
       let script = rows[0]?.script
       while (script) {
@@ -36,15 +39,42 @@ export function detailCollector(max = 64 * 1024 ** 2, snapshot?: Blob[]) {
       }
       const times: number[][] = []
       for (const row of rows) {
-        const [line, byteStart, byteEnd] = row.source
-        refs.push({ line, byteStart, byteEnd })
+        let sequence = row.source
+        if (Array.isArray(sequence)) {
+          const [line, byteStart, byteEnd] = sequence
+          sequence = refs.push({ line, byteStart, byteEnd })
+        }
         if (row.missing && row.timestamp) {
           const at = Date.parse(row.timestamp)
-          if (Number.isFinite(at)) times.push([refs.length, at])
+          if (Number.isFinite(at)) times.push([sequence, at])
         }
       }
       if (times.length) engine.audit({ detail: { times } })
     }
   }
   return { refs, restored, job }
+}
+
+/** @internal File search uses the same input, limits and timestamps as a full audit. */
+export async function readProjection(
+  input: Input,
+  options: Pick<Options, 'onProgress' | 'signal'> & { maxDecodedBytes?: number; maxRecordBytes?: number },
+  mode?: Blob[] | 'paths'
+) {
+  const { signal, onProgress } = options
+  const source = describe(input)
+  const maxDecodedBytes = Math.min(
+    limit(options.maxDecodedBytes ?? Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER),
+    limit(source.maxDecodedBytes ?? Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER)
+  )
+  const { refs, restored, job } = detailCollector(options.maxRecordBytes, mode)
+  const db = await openTimeline({}, job)
+  const analysis = await db
+    .analyze({ ...source, maxDecodedBytes }, { signal, onProgress, maxDiagnostics: 1024 })
+    .finally(() => db.dispose())
+  const file = source.input instanceof File ? source.input : undefined
+  if (!job.completed) throw new SessionError('WASM_RUNTIME')
+  if (mode !== 'paths' && refs.length !== analysis.summary.recordCount) throw new SessionError('INPUT_READ')
+  const task = job.completed
+  return { file, analysis, refs, restored, task }
 }

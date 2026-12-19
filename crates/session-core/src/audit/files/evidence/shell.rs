@@ -34,6 +34,10 @@ pub struct ShellAudit {
 }
 
 impl ShellAudit {
+    pub fn has_processes(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     pub(crate) fn push(&mut self, input: Input, context: Context, first: u32) -> Result<(), Error> {
         let process = Process {
             id: input.id.clone(),
@@ -50,8 +54,12 @@ impl ShellAudit {
         if let Step::Ready(analysis) = &mut step {
             let process = self.pending.pop_front().ok_or(Error::Limit)?;
             files.collect_shell(&process, analysis);
-            if !analysis.commands.is_empty() && analysis.status != "complete" {
-                self.notice(process, analysis);
+            let visible = files.visible.get_or_insert_default();
+            if !analysis.commands.is_empty() {
+                visible.observe(process.context.status, analysis.commands.len());
+                if analysis.status != "complete" {
+                    self.notice(process, analysis);
+                }
             }
         }
         Ok(step)

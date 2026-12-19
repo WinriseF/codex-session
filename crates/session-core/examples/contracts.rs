@@ -49,6 +49,7 @@ fn main() {
     api.visit::<core::audit::tools::detail::Page>();
     api.visit::<core::audit::tools::detail::Summary>();
     api.visit::<core::audit::files::evidence::Audit>();
+    api.visit::<core::audit::files::evidence::CommandStats>();
     api.visit::<core::audit::archive::PageRow>();
     api.visit::<core::audit::archive::Totals>();
     api.visit::<core::audit::archive::Transform>();

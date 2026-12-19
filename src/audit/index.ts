@@ -2,16 +2,13 @@ import { scanSessionCompression } from './archive/scan.js'
 import { defaults, presetPlan } from './archive/rules.js'
 import { prepare, readRow, type CachedEdit, type Edits } from './archive/export.js'
 import { compareAudit, compareMedia } from './archive/validation.js'
-import { commandStats } from './metrics.js'
 import { estimateApiCost, type PriceCatalog } from './api-cost.js'
 
-import { openTimeline } from '../timeline.js'
-import { SessionError, type Options, type Input } from '../types.js'
+import type { Input, Options } from '../types.js'
 import { readBytes } from '../input.js'
 import { describe } from '../compression.js'
-import { limit } from '../wasm.js'
 import type { SessionParseResult, SessionCompressionRecord } from './types.js'
-import { detailCollector } from './projection.js'
+import { readProjection } from './projection.js'
 import { parseCodexSession, finishFiles, optional } from './parser.js'
 import { auditEngine, smallEngine } from './core.js'
 
@@ -82,22 +79,9 @@ export function analyzeDetail(input: Input, options: StreamOptions = {}) {
 }
 
 async function readDetail(input: Input, options: StreamOptions, parts?: Blob[]) {
-  const { signal, onProgress } = options
-  const source = describe(input)
-  const maxDecodedBytes = Math.min(
-    limit(options.maxDecodedBytes ?? Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER),
-    limit(source.maxDecodedBytes ?? Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER)
-  )
-  const { refs, restored, job } = detailCollector(options.maxRecordBytes, parts)
-  const db = await openTimeline({}, job)
-  const analysis = await db
-    .analyze({ ...source, maxDecodedBytes }, { signal, onProgress, maxDiagnostics: 1024 })
-    .finally(() => db.dispose())
+  const { signal } = options
+  const { file, analysis, refs, restored, task } = await readProjection(input, options, parts)
   const size = analysis.sizeBytes
-  const file = source.input instanceof File ? source.input : undefined
-  if (!job.completed) throw new SessionError('WASM_RUNTIME')
-  if (refs.length !== analysis.summary.recordCount) throw new SessionError('INPUT_READ')
-  const task = job.completed
   const shell = options.shell !== false
   const { data, diagnostics, inferredModels } = parseCodexSession(refs, analysis, restored, task, shell)
   if (shell && data.processes.length) {
@@ -105,7 +89,7 @@ async function readDetail(input: Input, options: StreamOptions, parts?: Blob[]) 
     await driveShell(data.processes, task.audit, options.shellBaseUrl, signal)
     data.processes = data.processes.filter((p) => p.analysis?.commands.length)
   }
-  const fileAudit = finishFiles(task, refs, diagnostics)
+  const { fileAudit, commandStats } = finishFiles(task, refs, diagnostics)
   const result: SessionParseResult = {
     source: {
       name: options.name ?? file?.name ?? '',
@@ -123,7 +107,7 @@ async function readDetail(input: Input, options: StreamOptions, parts?: Blob[]) 
     result,
     inferredModels,
     performanceMetrics: optional(analysis.performance),
-    commandStats: commandStats(result.processes),
+    commandStats,
     cost: options.catalog
       ? estimateApiCost(
           result.tokenUsage,

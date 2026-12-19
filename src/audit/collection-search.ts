@@ -1,7 +1,7 @@
 import { auditEngine } from './core.js'
 import { createScheduler, pump } from '../input.js'
 import { SessionError, type Input } from '../types.js'
-import { analyzeDetail } from './index.js'
+import { readProjection } from './projection.js'
 import { versionOf } from './collection.js'
 export type SearchMode = 'messages' | 'tools' | 'files' | 'identity'
 export type SearchRequest = { file: File; query: string; mode: Exclude<SearchMode, 'identity'> }
@@ -55,24 +55,26 @@ async function search(
   let skipped = 0
   try {
     if (mode === 'files') {
-      const { result, coverage } = await analyzeDetail(input, {
-        signal,
-        maxDecodedBytes: 8 * 1024 ** 3,
-        maxRecordBytes: 512 * 1024 ** 2
-      })
-      skipped = coverage.truncatedFields
-      const paths: [string[], number[]][] = []
-      function send() {
-        if (paths.length) run({ paths: [token, paths] })
-        paths.length = 0
+      const { task, analysis } = await readProjection(
+        input,
+        {
+          signal,
+          maxDecodedBytes: 8 * 1024 ** 3,
+          maxRecordBytes: 512 * 1024 ** 2
+        },
+        'paths'
+      )
+      skipped = analysis.truncatedFields
+      if (task.audit<boolean>({ detail: { finish: true } })) {
+        const { driveShell } = await import('./shell-analysis.js')
+        await driveShell([], task.audit, undefined, signal)
       }
-      function record(names: string[], rows: { sourceRef?: { line: number } }[]) {
-        paths.push([names, rows.flatMap((r) => (r.sourceRef ? [r.sourceRef.line] : []))])
-        if (paths.length === 512) send()
+      for (;;) {
+        signal.throwIfAborted()
+        const page = task.audit({ detail: 'page' })
+        if (!page) break
+        run({ paths: [token, page] })
       }
-      for (const row of result.fileAudit.reads) record([row.path], row.occurrences)
-      for (const row of result.fileAudit.changes) record([row.path, ...row.originalPaths], row.patches)
-      send()
     } else {
       let discard = false
       function feed(bytes?: Uint8Array): undefined {

@@ -75,6 +75,7 @@ fn check_detail(
         fingerprint(&detail.metrics)?,
         fingerprint(&detail.overview)?,
         fingerprint(&detail.files)?,
+        fingerprint(&detail.files.command_stats)?,
         fingerprint(&detail.resolved)?,
     ];
     #[cfg(feature = "shell")]

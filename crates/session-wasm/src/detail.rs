@@ -7,6 +7,7 @@ use codex_session_core::{
     audit::{
         command::shell::{Step, Syntax},
         files::evidence::{Collector, ShellAudit},
+        search::directory::Paths,
         tools::detail::{Journal, Report, Stream},
     },
 };
@@ -17,6 +18,7 @@ use serde_json::Value;
 #[serde(rename_all = "camelCase")]
 pub(super) enum Command {
     Start(usize),
+    StartPaths(usize),
     Next,
     Times(Vec<(u32, i64)>),
     Finish(bool),
@@ -29,6 +31,9 @@ pub(super) struct Task {
     report: Option<Report>,
     files: Option<Collector>,
     shell: Option<ShellAudit>,
+    pub paths_only: bool,
+    lines: Vec<u64>,
+    paths: std::vec::IntoIter<Paths>,
 }
 
 pub(super) fn command(
@@ -37,18 +42,21 @@ pub(super) fn command(
     cmd: Command,
     out: &mut Vec<u8>,
 ) -> Result<(), Error> {
-    if let Command::Start(max) = cmd {
+    if let Command::Start(max) | Command::StartPaths(max) = cmd {
         *task = Some(Box::new(Task {
             stream: Some(Stream::new(max)?),
             report: None,
             files: None,
             shell: None,
+            paths_only: matches!(cmd, Command::StartPaths(_)),
+            lines: vec![],
+            paths: Default::default(),
         }));
         return Ok(());
     }
     let t = task.as_mut().ok_or(Error::Limit)?;
     match cmd {
-        Command::Start(_) => unreachable!(),
+        Command::Start(_) | Command::StartPaths(_) => unreachable!(),
         Command::Next => {
             if let Some(script) = t.stream()?.resume(log)? {
                 write_json(out, &script);
@@ -60,7 +68,15 @@ pub(super) fn command(
                 journal.fallback_time(seq, at)?;
             }
         }
-        Command::Finish(shell) => {
+        Command::Finish(true) if t.paths_only => {
+            let journal = t.stream.take().ok_or(Error::Limit)?.finish()?;
+            let (lines, shell, files) = journal.finish_paths()?;
+            write_json(out, &shell.has_processes());
+            t.lines = lines;
+            t.shell = Some(shell);
+            t.files = Some(files);
+        }
+        Command::Finish(shell) if !t.paths_only => {
             let journal = t.stream.take().ok_or(Error::Limit)?.finish()?;
             let (report, summary, files) = journal.finish()?;
             if shell {
@@ -70,6 +86,19 @@ pub(super) fn command(
             t.files = Some(files);
             write_json(out, &summary);
         }
+        Command::Page if t.paths_only => {
+            if let Some(files) = t.files.take() {
+                t.shell.take().ok_or(Error::Limit)?.finish()?;
+                t.paths = files.finish()?.into_paths(&t.lines)?.into_iter();
+                t.lines = vec![];
+            }
+            if t.paths.len() == 0 {
+                *task = None;
+            } else {
+                let page: Vec<_> = t.paths.by_ref().take(512).collect();
+                write_json(out, &page);
+            }
+        }
         Command::Page => {
             if let Some(page) = t.report.as_mut().ok_or(Error::Limit)?.page() {
                 write_json(out, &page)
@@ -77,6 +106,7 @@ pub(super) fn command(
                 t.report = None;
             }
         }
+        Command::Finish(_) => return Err(Error::Limit),
         Command::Files => {
             let notices = t
                 .shell
@@ -85,7 +115,7 @@ pub(super) fn command(
                 .transpose()?
                 .unwrap_or_default();
             let audit = t.files.take().ok_or(Error::Limit)?.finish()?;
-            write_json(out, &(audit, notices));
+            write_json(out, &(&audit, notices, audit.command_stats));
             *task = None;
         }
     }
@@ -111,7 +141,7 @@ impl Task {
         log: &mut Log,
         bytes: &[u8],
         history: bool,
-        rows: &mut [Value],
+        rows: &mut Vec<Value>,
     ) -> Result<(), Error> {
         let script = self.stream()?.push(log, bytes, history, rows)?;
         // Drop reader-only fields. The JS object referenced by the result
@@ -119,11 +149,15 @@ impl Task {
         for row in rows.iter_mut() {
             let fields = row.as_object_mut().ok_or(Error::Limit)?;
             let source = fields.get_mut("source").ok_or(Error::Limit)?;
-            *source = Value::Array(vec![
-                source["line"].take(),
-                source["byteStart"].take(),
-                source["byteEnd"].take(),
-            ]);
+            *source = if self.paths_only {
+                source["sequence"].take()
+            } else {
+                Value::Array(vec![
+                    source["line"].take(),
+                    source["byteStart"].take(),
+                    source["byteEnd"].take(),
+                ])
+            };
             let activity = fields.contains_key("activity");
             let stamp = activity || fields.contains_key("missing");
             fields.retain(|key, _| match key.as_str() {
@@ -136,6 +170,15 @@ impl Task {
         if let Some(script) = script {
             rows.first_mut().ok_or(Error::Limit)?["script"] =
                 serde_json::to_value(script).map_err(|_| Error::Limit)?;
+        }
+        if self.paths_only {
+            // No JS source objects are needed for a directory search. Return
+            // only work the host actually needs to perform, in input order.
+            rows.retain(|r| {
+                r.get("script").is_some()
+                    || r.get("activity").is_some()
+                    || r.get("missing").is_some()
+            });
         }
         Ok(())
     }

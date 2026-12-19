@@ -62,21 +62,16 @@ export function parseCodexSession(
       }
     } else
       for (const e of page.trace) {
-        const tool = e.tool === undefined ? undefined : tools[e.tool]
-        const event: TraceEvent = {
-          id: e.id,
-          kind: e.kind,
-          turn: e.turn,
-          turnId: e.turnId ?? undefined,
-          timestamp: e.timestamp ?? undefined,
-          preview: e.preview,
-          refs: tool?.sourceRefs ?? e.refs.map(ref)
-        }
+        const { tool: index, step, stored, parentId, ...fields } = e
+        const tool = index === undefined ? undefined : tools[index]
+        const event: TraceEvent = Object.assign(optional(fields), {
+          refs: tool?.sourceRefs ?? fields.refs.map(ref)
+        })
         if (tool) {
-          if (e.stored) event.resolvedInput = restored.get(e.stored)
+          if (stored) event.resolvedInput = restored.get(stored)
           event.tool = tool
-          event.parentId = e.parentId
-        } else if (e.step !== undefined) event.step = requests[e.step]
+          event.parentId = parentId
+        } else if (step !== undefined) event.step = requests[step]
         trajectory.push(event)
       }
   }
@@ -109,13 +104,15 @@ function resolveSource(item: { sourceRef?: SourceRef }, refs: SourceRef[]) {
 }
 
 export function finishFiles(engine: Engine, refs: SourceRef[], diagnostics: ParseDiagnostic[]) {
-  const [audit, notices] = engine.audit<[FileAudit, ParseDiagnostic[]]>({ detail: 'files' })
+  const [fileAudit, notices, commandStats] = engine.audit<
+    [FileAudit, ParseDiagnostic[], import('../contracts.js').CommandStats]
+  >({ detail: 'files' })
   for (const notice of notices) {
     resolveSource(notice, refs)
     diagnostics.push(notice)
   }
-  for (const group of audit.reads) for (const read of group.occurrences) resolveSource(read, refs)
-  for (const group of audit.changes) for (const patch of group.patches) resolveSource(patch, refs)
-  for (const list of [audit.reads, audit.changes]) list.sort((a, b) => a.path.localeCompare(b.path))
-  return audit
+  for (const group of fileAudit.reads) for (const read of group.occurrences) resolveSource(read, refs)
+  for (const group of fileAudit.changes) for (const patch of group.patches) resolveSource(patch, refs)
+  for (const list of [fileAudit.reads, fileAudit.changes]) list.sort((a, b) => a.path.localeCompare(b.path))
+  return { fileAudit, commandStats }
 }

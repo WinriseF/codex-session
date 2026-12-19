@@ -5,10 +5,15 @@ import type {
   createTimeline,
   SessionOrder
 } from '../index.js'
-import type { UsageTotals as Totals } from '../contracts.js'
+import type { UsageTotals as Totals, UsageBucket } from '../contracts.js'
 import type { SessionSource, SessionTokenUsage } from './types.js'
 import { tokenEvidence } from './metrics.js'
-import { normalizeProjectKey, UNKNOWN_PROJECT } from './grouping.js'
+import {
+  normalizeProjectKey,
+  UNKNOWN_PROJECT,
+  collectionBackend,
+  type CollectionBackend
+} from './grouping.js'
 const MiB = 1024 ** 2
 export type ParseCoverage = Pick<
   TimelineFileReport,
@@ -125,7 +130,9 @@ export function queryCollection(
   if (sameRange && previous.order === order) return previous
   const metrics = sameRange ? previous.metrics : db.query(filter)
   const chart = sameBase ? previous.chart : dateFrom || dateTo ? db.query(base).daily : metrics.daily
+  const backend = (db as Timeline & { [collectionBackend]?: CollectionBackend })[collectionBackend]
   const rank = (by: typeof order) => {
+    if (backend && metrics.sourceIds.length) return backend(filter, by)
     const ids: string[] = []
     for (let offset = 0; offset < metrics.sourceIds.length; offset += 1000)
       for (const item of db.storageRanking({ ...filter, order: by, offset, limit: 1000 }))
@@ -169,7 +176,7 @@ export function collectionQuery(db: Timeline, index: UsageIndex) {
     return previous
   }
 }
-export type Bucket = Totals & { model: string; project: string; day?: string }
+export type Bucket = UsageBucket
 const empty = (): Totals => ({
   steps: 0,
   tokens: 0,
@@ -182,6 +189,7 @@ const empty = (): Totals => ({
 })
 
 export type UsageIndex = Map<string, Bucket[]>
+// Precomputed public arrays can be queried without a timeline or WASM.
 export function usageBreakdown(index: UsageIndex, ids: string[], filters: SessionCollectionFilters) {
   const models = new Map<string, Totals>(),
     days = new Map<string, Totals>()

@@ -265,3 +265,20 @@ pub extern "C" fn legacy_page_v1(len: usize, first: bool, last: bool, flags: u32
         })
     })
 }
+
+/// Return the full ID order in one pass for a directory projection. Public
+/// storage ranking continues to use pages of at most 1000 detailed rows.
+#[unsafe(no_mangle)]
+pub extern "C" fn ordered_ids_v1(len: usize, first: bool, last: bool) -> i32 {
+    respond(|bridge| {
+        STATE.with_borrow_mut(|state| {
+            if let Some(((filter, order), _)) =
+                super::receive::<(Filter, Order)>(bridge, &mut state.pending, len, first, last)?
+            {
+                filter.validate()?;
+                write_json(&mut bridge.output, &state.store.ordered_ids(&filter, order));
+            }
+            Ok(())
+        })
+    })
+}

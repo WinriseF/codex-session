@@ -251,6 +251,11 @@ pub struct Bucket {
     inherited: u64,
 }
 
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "UsageBucket", optional_fields)
+)]
 #[derive(Serialize)]
 pub struct Row {
     #[serde(flatten)]

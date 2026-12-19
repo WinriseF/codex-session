@@ -72,13 +72,15 @@ pub enum Order {
 impl File {
     // The host supplies local dates. Rust owns membership, tie breaking and
     // attribution of each physical file to exactly one project.
-    fn index(&mut self) {
+    fn index(&mut self) -> Result<(), Error> {
+        let mut observed = 0;
         let mut counts = HashMap::<&str, usize>::new();
         let mut models = std::collections::BTreeSet::<&str>::new();
         models.extend(self.models.iter().map(String::as_str));
         let mut best = self.project.as_str();
         let mut highest = 0;
         for point in &self.samples {
+            observed = checked_sum(observed, point.usage.total)?;
             if let Some(model) = point.model.as_deref().filter(|s| !s.is_empty()) {
                 models.insert(model);
             }
@@ -98,6 +100,10 @@ impl File {
         }
         self.projects = counts.keys().map(|s| (*s).to_owned()).collect();
         self.models = models.into_iter().map(str::to_owned).collect();
+        // The transient input keeps the recorded counter for diagnostics and
+        // pricing. Only the index uses the reconciled value for ranking.
+        self.total = self.total.max((observed > 0).then_some(observed));
+        Ok(())
     }
 
     fn score(&self, order: Order) -> Option<i64> {
@@ -107,14 +113,7 @@ impl File {
             Order::Newest => self.started_ms?,
             Order::Oldest => self.started_ms?.checked_neg()?,
             Order::Duration => self.ended_ms?.checked_sub(self.started_ms?)?,
-            Order::Tokens => match self.total {
-                Some(value) => value as i64,
-                None => self
-                    .samples
-                    .iter()
-                    .try_fold(0i64, |a, s| a.checked_add(s.usage.total as i64))
-                    .filter(|n| *n > 0)?,
-            },
+            Order::Tokens => self.total? as i64,
             Order::Steps => self.samples.len() as i64,
         })
     }
@@ -417,7 +416,7 @@ impl Timeline {
         }) {
             return Err(Error::Limit);
         }
-        f.index();
+        f.index()?;
         self.files.insert(f.id.clone(), (encoded, f));
         self.bytes = bytes;
         Ok(())
@@ -457,6 +456,15 @@ impl Timeline {
         )
     }
 
+    /// Collection views need every matching identifier, without re-sorting
+    /// the same files for each successive page of public ranking objects.
+    pub fn ordered_ids(&self, filter: &Filter, order: Order) -> Vec<&str> {
+        self.ranking(filter, order, 0, self.files.len())
+            .into_iter()
+            .map(|row| row.source_id)
+            .collect()
+    }
+
     pub fn query<'a>(&'a self, filter: &Filter) -> Result<Analytics<'a>, Error> {
         let mut out = Analytics::default();
         let mut daily = BTreeMap::new();
@@ -490,9 +498,9 @@ impl Timeline {
                 }
                 Ok(())
             };
-            let mut allocated = 0;
+            let mut missing = f.total.unwrap_or_default();
             for p in &f.samples {
-                allocated = checked_sum(allocated, p.usage.total)?;
+                missing = missing.saturating_sub(p.usage.total);
                 if filter.matches(&p.project, p.model.as_deref(), p.day.as_deref()) {
                     out.activity.add(p)?;
                     add(
@@ -508,21 +516,19 @@ impl Timeline {
                 && filter.model.is_none()
                 && filter.date_from.is_none()
                 && filter.date_to.is_none()
+                && missing > 0
             {
-                let missing = f.total.unwrap_or_default().saturating_sub(allocated);
-                if missing > 0 {
-                    out.unallocated_tokens = checked_sum(out.unallocated_tokens, missing)?;
-                    add(
-                        &f.project,
-                        f.end.as_deref().or(f.start.as_deref()),
-                        f.last.as_deref(),
-                        Counts {
-                            total: missing,
-                            ..Default::default()
-                        },
-                        missing,
-                    )?;
-                }
+                out.unallocated_tokens = checked_sum(out.unallocated_tokens, missing)?;
+                add(
+                    &f.project,
+                    f.end.as_deref().or(f.start.as_deref()),
+                    f.last.as_deref(),
+                    Counts {
+                        total: missing,
+                        ..Default::default()
+                    },
+                    missing,
+                )?;
             }
             for t in &f.turns {
                 if filter.matches(&t.project, t.model.as_deref(), t.day.as_deref()) {

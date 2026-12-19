@@ -58,6 +58,7 @@ fn main() {
     api.visit::<core::audit::archive::plan::Export>();
     api.visit::<core::audit::pricing::Estimate>();
     api.visit::<core::audit::pricing::Bucket>();
+    api.visit::<core::audit::pricing::Row>();
     let declarations = api
         .types
         .values()

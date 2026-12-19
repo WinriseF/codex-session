@@ -30,6 +30,7 @@ interface Binding {
   rows_page_v1?(len: number, last: number): number
   timeline_v1?: PageWriter
   timeline_v2?: PageWriter
+  ordered_ids_v1?: PageWriter
   custom_patch_v1?: PageWriter
   conversation_v1?(len: number, last: number): number
   begin_trace?(len: number, max: number): number
@@ -484,6 +485,7 @@ export function bind(
     conversation,
     command,
     timeline,
+    orderedIds: (message: unknown) => send<string[]>(wasm.ordered_ids_v1, JSON.stringify(message)),
     audit,
     directoryPage,
     legacyPage<T>(data: Uint8Array, flags: number) {

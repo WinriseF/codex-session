@@ -364,3 +364,38 @@ it('reuses rankings and charts only within the same data revision and filters', 
   timeline.remove('key-two')
   assert.deepEqual(collectionQuery(timeline, usage)({}).metrics.sourceIds, ['key-one'])
 })
+
+it('token ranking follows reconciled steps and retains positive unallocated amounts', () => {
+  const s = (n) => sample(n, '2026-01-01T12:00:00', '/a')
+  const records = [
+    summary('decreased', [s(450), s(550)], 200),
+    summary('normal', [s(800)], 800),
+    summary('remainder', [s(300)], 1100),
+    summary('unrecorded', [s(900)])
+  ]
+  const view = query(records, { order: 'tokens' })
+  assert.equal(view.metrics.total.total, 3800)
+  assert.equal(view.metrics.unallocatedTokens, 800)
+  assert.deepEqual(view.ordered, ['key-remainder', 'key-decreased', 'key-unrecorded', 'key-normal'])
+})
+
+it('all collection orders agree with paged ranking after filtering and on legacy wrappers', () => {
+  const entries = Array.from({ length: 2027 }, (_, i) => ({
+    id: String(i),
+    cwd: '/app',
+    size: i % 23,
+    models: [],
+    samples: [],
+    turns: [],
+    total: i % 31
+  }))
+  query(entries)
+  const legacy = { ...timeline }
+  for (const order of ['largest', 'smallest', 'newest', 'oldest', 'duration', 'tokens', 'steps']) {
+    const filters = { order, projectKey: '/app', fileSize: 5 }
+    const actual = queryCollection(timeline, filters)
+    assert.ok(actual.ordered.length > 1000)
+    assert.deepEqual(actual, queryCollection(legacy, filters))
+    assert.equal(new Set(actual.ordered).size, actual.metrics.sourceIds.length)
+  }
+})

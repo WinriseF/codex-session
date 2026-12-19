@@ -1,5 +1,5 @@
 import type * as Native from './contracts.js'
-import { localDateKey as localDay } from './audit/grouping.js'
+import { localDateKey as localDay, collectionBackend, type CollectionBackend } from './audit/grouping.js'
 import type { TimelineFileOptions, TimelineFileSource, TimelineFileResult } from './timeline-batch.js'
 export type {
   TimelineFileOptions,
@@ -393,7 +393,7 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
       }
     }
   }
-  return {
+  const api = {
     async analyze(input: Input, opts: Omit<Options, 'includeInspection'> = {}): Promise<TimelineAnalysis> {
       const value = await stream(opts).append(0, input, opts)
       if (!value) throw new SessionError('NO_CODEX_RECORDS')
@@ -495,4 +495,12 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
       adapter = undefined
     }
   }
+  if (exports.has('ordered_ids_v1')) {
+    const ordered: CollectionBackend = (filter, order) => {
+      if (!store) throw new SessionError('DISPOSED')
+      return store.orderedIds([validateFilter(filter), order])
+    }
+    Object.defineProperty(api, collectionBackend, { value: ordered })
+  }
+  return api
 }

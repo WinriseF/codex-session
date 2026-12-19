@@ -1,3 +1,11 @@
+// Optional private capability on SDK timelines. The standalone analytics
+// entry must also accept older timelines and never load WASM itself.
+import type { SessionOrder, TimelineFilter } from '../timeline.js'
+/** @internal */
+export const collectionBackend = Symbol('collection')
+/** @internal */
+export type CollectionBackend = (filter: TimelineFilter, order: SessionOrder) => string[]
+
 export const UNKNOWN_PROJECT = '__unknown_project__'
 
 export function normalizeProjectKey(cwd?: string | null) {

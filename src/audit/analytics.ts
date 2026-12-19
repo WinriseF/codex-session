@@ -1,5 +1,5 @@
 // Pure projections, usable in the UI without loading WASM or a Worker.
-export * from './grouping.js'
+export { UNKNOWN_PROJECT, localDateKey, normalizeProjectKey } from './grouping.js'
 export {
   tokenMetrics,
   sumCounts,

@@ -1,11 +1,11 @@
 //! Static shell interpretation. The host supplies syntax tree boundaries
 //! and the Rust engine interprets them. Never run commands or expand variables.
+mod batch;
 mod session;
 use super::{Invocation, Token, classify, surrounded, tokenize};
+pub use batch::{Batch, Input, Step};
 use serde::{Deserialize, Serialize};
-#[cfg(feature = "bindings")]
-pub use session::Analysis;
-pub use session::{Answer, Job, Request};
+pub use session::{Analysis, Node, Syntax};
 
 use crate::text::space;
 fn unquote(s: &str) -> &str {

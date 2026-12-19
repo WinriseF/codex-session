@@ -10,9 +10,10 @@ const hash = (value) => createHash('sha256').update(JSON.stringify(value)).diges
 
 // The low-level detail pages are the shared format before the JS layer
 // links object references, loads optional Shell grammars and sorts paths.
-async function packagedDetail(files, start) {
+async function packagedDetail(files, start, shell) {
   const { detailCollector } = await import('../dist/audit/projection.js')
   const { openTimeline } = await import('../dist/timeline.js')
+  const grammar = shell ? await import('../dist/audit/shell-analysis.js') : undefined
   const stats = { digests: [], steps: 0, decoded: 0, records: 0, ms: performance.now() - start }
   for (const [path, size, compression] of files) {
     const t = performance.now()
@@ -23,10 +24,17 @@ async function packagedDetail(files, start) {
       .analyze({ input, compression }, { maxDiagnostics: 1024 })
       .finally(() => db.dispose())
     const run = job.completed.audit
-    const overview = run({ detail: 'finish' })
+    const overview = run({ detail: { finish: shell } })
     const pages = []
     for (let page = run({ detail: 'page' }); page; page = run({ detail: 'page' })) pages.push(page)
-    const audit = run({ detail: 'files' })
+    const processes = []
+    if (grammar) {
+      for (const page of pages) {
+        for (const p of page.processes ?? []) processes.push({ command: p.command })
+      }
+      await grammar.driveShell(processes, run)
+    }
+    const [audit, diagnostics] = run({ detail: 'files' })
     stats.ms += performance.now() - t
     stats.records += summary.recordCount
     stats.decoded += summary.bytesRead
@@ -39,6 +47,16 @@ async function packagedDetail(files, start) {
       hash(audit),
       hashHelpers(restored)
     ]
+    if (shell) {
+      hashes.push(hash(diagnostics))
+      for (const p of processes) {
+        hashes.push(
+          createHash('sha256')
+            .update(JSON.stringify(p.analysis, (_k, v) => (v === undefined ? null : v)))
+            .digest('hex')
+        )
+      }
+    }
     for (const page of pages) hashes.push(hash(page))
     stats.digests.push(hash(hashes))
   }
@@ -75,8 +93,8 @@ function hashHelpers(restored) {
 async function packaged(mode) {
   const files = JSON.parse(readFileSync(0, 'utf8'))
   const start = performance.now()
-  if (mode === 'detail') {
-    console.log(JSON.stringify(await packagedDetail(files, start)))
+  if (mode === 'detail' || mode === 'shell') {
+    console.log(JSON.stringify(await packagedDetail(files, start, mode === 'shell')))
     return
   }
   const { createEngine, createTimeline } = await import('../dist/index.js')
@@ -127,7 +145,7 @@ function run(root, rounds) {
       '-p',
       'codex-session-native',
       '--features',
-      'scripts',
+      'shell',
       '--example',
       'compare'
     ],
@@ -159,7 +177,7 @@ function run(root, rounds) {
       Number(/Maximum resident set size \(kbytes\):\s+(\d+)/.exec(p.stderr)?.[1]) * 1024
     return { ...JSON.parse(p.stdout), rss: Math.round(bytes / 1024 ** 2) }
   }
-  for (const mode of ['summary', 'opaque', 'timeline', 'detail']) {
+  for (const mode of ['summary', 'opaque', 'timeline', 'detail', 'shell']) {
     let reference
     const runs = { native: [], wasm: [] }
     for (let i = 0; i < rounds; i++) {

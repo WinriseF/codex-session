@@ -99,10 +99,14 @@ async function readDetail(input: Input, options: StreamOptions, parts?: Blob[]) 
   if (!job.completed) throw new SessionError('WASM_RUNTIME')
   if (refs.length !== analysis.summary.recordCount) throw new SessionError('INPUT_READ')
   const task = job.completed
-  const { data, diagnostics, inferredModels } = parseCodexSession(refs, analysis, restored, task)
-  const shell = options.shell !== false && data.processes.length > 0
-  if (shell) await analyzeShellProcesses(data.processes, options.shellBaseUrl, signal)
-  const fileAudit = finishFiles(task, refs, shell ? data.processes : [])
+  const shell = options.shell !== false
+  const { data, diagnostics, inferredModels } = parseCodexSession(refs, analysis, restored, task, shell)
+  if (shell && data.processes.length) {
+    const { driveShell } = await import('./shell-analysis.js')
+    await driveShell(data.processes, task.audit, options.shellBaseUrl, signal)
+    data.processes = data.processes.filter((p) => p.analysis?.commands.length)
+  }
+  const fileAudit = finishFiles(task, refs, diagnostics)
   const result: SessionParseResult = {
     source: {
       name: options.name ?? file?.name ?? '',
@@ -114,35 +118,6 @@ async function readDetail(input: Input, options: StreamOptions, parts?: Blob[]) 
     ...data,
     fileAudit,
     diagnostics
-  }
-  if (shell) {
-    result.processes = result.processes.filter((p) => p.analysis?.commands.length)
-    let shellDiagnostics = 0
-    for (const process of result.processes) {
-      if (!process.analysis || process.analysis.status === 'complete') continue
-      if (shellDiagnostics++ >= 20) continue
-      result.diagnostics.push({
-        id: `diagnostic-shell-${process.id}`,
-        severity:
-          process.analysis.status === 'opaque' || process.analysis.structuralIssue ? 'warning' : 'info',
-        code:
-          process.analysis.status === 'opaque'
-            ? 'SHELL_PARSE_OPAQUE'
-            : process.analysis.structuralIssue
-              ? 'SHELL_STRUCTURE_ERROR'
-              : 'SHELL_PARSE_FALLBACK',
-        message: process.analysis.notes.join('；') || 'Shell 脚本只能部分解析',
-        sourceRef: process.sourceRefs[0],
-        processId: process.id
-      })
-    }
-    if (shellDiagnostics > 20)
-      result.diagnostics.push({
-        id: 'diagnostic-shell-overflow',
-        severity: 'info',
-        code: 'SHELL_DIAGNOSTIC_SUMMARY',
-        message: `另有 ${shellDiagnostics - 20} 个 Shell 批次只能部分解析`
-      })
   }
   signal?.throwIfAborted()
   return {

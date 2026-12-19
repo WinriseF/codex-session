@@ -54,17 +54,8 @@ fn check_detail(
     start: Instant,
     time: &mut Duration,
     size: u64,
-    options: Options,
+    reader: &codex_session_native::detail::DetailReader<'_>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use codex_session_native::detail::DetailReader;
-    let reader = DetailReader {
-        max_record_bytes: 512 << 20,
-        options: Options {
-            max_diagnostics: 1024,
-            ..options
-        },
-        ..DetailReader::default()
-    };
     let mut detail = reader.analyze(input, format)?;
     *time += start.elapsed();
     if detail.source_bytes != size {
@@ -86,6 +77,13 @@ fn check_detail(
         fingerprint(&detail.files)?,
         fingerprint(&detail.resolved)?,
     ];
+    #[cfg(feature = "shell")]
+    if let Some(shell) = &detail.shell {
+        hashes.push(fingerprint(&shell.diagnostics)?);
+        for analysis in &shell.analyses {
+            hashes.push(fingerprint(analysis)?);
+        }
+    }
     loop {
         let t = Instant::now();
         let page = detail.page();
@@ -120,8 +118,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         let input = file.take(size);
         #[cfg(feature = "scripts")]
-        if mode == "detail" {
-            check_detail(input, format, &mut stats, start, &mut time, size, options)?;
+        if matches!(mode.as_str(), "detail" | "shell") {
+            let reader = codex_session_native::detail::DetailReader {
+                max_record_bytes: 512 << 20,
+                options: Options {
+                    max_diagnostics: 1024,
+                    ..options
+                },
+                #[cfg(feature = "shell")]
+                shell: mode == "shell",
+                ..Default::default()
+            };
+            check_detail(input, format, &mut stats, start, &mut time, size, &reader)?;
             continue;
         }
         let (digest, source, summary) = match mode.as_str() {

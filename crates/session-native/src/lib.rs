@@ -5,6 +5,8 @@
 #[cfg(feature = "scripts")]
 pub mod detail;
 mod input;
+#[cfg(feature = "shell")]
+pub mod shell;
 mod timeline;
 pub use input::{Compression, Error, Options, Progress};
 pub use timeline::{ActivityReader, DateParser, TimelineAnalysis, Tools};

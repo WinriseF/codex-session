@@ -39,7 +39,7 @@ impl Context {
 }
 
 #[derive(Deserialize)]
-pub struct Node(usize, usize, Option<String>, Option<usize>);
+pub struct Node(pub usize, pub usize, pub Option<String>, pub Option<usize>);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -79,9 +79,7 @@ fn contexts(
     Ok(flags)
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Request {
+pub(super) enum Request {
     Begin {
         id: String,
         source: Rc<str>,
@@ -94,9 +92,7 @@ pub enum Request {
     Resume(Syntax),
 }
 
-#[derive(Serialize)]
-#[serde(untagged)]
-pub enum Answer {
+pub(super) enum Answer {
     Parse { source: Rc<str>, dialect: Dialect },
     Done(Analysis),
 }
@@ -106,12 +102,12 @@ pub enum Answer {
     derive(ts_rs::TS),
     ts(rename = "ParsedCommand", optional_fields)
 )]
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Parsed {
-    id: String,
+    pub(crate) id: String,
     name: String,
-    normalized_name: String,
+    pub(crate) normalized_name: String,
     subcommand: Option<String>,
     #[cfg_attr(
         feature = "bindings",
@@ -119,13 +115,13 @@ pub struct Parsed {
             type = "'git' | 'docker' | 'package' | 'build' | 'runtime' | 'search' | 'file' | 'network' | 'system' | 'other'"
         )
     )]
-    category: &'static str,
+    pub(crate) category: &'static str,
     summary: String,
-    raw: String,
+    pub(crate) raw: String,
     start: usize,
     end: usize,
     depth: usize,
-    parent_id: Option<Rc<str>>,
+    pub(crate) parent_id: Option<Rc<str>>,
     #[cfg_attr(feature = "bindings", ts(type = "'confirmed' | 'partial'"))]
     confidence: &'static str,
     #[serde(flatten)]
@@ -137,16 +133,16 @@ pub struct Parsed {
     derive(ts_rs::TS),
     ts(rename = "ShellAnalysis", optional_fields)
 )]
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Analysis {
-    dialect: Dialect,
+    pub(crate) dialect: Dialect,
     #[cfg_attr(feature = "bindings", ts(type = "'complete' | 'partial' | 'opaque'"))]
-    status: &'static str,
-    commands: Vec<Parsed>,
-    error_count: usize,
-    structural_issue: Option<&'static str>,
-    notes: Vec<String>,
+    pub(crate) status: &'static str,
+    pub(crate) commands: Vec<Parsed>,
+    pub(crate) error_count: usize,
+    pub(crate) structural_issue: Option<&'static str>,
+    pub(crate) notes: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -409,7 +405,7 @@ impl Process {
 }
 
 #[derive(Default)]
-pub struct Job(Option<Process>);
+pub(super) struct Job(Option<Process>);
 impl Job {
     pub fn request(&mut self, request: Request) -> Result<Answer, Error> {
         let mut process = match request {

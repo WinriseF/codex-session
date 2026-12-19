@@ -1,6 +1,6 @@
 //! Single-pass detailed analysis. Records, pages and evidence use one-based
 //! source sequence numbers. Refer back to the caller's own source for text.
-//! Shell commands are reported as recorded, without a Shell grammar.
+//! The optional shell feature can also analyze the reported commands.
 use crate::{
     Compression, DateParser, Error, Options, Progress, input,
     timeline::{sample, time},
@@ -29,6 +29,8 @@ pub struct DetailReader<'a> {
     pub options: Options,
     pub max_record_bytes: usize,
     pub fallback: Option<DateParser<'a>>,
+    #[cfg(feature = "shell")]
+    pub shell: bool,
 }
 
 impl Default for DetailReader<'_> {
@@ -40,6 +42,8 @@ impl Default for DetailReader<'_> {
             },
             max_record_bytes: 64 << 20,
             fallback: None,
+            #[cfg(feature = "shell")]
+            shell: true,
         }
     }
 }
@@ -57,6 +61,8 @@ pub struct Detail {
     pub overview: Summary,
     pub metrics: Analysis,
     pub files: Audit,
+    #[cfg(feature = "shell")]
+    pub shell: Option<crate::shell::Report>,
     report: Report,
 }
 impl Detail {
@@ -138,7 +144,7 @@ impl DetailReader<'_> {
         &self,
         source: R,
         format: Compression,
-        progress: impl FnMut(Progress) -> ControlFlow<()>,
+        mut progress: impl FnMut(Progress) -> ControlFlow<()>,
     ) -> Result<Detail, Error> {
         self.options.validate()?;
         let mut analyzer =
@@ -153,7 +159,7 @@ impl DetailReader<'_> {
             resolved: BTreeMap::new(),
             fallback: self.fallback,
         };
-        let progress = input::read(source, format, &self.options, progress, |page| {
+        let counts = input::read(source, format, &self.options, &mut progress, |page| {
             analyzer.push(page)?;
             task.process(
                 page,
@@ -184,8 +190,22 @@ impl DetailReader<'_> {
         metrics.omit_executions();
         journal.activity(&mut metrics)?;
         let (report, overview, files) = journal.finish()?;
+        #[cfg(feature = "shell")]
+        let (files, shell) = {
+            let mut files = files;
+            let shell = if self.shell {
+                Some(crate::shell::inspect(&report, &mut files, || {
+                    progress(counts)
+                })?)
+            } else {
+                None
+            };
+            (files, shell)
+        };
         Ok(Detail {
-            source_bytes: progress.source_bytes,
+            source_bytes: counts.source_bytes,
+            #[cfg(feature = "shell")]
+            shell,
             decoded_bytes: summary.bytes_read,
             line_count: summary.line_count,
             step_count,

@@ -7,6 +7,13 @@ publish = false
 
 [features]
 scripts = ["codex-session-core/native-js"]
+shell = [
+    "scripts",
+    "dep:tree-sitter",
+    "dep:tree-sitter-bash",
+    "dep:tree-sitter-pwsh",
+    "dep:tree-sitter-batch",
+]
 
 [dependencies]
 codex-session-core = { path = "../session-core" }
@@ -14,6 +21,14 @@ codex-session-compression = { path = "../session-compression" }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 serde.workspace = true
 serde_json.workspace = true
+tree-sitter = { version = "=0.26.12", optional = true }
+tree-sitter-bash = { version = "=0.25.1", optional = true }
+tree-sitter-pwsh = { version = "=0.38.1", optional = true }
+tree-sitter-batch = { version = "=0.11.1", optional = true }
+
+[[example]]
+name = "grammars"
+required-features = ["shell"]
 
 [dev-dependencies]
 sha2 = { version = "0.11.3", default-features = false }

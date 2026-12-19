@@ -6,7 +6,7 @@ use super::{Body, Entry, Journal, Origin, Text, trace::Trace};
 use crate::{
     Error,
     audit::{
-        files::evidence::{Collector, Context},
+        files::evidence::{Collector, Context, ShellAudit},
         results::append,
         tools::{Bucket, Graph, Row, Status, Tool, command},
     },
@@ -66,7 +66,7 @@ pub struct Run {
     turn_id: Option<Text>,
     timestamp: Option<Text>,
     tool_name: Text,
-    command: String,
+    command: Text,
     argv: Option<Vec<String>>,
     #[cfg_attr(feature = "bindings", ts(type = "'shell' | 'argv'"))]
     execution_mode: &'static str,
@@ -129,6 +129,34 @@ pub struct Report {
 }
 
 impl Report {
+    /// Register the original commands before the public pages are drained.
+    /// Tool and process IDs are retained separately from command IDs.
+    pub fn shell(&self) -> Result<ShellAudit, Error> {
+        let mut job = ShellAudit::default();
+        for run in &self.processes {
+            let direct = run.execution_mode == "argv";
+            job.push(
+                crate::audit::command::shell::Input {
+                    id: run.id.clone(),
+                    source: run.command.clone(),
+                    hint: run.shell_hint.clone(),
+                    direct,
+                    argv: if direct { run.argv.clone() } else { None },
+                },
+                Context {
+                    sequence: run.sequence,
+                    timestamp: run.timestamp.clone(),
+                    call_id: Some(run.call_id.clone()),
+                    source_ref: run.sequence as Row,
+                    cwd: run.cwd.clone(),
+                    status: run.status,
+                },
+                *run.source_refs.first().ok_or(Error::Limit)?,
+            )?;
+        }
+        Ok(job)
+    }
+
     pub fn page(&mut self) -> Option<Page> {
         if self.tools.len() > 0 {
             return Some(Page::Tools(self.tools.by_ref().take(512).collect()));
@@ -268,7 +296,7 @@ fn runs(rows: &mut [Entry], graph: &Graph, tools: &[Activity]) -> Result<VecDequ
             turn_id: tool.turn_id.clone(),
             timestamp: r.timestamp.clone(),
             tool_name: tool.name.clone(),
-            command: args.command.clone(),
+            command: Text::from(args.command.as_str()),
             argv: args.argv.clone(),
             execution_mode: if tool.normalized_name == "local_shell_call" {
                 "argv"

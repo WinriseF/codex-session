@@ -136,7 +136,11 @@ async function parse(
   }
 }
 
-type Result = ShellAnalysis | { source: string; dialect: ParserDialect }
+type Packet = {
+  items: ShellAnalysis[]
+  parse?: [ParserDialect, string | null]
+  done?: boolean
+}
 
 export async function analyzeShellProcesses(
   processes: ProcessRun[],
@@ -145,69 +149,49 @@ export async function analyzeShellProcesses(
 ) {
   if (!processes.length) return
   const run = auditTask()
-  const rows: [string, string | undefined][] = []
+  const rows = []
   let size = 0
   for (const p of processes) {
-    rows.push([p.command, p.shellHint])
+    const direct = p.executionMode === 'argv'
+    rows.push({ id: p.id, source: p.command, hint: p.shellHint, direct, argv: direct ? p.argv : undefined })
     size += p.command.length
     if (rows.length === 1024 || size >= 512 * 1024) {
-      run({ dialects: rows })
+      run({ shell: { add: rows } })
       size = rows.length = 0
     }
   }
-  if (rows.length) run({ dialects: rows })
-  const plan = run<[ShellDialect, ParserDialect][]>('shellPlan')
-  // Only successful, short shell scripts are reusable within this one job.
-  const cache = new Map<string, { id: string; analysis: ShellAnalysis }>()
+  if (rows.length) run({ shell: { add: rows } })
+  await driveShell(processes, run, baseUrl, signal)
+}
+
+/** @internal The detail reader already owns the original input and process IDs. */
+export async function driveShell(
+  processes: ProcessRun[],
+  run: ReturnType<typeof auditTask>,
+  baseUrl = SHELL_WASM_PATH,
+  signal?: AbortSignal
+) {
   const parsers = new Map<ParserDialect, Parser>()
   try {
-    for (const [index, process] of processes.entries()) {
+    let index = 0
+    let shell: unknown = 'next'
+    for (;;) {
       if (signal?.aborted) throw new DOMException('Session 解析已取消', 'AbortError')
-      const [label, parser] = plan[index]
-      const direct = process.executionMode === 'argv'
-      const key =
-        !direct && process.command.length <= 4096 ? parser + ':' + label + ':' + process.command : undefined
-      const cached = key && cache.get(key)
-      if (cached) {
-        const rebase = (id: string) => process.id + id.slice(cached.id.length)
-        process.analysis = {
-          ...cached.analysis,
-          notes: [...cached.analysis.notes],
-          commands: cached.analysis.commands.map((c) => ({
-            ...c,
-            id: rebase(c.id),
-            parentId: c.parentId && rebase(c.parentId)
-          }))
+      const packet = run<Packet>({ shell })
+      for (const result of packet.items) {
+        result.structuralIssue ??= undefined
+        for (const command of result.commands) {
+          command.parentId ??= undefined
+          command.subcommand ??= undefined
         }
-        continue
+        processes[index++].analysis = result
       }
-      const tree = direct ? undefined : await parse(process.command, parser, parsers, baseUrl, signal)
-      let result = run<Result>({
-        shell: {
-          begin: {
-            id: process.id,
-            source: process.command,
-            label,
-            parser,
-            direct,
-            argv: direct ? process.argv : undefined,
-            tree
-          }
-        }
-      })
-      while ('source' in result) {
-        const resume = await parse(result.source, result.dialect, parsers, baseUrl, signal)
-        result = run<Result>({ shell: { resume } })
-      }
-      result.structuralIssue ??= undefined
-      for (const command of result.commands) {
-        command.parentId ??= undefined
-        command.subcommand ??= undefined
-      }
-      process.analysis = result
-      if (key && !result.errorCount && result.commands.length <= 32) {
-        if (cache.size === 512) cache.clear()
-        cache.set(key, { id: process.id, analysis: result })
+      if (packet.done) break
+      shell = 'next'
+      if (packet.parse) {
+        const [dialect, nested] = packet.parse
+        const source = nested ?? processes[index].command
+        shell = { parsed: await parse(source, dialect, parsers, baseUrl, signal) }
       }
     }
   } finally {

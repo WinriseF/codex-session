@@ -21,7 +21,7 @@
 - Reconcile usage and pricing by page in Rust. Keep token counts but leave grouped steps unpriced when recorded totals are missing or lower than the known steps.
 - Keep decoded calls and process IDs on the reader instance. Share script coverage with the timeline and return only stored helper inputs needed for detail inspection.
 - Add a workspace-only native Rust adapter for bounded JSONL, Gzip and Zstd streams with progress, cancellation, summaries and timeline evidence. Share the same event log as the browser reader.
-- The native `scripts` feature supports complex exec evidence using Oxc and the shared static interpreter. Expose a native paged detail reader with source references, resolved helper arguments and file evidence. The browser build keeps its existing grammar.
+- The native `scripts` feature supports complex exec evidence using Oxc and the shared static interpreter. Expose a native paged detail reader with source references, resolved helper arguments and file evidence. The optional native `shell` feature uses pinned Tree-sitter grammars. Both runtimes use the same Rust batch planner, file evidence and diagnostics.
 - Add opt-in local reconciliation and move synthetic parser regressions to the SDK.
 
 ## 0.2.0 · 2026-12-18

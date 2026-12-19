@@ -5,7 +5,8 @@ use codex_session_core::timeline::activity::Log;
 use codex_session_core::{
     Error,
     audit::{
-        files::evidence::{Collector, Shell},
+        command::shell::{Step, Syntax},
+        files::evidence::{Collector, ShellAudit},
         tools::detail::{Journal, Report, Stream},
     },
 };
@@ -18,9 +19,8 @@ pub(super) enum Command {
     Start(usize),
     Next,
     Times(Vec<(u32, i64)>),
-    Finish,
+    Finish(bool),
     Page,
-    Shell(Vec<Shell>),
     Files,
 }
 
@@ -28,6 +28,7 @@ pub(super) struct Task {
     stream: Option<Stream>,
     report: Option<Report>,
     files: Option<Collector>,
+    shell: Option<ShellAudit>,
 }
 
 pub(super) fn command(
@@ -41,6 +42,7 @@ pub(super) fn command(
             stream: Some(Stream::new(max)?),
             report: None,
             files: None,
+            shell: None,
         }));
         return Ok(());
     }
@@ -58,9 +60,12 @@ pub(super) fn command(
                 journal.fallback_time(seq, at)?;
             }
         }
-        Command::Finish => {
+        Command::Finish(shell) => {
             let journal = t.stream.take().ok_or(Error::Limit)?.finish()?;
             let (report, summary, files) = journal.finish()?;
+            if shell {
+                t.shell = Some(report.shell()?);
+            }
             t.report = Some(report);
             t.files = Some(files);
             write_json(out, &summary);
@@ -72,15 +77,28 @@ pub(super) fn command(
                 t.report = None;
             }
         }
-        Command::Shell(rows) => write_json(out, &t.files.as_mut().ok_or(Error::Limit)?.shell(rows)),
         Command::Files => {
-            write_json(out, &t.files.take().ok_or(Error::Limit)?.finish()?);
+            let notices = t
+                .shell
+                .take()
+                .map(ShellAudit::finish)
+                .transpose()?
+                .unwrap_or_default();
+            let audit = t.files.take().ok_or(Error::Limit)?.finish()?;
+            write_json(out, &(audit, notices));
             *task = None;
         }
     }
     Ok(())
 }
 impl Task {
+    pub fn shell_step(&mut self, syntax: Option<Syntax>) -> Result<Step, Error> {
+        self.shell
+            .as_mut()
+            .ok_or(Error::Limit)?
+            .step(self.files.as_mut().ok_or(Error::Limit)?, syntax)
+    }
+
     fn stream(&mut self) -> Result<&mut Stream, Error> {
         self.stream.as_mut().ok_or(Error::Limit)
     }

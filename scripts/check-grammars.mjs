@@ -28,6 +28,7 @@ const samples = {
   ]
 }
 
+const cases = []
 async function inspect(reference) {
   await Parser.init({ locateFile: () => resolve('dist/audit/web-tree-sitter.wasm') })
   const result = []
@@ -57,6 +58,7 @@ async function inspect(reference) {
           ' 中文🌲',
           ' ('
         ]) {
+          cases.push([name, base + suffix])
           const tree = parser.parse(base + suffix)
           try {
             const pending = [tree.rootNode],
@@ -97,4 +99,40 @@ if (process.argv.includes('--reference')) {
   for (const [i, tree] of actual.entries()) assert.deepEqual(tree, expected[i], 'grammar sample ' + i)
   assert.equal(actual.length, expected.length)
   console.log('Compared', actual.length, 'shell syntax trees against pinned upstream binaries')
+  if (process.argv.includes('--native')) {
+    const [trees, analyses] = JSON.parse(
+      execFileSync(
+        'cargo',
+        [
+          'run',
+          '--quiet',
+          '--release',
+          '--locked',
+          '-p',
+          'codex-session-native',
+          '--features',
+          'shell',
+          '--example',
+          'grammars'
+        ],
+        { input: JSON.stringify(cases), encoding: 'utf8' }
+      )
+    )
+    assert.deepEqual(trees, actual)
+    const { analyzeShellProcesses } = await import('../dist/audit/index.js')
+    const processes = cases.map(([dialect, command], i) => ({
+      id: String(i),
+      command,
+      shellHint: { bash: 'bash', batch: 'cmd', pwsh: 'powershell' }[dialect]
+    }))
+    await analyzeShellProcesses(processes)
+    const browser = JSON.parse(
+      JSON.stringify(
+        processes.map((p) => p.analysis),
+        (_key, value) => (value === undefined ? null : value)
+      )
+    )
+    assert.deepEqual(analyses, browser)
+    console.log('Matched native syntax trees and command analyses', cases.length)
+  }
 }

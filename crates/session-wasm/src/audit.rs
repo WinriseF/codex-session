@@ -54,9 +54,7 @@ enum Command {
     Compare(archive::checks::Compare),
     Breakdown(u64, Vec<archive::Size>),
     Detail(super::detail::Command),
-    Shell(command::shell::Request),
-    Dialects(Vec<(String, Option<String>)>),
-    ShellPlan,
+    Shell(super::shell::Control),
     Normalize(String),
     #[serde(rename = "commandSummary")]
     Summary(String, Option<String>),
@@ -76,8 +74,7 @@ struct State {
     conversation: Option<Conversation>,
     records: super::records::Records,
     verify: archive::checks::Verifier,
-    shell: command::shell::Job,
-    dialects: command::dialect::Plan,
+    shell: command::shell::Batch,
     pending: Vec<u8>,
 }
 thread_local! {static STATE:RefCell<State>=RefCell::new(State::default());}
@@ -169,11 +166,12 @@ pub extern "C" fn audit_v1(len: usize, first: bool, last: bool) -> i32 {
                 Command::Detail(cmd) => {
                     super::detail::command(&mut bridge.detail, &mut bridge.log, cmd, out)?
                 }
-                Command::Shell(request) => write_json(out, &state.shell.request(request)?),
-                Command::Dialects(rows) => state.dialects.extend(rows)?,
-                Command::ShellPlan => {
-                    write_json(out, &std::mem::take(&mut state.dialects).finish())
-                }
+                Command::Shell(request) => super::shell::handle(
+                    &mut state.shell,
+                    bridge.detail.as_deref_mut(),
+                    request,
+                    out,
+                )?,
                 Command::Normalize(name) => write_json(out, &command::shell::normalize(&name)),
                 Command::Summary(name, sub) => {
                     write_json(out, &command::summary(&name, sub.as_deref()))

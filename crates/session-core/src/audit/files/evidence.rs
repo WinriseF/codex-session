@@ -20,14 +20,8 @@ pub(crate) struct Context {
     pub status: Status,
 }
 
-#[derive(Deserialize)]
-pub struct Shell {
-    context: Context,
-    dialect: String,
-    argv: bool,
-    // Command, normalized name, displayed category, script fragment.
-    commands: Vec<(String, String, String, String)>,
-}
+mod shell;
+pub use shell::{ShellAudit, ShellNotice};
 
 #[cfg_attr(
     feature = "bindings",
@@ -225,33 +219,6 @@ impl Collector {
         ) {
             self.report.search_operations += 1;
         }
-    }
-    pub fn shell(&mut self, rows: Vec<Shell>) -> Vec<Vec<usize>> {
-        rows.into_iter()
-            .map(|row| {
-                let mut visible = vec![];
-                for (index, (id, name, category, source)) in row.commands.into_iter().enumerate() {
-                    if command::visible(&name, &category) {
-                        visible.push(index)
-                    }
-                    let flags = command::classify(&command::shell::normalize(&name));
-                    if flags.search {
-                        self.report.search_operations += 1;
-                    } else if flags.read {
-                        self.report.read_operations += 1;
-                        self.shell_reads.push(Read {
-                            id: id.clone(),
-                            cwd: row.context.cwd.as_deref().map(str::to_owned),
-                            command: Some(name),
-                            args: vec![],
-                            script: Some((source, row.dialect.clone(), row.argv)),
-                        });
-                        self.sources.push((id, row.context.clone()))
-                    }
-                }
-                visible
-            })
-            .collect()
     }
     pub fn finish(mut self) -> Result<Audit, Error> {
         // Command IDs and tool call IDs occupy separate namespaces.

@@ -28,11 +28,12 @@ export function parseCodexSession(
   refs: SourceRef[],
   analysis: TimelineAnalysis,
   restored: Map<string, unknown>,
-  engine: Engine
+  engine: Engine,
+  shell: boolean
 ) {
   const run = engine.audit
   const { categories, diagnostics, inferred, meta, tokenUsage, turns, warnings } = run<Summary>({
-    detail: 'finish'
+    detail: { finish: shell }
   })
   const samples: TokenUsageSample[] = []
   const tools: ToolActivity[] = [],
@@ -107,34 +108,12 @@ function resolveSource(item: { sourceRef?: SourceRef }, refs: SourceRef[]) {
   optional(item)
 }
 
-// Read and search evidence includes commands that the audit view hides.
-export function finishFiles(engine: Engine, refs: SourceRef[], processes: ProcessRun[]) {
-  const run = engine.audit
-  for (let i = 0; i < processes.length; i += 128) {
-    const page = processes.slice(i, i + 128)
-    const keep = run<number[][]>({
-      detail: {
-        shell: page.map((p) => ({
-          context: {
-            sequence: p.sequence,
-            timestamp: p.timestamp,
-            callId: p.callId,
-            cwd: p.cwd,
-            status: p.status,
-            sourceRef: Math.floor(p.sequence)
-          },
-          dialect: p.analysis?.dialect ?? 'generic',
-          argv: p.executionMode === 'argv',
-          commands: p.analysis?.commands.map((c) => [c.id, c.normalizedName, c.category, c.raw]) ?? []
-        }))
-      }
-    })
-    for (const [j, p] of page.entries()) {
-      const analysis = p.analysis
-      if (analysis) analysis.commands = keep[j].map((n) => analysis.commands[n])
-    }
+export function finishFiles(engine: Engine, refs: SourceRef[], diagnostics: ParseDiagnostic[]) {
+  const [audit, notices] = engine.audit<[FileAudit, ParseDiagnostic[]]>({ detail: 'files' })
+  for (const notice of notices) {
+    resolveSource(notice, refs)
+    diagnostics.push(notice)
   }
-  const audit = run<FileAudit>({ detail: 'files' })
   for (const group of audit.reads) for (const read of group.occurrences) resolveSource(read, refs)
   for (const group of audit.changes) for (const patch of group.patches) resolveSource(patch, refs)
   for (const list of [audit.reads, audit.changes]) list.sort((a, b) => a.path.localeCompare(b.path))

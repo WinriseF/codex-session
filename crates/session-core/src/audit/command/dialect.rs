@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 
 #[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "ShellDialect"))]
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Dialect {
     PowerShell,
@@ -17,7 +17,7 @@ pub enum Dialect {
 const PARSERS: [Dialect; 3] = [Dialect::PowerShell, Dialect::Bash, Dialect::Cmd];
 
 impl Dialect {
-    pub(super) fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::PowerShell => "powershell",
             Self::Bash => "bash",
@@ -223,26 +223,24 @@ pub struct Plan {
 }
 
 impl Plan {
-    pub fn extend(&mut self, rows: Vec<(String, Option<String>)>) -> Result<(), Error> {
-        if self.choices.len() + rows.len() > 250_000 {
+    pub fn push(&mut self, source: &str, hint: Option<&str>) -> Result<(), Error> {
+        if self.choices.len() >= 250_000 {
             return Err(Error::Limit);
         }
-        for (source, hint) in rows {
-            let syntax = mask(&source);
-            let scores = [powershell(&syntax), bash(&syntax), cmd(&syntax)];
-            let explicit = hint.as_deref().and_then(Dialect::hint);
-            for (i, score) in scores.iter().enumerate() {
-                self.totals[i] += score + if explicit == Some(PARSERS[i]) { 20 } else { 0 };
-            }
-            let label = explicit.unwrap_or_else(|| {
-                if scores.iter().any(|s| *s >= 3) {
-                    strongest(scores)
-                } else {
-                    Dialect::Generic
-                }
-            });
-            self.choices.push(label);
+        let syntax = mask(source);
+        let scores = [powershell(&syntax), bash(&syntax), cmd(&syntax)];
+        let explicit = hint.and_then(Dialect::hint);
+        for (i, score) in scores.iter().enumerate() {
+            self.totals[i] += score + if explicit == Some(PARSERS[i]) { 20 } else { 0 };
         }
+        let label = explicit.unwrap_or_else(|| {
+            if scores.iter().any(|s| *s >= 3) {
+                strongest(scores)
+            } else {
+                Dialect::Generic
+            }
+        });
+        self.choices.push(label);
         Ok(())
     }
     pub fn finish(self) -> Vec<(Dialect, Dialect)> {
@@ -260,14 +258,15 @@ mod tests {
     #[test]
     fn fallback_uses_session_signals_and_ignores_quoted_arguments() {
         let mut p = Plan::default();
-        p.extend(vec![
-            ("echo 'Get-Item'".into(), None),
-            ("$files = @(1,2)".into(), None),
-            ("git status".into(), Some("/bin/zsh".into())),
-            ("@echo off\r\nsetlocal".into(), None),
-            ("cat src/{a,b}.rs".into(), None),
-        ])
-        .unwrap();
+        for (source, hint) in [
+            ("echo 'Get-Item'", None),
+            ("$files = @(1,2)", None),
+            ("git status", Some("/bin/zsh")),
+            ("@echo off\r\nsetlocal", None),
+            ("cat src/{a,b}.rs", None),
+        ] {
+            p.push(source, hint).unwrap();
+        }
         assert_eq!(
             p.finish(),
             [

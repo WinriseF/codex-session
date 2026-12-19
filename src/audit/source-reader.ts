@@ -23,8 +23,7 @@ export async function extractEvent(
   chunks: AsyncIterable<Uint8Array<ArrayBuffer>>,
   event: TraceEvent
 ): Promise<{ file: File; event: TraceEvent }> {
-  type Span = [number, number]
-  const plan = auditTask()<{ spans: Span[]; size: number; refs: Span[]; parts: Span[] | null } | null>({
+  const plan = auditTask()<import('../contracts.js').SourceSelection | null>({
     select: event.refs.map((r) => [r.byteStart, r.byteEnd])
   })
   if (!plan) throw new SessionError('INPUT_READ')

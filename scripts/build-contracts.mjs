@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { format, resolveConfig } from 'prettier'
 
-const [declarations, catalog] = JSON.parse(
+const [declarations, catalog, usage, counters, coverage, commands, statuses] = JSON.parse(
   execFileSync(
     'cargo',
     [
@@ -26,8 +26,25 @@ const bindings = await format('// Generated from Rust models by npm run build:co
   ...(await resolveConfig(file)),
   filepath: file
 })
-mkdirSync('dist/audit/archive', { recursive: true })
-writeFileSync('dist/audit/archive/catalog.js', 'export const catalog = ' + JSON.stringify(catalog) + '\n')
+// Preserve the property order of standalone JavaScript sums.
+const { input, freshInput, ...others } = counters
+const { truncatedFields, ...gaps } = coverage
+const defaults = {
+  usage,
+  tokens: { input, freshInput, ...others },
+  coverage: { ...gaps, truncatedFields },
+  commands,
+  outcomes: Object.fromEntries(statuses)
+}
+mkdirSync('dist/audit', { recursive: true })
+writeFileSync(
+  'dist/audit/policy.js',
+  'export const catalog = ' +
+    JSON.stringify(catalog) +
+    '\nexport const defaults = ' +
+    JSON.stringify(defaults) +
+    '\n'
+)
 for (const dir of ['target/contracts', 'dist']) {
   mkdirSync(dir, { recursive: true })
   writeFileSync(dir + '/' + file, bindings)

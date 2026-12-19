@@ -9,9 +9,15 @@ pub struct Patch {
     pub(crate) diff: Option<String>,
 }
 
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "PatchAnalysis", optional_fields)
+)]
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Analysis {
+    #[cfg_attr(feature = "bindings", ts(type = "FilePatch['diffMode']"))]
     pub mode: &'static str,
     pub additions: usize,
     pub deletions: usize,

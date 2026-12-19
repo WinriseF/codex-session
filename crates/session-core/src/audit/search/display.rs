@@ -113,6 +113,11 @@ fn bounded(text: &str) -> String {
     }
 }
 
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "TraceInspection")
+)]
 #[derive(Serialize, Default)]
 pub struct Inspection {
     message: String,

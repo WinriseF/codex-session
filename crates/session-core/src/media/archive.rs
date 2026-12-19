@@ -9,6 +9,7 @@ const MAX_FILES: usize = 10_000;
 const MAX_PARTS: usize = 300_000;
 const MAX_MANIFEST: usize = 16 * 1024 * 1024;
 
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "MediaEntry"))]
 #[derive(Serialize, Deserialize)]
 struct Entry {
     id: String,
@@ -16,6 +17,7 @@ struct Entry {
     sha256: String,
     parts: Vec<usize>,
 }
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "MediaManifest"))]
 #[derive(Default, Serialize, Deserialize)]
 pub struct Manifest {
     files: Vec<Entry>,
@@ -30,6 +32,7 @@ pub struct Builder {
     source_bytes: u64,
     duplicate_bytes: u64,
 }
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "MediaPackage"))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Package {

@@ -7,6 +7,11 @@ use indexmap::IndexSet;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "ArchiveCheck", optional_fields)
+)]
 #[derive(Serialize)]
 pub struct Check {
     label: &'static str,

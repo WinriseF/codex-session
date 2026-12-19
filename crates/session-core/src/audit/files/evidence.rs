@@ -100,6 +100,16 @@ pub struct CommandStats {
 }
 
 impl CommandStats {
+    /// Per-process contributions for the standalone analytics entry.
+    #[cfg(feature = "bindings")]
+    pub fn outcomes() -> impl Serialize {
+        use Status::*;
+        [Completed, Failed, Interrupted, Running, Pending, Unknown].map(|status| {
+            let mut stats = Self::default();
+            stats.observe(status, 0);
+            (status, stats)
+        })
+    }
     pub(crate) fn observe(&mut self, status: Status, commands: usize) {
         self.count += commands;
         match status {

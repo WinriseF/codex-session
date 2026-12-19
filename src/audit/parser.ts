@@ -32,7 +32,7 @@ export function parseCodexSession(
   shell: boolean
 ) {
   const run = engine.audit
-  const { categories, diagnostics, inferred, meta, tokenUsage, turns, warnings } = run<Summary>({
+  const { categories, coverage, diagnostics, inferred, meta, tokenUsage, turns, warnings } = run<Summary>({
     detail: { finish: shell }
   })
   const samples: TokenUsageSample[] = []
@@ -87,6 +87,7 @@ export function parseCodexSession(
       trajectory
     },
     diagnostics: [...diagnostics, ...warnings].map((d): ParseDiagnostic => linked(d, refs)),
+    coverage,
     inferredModels: new Map(inferred)
   }
 }

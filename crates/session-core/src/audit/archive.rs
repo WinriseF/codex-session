@@ -334,8 +334,14 @@ pub fn compare_links(a: Vec<Link>, b: Vec<Link>) -> Option<usize> {
 
 #[derive(Deserialize)]
 pub struct Size(String, u64, u64, Vec<(bool, u64)>);
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "ArchiveBreakdown")
+)]
 #[derive(Serialize)]
 pub struct Breakdown {
+    #[cfg_attr(feature = "bindings", ts(type = "Record<string, number>"))]
     bytes: HashMap<String, i64>,
     count: usize,
     largest: Vec<usize>,

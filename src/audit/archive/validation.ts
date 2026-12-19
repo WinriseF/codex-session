@@ -4,7 +4,7 @@ import { readBytes, readRange, sliceOf } from '../../input.js'
 import type { CachedEdit, Edits } from './export.js'
 import { estimateApiCost, type PriceCatalog } from '../api-cost.js'
 import type { SourceRef, SessionParseResult, SessionCompressionRecord as Entry } from '../types.js'
-export type Check = { label: string; before: string; after: string; equal: boolean; difference?: number }
+export type Check = import('../../contracts.js').ArchiveCheck
 
 // Compare content in order, ignoring physical offsets and sequence numbers that change after export.
 export async function compareAudit(

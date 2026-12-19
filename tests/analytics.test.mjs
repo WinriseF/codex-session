@@ -30,6 +30,10 @@ import {
   priceCoverage,
   commandSources,
   commandStats,
+  matchesCommandFilter,
+  coverageKeys,
+  emptyCoverage,
+  sumCounts,
   commandRows,
   tokenEvidence,
   peakUsage,
@@ -591,4 +595,35 @@ test('directory file pages use physical line numbers and both sides of a move', 
     } else assert.deepEqual(hit.lines, query.includes('\\\\') ? [] : [1035])
   }
   cache.clear()
+})
+
+test('standalone projections retain outcome semantics and public key order', () => {
+  const fields = [
+    'opaqueExecs',
+    'partialExecs',
+    'unlinkedContinuations',
+    'unlinkedResults',
+    'truncatedFields'
+  ]
+  assert.deepEqual(coverageKeys, fields)
+  assert.deepEqual(Object.keys(emptyCoverage), fields)
+  assert.deepEqual(Object.keys(sumCounts([])), [
+    'input',
+    'freshInput',
+    'cachedInput',
+    'cacheWriteInput',
+    'output',
+    'reasoningOutput',
+    'total'
+  ])
+  const statuses = ['completed', 'failed', 'interrupted', 'unknown', 'running', 'pending']
+  const processes = statuses.map((status) => ({ status }))
+  const selected = (filter) =>
+    processes.filter((process) => matchesCommandFilter({ process }, filter)).map((p) => p.status)
+  assert.deepEqual(selected('failed'), ['failed', 'interrupted'])
+  assert.deepEqual(selected('unknown'), ['unknown', 'running', 'pending'])
+  assert.deepEqual(commandStats(processes), { count: 0, successful: 1, failed: 2 })
+  const first = sumCounts([])
+  first.input++
+  assert.equal(sumCounts([]).input, 0)
 })

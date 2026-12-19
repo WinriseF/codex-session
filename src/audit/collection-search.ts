@@ -5,7 +5,7 @@ import { readProjection } from './projection.js'
 import { versionOf } from './collection.js'
 export type SearchMode = 'messages' | 'tools' | 'files' | 'identity'
 export type SearchRequest = { file: File; query: string; mode: Exclude<SearchMode, 'identity'> }
-export type SearchResult = { lines: number[]; count: number; skipped: number }
+export type SearchResult = import('../contracts.js').SearchResult
 
 // The directory Worker owns one optional index. Dropping the engine also
 // releases its WASM high-water mark. In-flight operations complete on their

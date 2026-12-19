@@ -1,19 +1,9 @@
 // Adapted from the MIT reference. See vendor/README.md.
 import { auditTask, smallCommand } from './core.js'
 import type { CommandCategory, ShellDialect } from './types.js'
+import type { CommandToken, CommandFlags as Flags } from '../contracts.js'
+export type { CommandToken }
 
-export type CommandToken = {
-  value: string
-  raw: string
-  quoted: boolean
-  dynamic: boolean
-}
-
-type Flags = {
-  category: CommandCategory
-  read: boolean
-  search: boolean
-}
 const cache = new Map<string, Flags>()
 function flags(name: string) {
   const hit = cache.get(name)

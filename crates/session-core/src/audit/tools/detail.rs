@@ -4,6 +4,8 @@ mod graph;
 pub(crate) mod project;
 mod render;
 mod steps;
+#[cfg(feature = "bindings")]
+pub use steps::Counters;
 use steps::Sample;
 mod stream;
 mod trace;

@@ -8,6 +8,11 @@ use serde_json::Value;
 
 type Span = (u64, u64);
 
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "SourceSelection")
+)]
 #[derive(Serialize, Debug)]
 pub struct Selection {
     pub spans: Vec<Span>,

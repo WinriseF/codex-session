@@ -59,6 +59,7 @@ for (const name of [
   'images',
   'process-tracker',
   'archive/preview',
+  'archive/catalog',
   'tool-record',
   'stream',
   'trajectory'

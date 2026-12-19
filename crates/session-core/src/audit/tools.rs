@@ -88,16 +88,15 @@ pub(crate) fn leaf(lower: &str) -> &str {
 pub(crate) fn continuation(leaf: &str) -> bool {
     matches!(leaf, "wait" | "write_stdin" | "poll")
 }
+pub const COMMAND_TOOLS: &[&str] = &["exec_command", "shell_command", "local_shell_call"];
 pub(crate) fn command(leaf: &str) -> bool {
-    matches!(leaf, "exec_command" | "shell_command" | "local_shell_call")
+    COMMAND_TOOLS.contains(&leaf)
 }
 fn category(lower: &str, leaf: &str) -> &'static str {
     let has = |words: &[&str]| words.iter().any(|v| leaf.contains(v));
     match leaf {
         _ if lower.contains("mcp__") || lower.starts_with("mcp:") => "mcp",
-        "exec_command" | "shell_command" | "local_shell_call" | "write_stdin" | "wait" | "poll" => {
-            "shell"
-        }
+        _ if command(leaf) || continuation(leaf) => "shell",
         "read_mcp_resource" => "file",
         _ if has(&["file", "patch", "image"]) => "file",
         _ if lower.contains("web__") || has(&["web", "browser", "firecrawl", "search_query"]) => {

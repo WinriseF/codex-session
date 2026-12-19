@@ -1,3 +1,4 @@
+import { defaults } from './policy.js'
 import type {
   TokenUsageSample,
   TokenUsageNumbers,
@@ -10,22 +11,15 @@ export function commandStats(processes: SessionParseResult['processes']) {
   const stats = { count: 0, successful: 0, failed: 0 }
   for (const p of processes) {
     stats.count += p.analysis?.commands.length ?? 0
-    if (p.status === 'completed') stats.successful++
-    if (p.status === 'failed' || p.status === 'interrupted') stats.failed++
+    const outcome = defaults.outcomes[p.status]
+    stats.successful += outcome?.successful ?? 0
+    stats.failed += outcome?.failed ?? 0
   }
   return stats
 }
 
 export function sumCounts(samples: readonly TokenUsageNumbers[]) {
-  const total: TokenUsageNumbers = {
-    input: 0,
-    freshInput: 0,
-    cachedInput: 0,
-    cacheWriteInput: 0,
-    output: 0,
-    reasoningOutput: 0,
-    total: 0
-  }
+  const total = { ...defaults.tokens }
   const keys = Object.keys(total) as (keyof TokenUsageNumbers)[]
   for (const sample of samples) for (const key of keys) total[key] += sample[key]
   return total

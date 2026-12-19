@@ -5,8 +5,9 @@ import type {
   createTimeline,
   SessionOrder
 } from '../index.js'
-import type { UsageTotals as Totals, UsageBucket } from '../contracts.js'
+import type { UsageTotals as Totals, UsageBucket, ParseCoverage } from '../contracts.js'
 import type { SessionSource, SessionTokenUsage } from './types.js'
+import { defaults } from './policy.js'
 import { tokenEvidence } from './metrics.js'
 import {
   normalizeProjectKey,
@@ -15,10 +16,7 @@ import {
   type CollectionBackend
 } from './grouping.js'
 const MiB = 1024 ** 2
-export type ParseCoverage = Pick<
-  TimelineFileReport,
-  'opaqueExecs' | 'partialExecs' | 'unlinkedContinuations' | 'unlinkedResults' | 'truncatedFields'
->
+export type { ParseCoverage }
 export type SessionSummary = {
   key: string
   source: SessionSource
@@ -47,13 +45,7 @@ export type SessionCollectionFilters = {
   model?: string
 }
 type Timeline = Awaited<ReturnType<typeof createTimeline>>
-export const emptyCoverage: ParseCoverage = {
-  opaqueExecs: 0,
-  partialExecs: 0,
-  unlinkedContinuations: 0,
-  unlinkedResults: 0,
-  truncatedFields: 0
-}
+export const emptyCoverage: ParseCoverage = { ...defaults.coverage }
 export const coverageKeys = Object.keys(emptyCoverage) as (keyof ParseCoverage)[]
 
 // Keep steps and turns in the Worker. Only this card is needed for the virtual list.
@@ -177,16 +169,7 @@ export function collectionQuery(db: Timeline, index: UsageIndex) {
   }
 }
 export type Bucket = UsageBucket
-const empty = (): Totals => ({
-  steps: 0,
-  tokens: 0,
-  input: 0,
-  cached: 0,
-  output: 0,
-  cost: 0,
-  priced: 0,
-  inherited: 0
-})
+const empty = (): Totals => ({ ...defaults.usage })
 
 export type UsageIndex = Map<string, Bucket[]>
 // Precomputed public arrays can be queried without a timeline or WASM.

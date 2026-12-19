@@ -1,5 +1,5 @@
 import type { SessionCompressionRecord as Entry, SessionCompressionRuleId as Rule } from '../types.js'
-import { catalog } from './catalog.js'
+import { catalog } from '../policy.js'
 
 export type Preset = 'audit' | 'deep' | 'custom'
 export type OutputOptions = import('../../contracts.js').ArchiveOutput

@@ -2,7 +2,7 @@ import { auditTask } from '../core.js'
 import type { SessionCompressionRecord as Entry } from '../types.js'
 export * from './events.js'
 export function breakdown(rows: Entry[], size: number) {
-  const summary = auditTask()<{ bytes: Record<string, number>; count: number; largest: number[] }>({
+  const summary = auditTask()<import('../../contracts.js').ArchiveBreakdown>({
     breakdown: [
       size,
       rows.map((row) => [

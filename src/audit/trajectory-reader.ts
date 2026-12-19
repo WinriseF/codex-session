@@ -88,10 +88,4 @@ export async function inspectTrace(file: File, event: TraceEvent) {
   }
   return { message, input, output, raw, attachments }
 }
-export type Inspection = {
-  message: string
-  input: string
-  output: string
-  raw: string
-  attachments: string[]
-}
+export type Inspection = import('../contracts.js').TraceInspection

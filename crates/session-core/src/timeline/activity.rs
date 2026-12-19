@@ -298,7 +298,28 @@ impl Coverage {
     }
 }
 
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParseCoverage {
+    pub truncated_fields: usize,
+    pub opaque_execs: usize,
+    pub partial_execs: usize,
+    pub unlinked_continuations: usize,
+    pub unlinked_results: usize,
+}
+
 impl Analysis {
+    pub fn coverage(&self) -> ParseCoverage {
+        ParseCoverage {
+            truncated_fields: self.coverage.truncated_fields,
+            opaque_execs: self.coverage.opaque_execs,
+            partial_execs: self.coverage.partial_execs,
+            unlinked_continuations: self.unlinked_continuations,
+            unlinked_results: self.unlinked_results,
+        }
+    }
+
     // Detail may recover scripts whose selected fields exceeded the timeline
     // budget. Use its complete script counts, retaining the projection warnings.
     pub(crate) fn detail_execs(&mut self, detail: &Coverage) {

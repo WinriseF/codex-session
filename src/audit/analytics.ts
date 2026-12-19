@@ -1,4 +1,5 @@
 // Pure projections, usable in the UI without loading WASM or a Worker.
+import { defaults } from './policy.js'
 export { UNKNOWN_PROJECT, localDateKey, normalizeProjectKey } from './grouping.js'
 export {
   tokenMetrics,
@@ -78,7 +79,7 @@ export function filterFiles(files: FileEntry[], mode: FileMode, query: string, o
 }
 
 // Several nested commands can share one exec record. Feed that record to the SDK only once.
-const commandTools = new Set(['exec_command', 'shell_command', 'local_shell_call'])
+const commandTools = new Set(defaults.commands)
 export function commandSources(tools: ToolActivity[]) {
   // A stored helper can be defined or overwritten in any earlier exec cell.
   const lines = new Map<number, SourceRef>()
@@ -108,8 +109,9 @@ export type CommandFilter = 'all' | CommandCategory | 'failed' | 'unknown'
 
 export function matchesCommandFilter(row: CommandRow, filter: CommandFilter) {
   if (filter === 'all') return true
-  if (filter === 'failed') return row.process.status === 'failed' || row.process.status === 'interrupted'
-  if (filter === 'unknown') return !['completed', 'failed', 'interrupted'].includes(row.process.status)
+  const outcome = defaults.outcomes[row.process.status]
+  if (filter === 'failed') return !!outcome?.failed
+  if (filter === 'unknown') return !outcome?.successful && !outcome?.failed
   return row.command.category === filter
 }
 

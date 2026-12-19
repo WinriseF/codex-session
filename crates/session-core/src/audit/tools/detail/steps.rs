@@ -6,7 +6,7 @@ use crate::{
     Counts, Error,
     audit::tools::Segment,
     timeline::{
-        activity::{Activity, Analysis, Turn},
+        activity::{Activity, Analysis, ParseCoverage, Turn},
         calendar::utc,
     },
 };
@@ -30,7 +30,7 @@ pub(super) struct Sample {
 )]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Counters {
+pub struct Counters {
     input: u64,
     cached_input: u64,
     cache_write_input: u64,
@@ -262,6 +262,7 @@ struct Warning {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Overview {
+    coverage: ParseCoverage,
     meta: Metadata,
     token_usage: Usage,
     turns: Vec<Timing>,
@@ -274,6 +275,7 @@ impl Journal {
         let usage = &summary.token_usage;
         let models = meta.turn_models();
         self.overview = Some(Overview {
+            coverage: ParseCoverage::default(),
             meta: Metadata {
                 id: meta.id.clone(),
                 cwd: meta.cwd.clone(),
@@ -345,6 +347,7 @@ impl Journal {
             sample.activity = request;
         }
         let overview = self.overview.as_mut().ok_or(Error::Limit)?;
+        overview.coverage = analysis.coverage();
         overview.turns = std::mem::take(&mut analysis.turns)
             .into_iter()
             .map(Timing::from)

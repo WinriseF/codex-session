@@ -151,8 +151,10 @@ const CONTROL_WORDS: &[&str] = &[
     "function", "return",
 ];
 
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "CommandFlags"))]
 #[derive(Serialize)]
 pub struct Flags {
+    #[cfg_attr(feature = "bindings", ts(type = "ParsedCommand['category']"))]
     category: &'static str,
     pub read: bool,
     pub search: bool,
@@ -288,6 +290,7 @@ impl Invocation {
     }
 }
 
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "CommandToken"))]
 #[derive(Serialize)]
 pub struct Token<'a> {
     pub raw: &'a str,

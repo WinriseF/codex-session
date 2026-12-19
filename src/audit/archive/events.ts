@@ -1,6 +1,6 @@
 import type { SessionCompressionRecord as Entry, TraceEvent } from '../types.js'
 
-import { catalog } from './catalog.js'
+import { catalog } from '../policy.js'
 
 // A source line owns its bytes exactly once, even when several decoded subcalls reference the same result.
 export function archiveEvents(rows: Entry[], trace: TraceEvent[], raw: boolean) {

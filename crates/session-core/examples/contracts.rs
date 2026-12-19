@@ -46,6 +46,16 @@ fn main() {
     api.visit::<core::timeline::Order>();
     api.visit::<core::timeline::import::Snapshot>();
     api.visit::<core::media::Report>();
+    api.visit::<core::media::archive::Manifest>();
+    api.visit::<core::media::archive::Package>();
+    api.visit::<core::patch::Analysis>();
+    api.visit::<core::audit::command::Token>();
+    api.visit::<core::audit::command::Flags>();
+    api.visit::<core::audit::source::Selection>();
+    api.visit::<core::audit::search::directory::Matches>();
+    api.visit::<core::audit::search::display::Inspection>();
+    api.visit::<core::audit::archive::checks::Check>();
+    api.visit::<core::audit::archive::Breakdown>();
     api.visit::<core::audit::search::conversation::Page>();
     api.visit::<core::audit::command::shell::Analysis>();
     api.visit::<core::audit::tools::detail::Page>();
@@ -69,8 +79,22 @@ fn main() {
         .collect::<String>();
     // Generate the synchronous editor data on the build host, not in the WASM binary.
     let catalog = core::audit::archive::editor_policy();
+    let usage = core::audit::pricing::Bucket::default();
+    let tokens = core::audit::tools::detail::Counters::from(core::Counts::default());
+    let coverage = core::timeline::activity::ParseCoverage::default();
+    let tools = core::audit::tools::COMMAND_TOOLS;
+    let outcomes = core::audit::files::evidence::CommandStats::outcomes();
     println!(
         "{}",
-        serde_json::to_string(&(declarations, catalog)).unwrap()
+        serde_json::to_string(&(
+            declarations,
+            catalog,
+            usage,
+            tokens,
+            coverage,
+            tools,
+            outcomes
+        ))
+        .unwrap()
     );
 }

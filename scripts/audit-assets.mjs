@@ -29,7 +29,7 @@ const modules = [
 ]
 export const auditAssets = [
   ...modules.map((name) => name + '.js'),
-  'archive/catalog.js',
+  'policy.js',
   'runtime.js',
   'web-tree-sitter.wasm',
   'tree-sitter-bash.wasm.gz',

@@ -83,7 +83,13 @@ async function readDetail(input: Input, options: StreamOptions, parts?: Blob[]) 
   const { file, analysis, refs, restored, task } = await readProjection(input, options, parts)
   const size = analysis.sizeBytes
   const shell = options.shell !== false
-  const { data, diagnostics, inferredModels } = parseCodexSession(refs, analysis, restored, task, shell)
+  const { data, diagnostics, inferredModels, coverage } = parseCodexSession(
+    refs,
+    analysis,
+    restored,
+    task,
+    shell
+  )
   if (shell && data.processes.length) {
     const { driveShell } = await import('./shell-analysis.js')
     await driveShell(data.processes, task.audit, options.shellBaseUrl, signal)
@@ -115,13 +121,7 @@ async function readDetail(input: Input, options: StreamOptions, parts?: Blob[]) 
           result.meta.models.length === 1 ? result.meta.model : undefined
         )
       : undefined,
-    coverage: {
-      truncatedFields: analysis.truncatedFields,
-      opaqueExecs: analysis.opaqueExecs,
-      partialExecs: analysis.partialExecs,
-      unlinkedContinuations: analysis.unlinkedContinuations,
-      unlinkedResults: analysis.unlinkedResults
-    }
+    coverage
   }
 }
 

@@ -103,14 +103,11 @@ export async function scanImages(blob: Blob, options: Options = {}) {
   return (await scanner(options)).scan<Images>(blob, 'inspect')
 }
 
-type Entry = { id: string; size: number; sha256: string; parts: number[] }
-type Manifest = { lengths: number[]; files: Entry[] }
 export interface ArchiveSource {
   id: string
   blob: Blob
 }
 
-type Package = { prefix: string; sourceBytes: number; duplicateBytes: number; uniqueStrings: number }
 export async function createArchive(inputs: readonly ArchiveSource[], options: Options = {}) {
   if (!inputs.length || inputs.length > 10000) throw new SessionError('RESOURCE_LIMIT')
   const { scan, archive } = await scanner(options)
@@ -121,7 +118,7 @@ export async function createArchive(inputs: readonly ArchiveSource[], options: O
     const ranges = await scan<[number, number][]>(blob, 'archive')
     for (const [from, to] of ranges) parts.push(sliceOf(blob, { byteStart: from, byteEnd: to }))
   }
-  const { prefix, ...stats } = archive<Package>('finish')
+  const { prefix, ...stats } = archive<Native.MediaPackage>('finish')
   const blob = new Blob([prefix, ...parts], { type: 'application/octet-stream' })
   return { ...stats, blob, archiveBytes: blob.size }
 }
@@ -148,7 +145,7 @@ export async function restoreArchive(
   } catch {
     invalid()
   }
-  const plan = command<Manifest>({
+  const plan = command<Native.MediaManifest>({
     restore: { raw, hash: header.slice(-64), body: archive.size - payloadStart, max }
   })
   let offset = payloadStart

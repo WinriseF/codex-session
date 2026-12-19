@@ -10,6 +10,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 const LIMIT: usize = 20;
 const TOOL_BYTES: usize = 1024 * 1024;
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "SearchResult"))]
 #[derive(Default, Serialize)]
 pub struct Matches {
     lines: Vec<u64>,

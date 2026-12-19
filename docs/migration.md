@@ -18,15 +18,15 @@ Rust 应用可通过 [原生读取器](native.md) 直接传入字节流。摘要
 | 04 响应性能 | timeline/calendar 解析含时区的标准时间，timeline/activity 和 timeline 关联回合、首响应、分位数、端到端速率 | 非标准格式、本地时间与显示 | timeline、inspection |
 | 05 步骤活动 | timeline/activity 裁剪并行区间，audit/tools 分配消息、推理条目和步骤工具 | 还原时间字符串和步骤引用 | timeline、audit |
 | 06 工具与进程 | audit/exec 识别直接字面量调用，静态展开复杂表达式并维护每个输入独立的辅助函数。timeline/activity 提取结果头和运行状态，配合 audit/results、audit/tools 关联续接、乱序结果、执行批次和预览 | Acorn 提供语法树，恢复对象引用 | audit、timeline |
-| 07 Shell | Tree-sitter WASM 生成语法树，audit/command 选择方言、分词、判断类别与子命令、识别管道和嵌套包装器、处理不完整脚本并生成摘要。audit/files 统计文件操作后执行命令筛选和诊断 | 加载语法、提取语法树范围和祖先 | audit、check-grammars.mjs |
-| 08 文件证据 | audit/files 与 patch 定位读取参数、展开路径、归并读写和移动、统计增删 | 还原来源引用，按区域设置排序 | audit、trace |
-| 09 轨迹 | audit/trajectory 按回合配对镜像、排序、建立父子关系并核对模型证据。audit/tools/detail 生成预览、附件数和跳转目标 | 按索引复用工具和步骤对象 | audit |
-| 10 搜索与下钻 | trace、audit/rows 和 audit/search 提取可见字段、对话分页、匹配、行号去重、目录索引和常驻分页 | 按字节切片、按需加载和取消查询 | trace、audit |
-| 11 多会话 | database 与 timeline 常驻索引、快照恢复、日期校验、默认项目键、模型日期筛选、项目主归属、分组和增量替换 | 输入版本、本地日历与自定义项目键，验证追加保证 | database、timeline、tail、refresh |
-| 12 文件存储 | database 与 timeline 分桶、P50/P95、大文件、前五/前十占用及七种排序 | 提供物理大小、选择筛选条件 | database、timeline |
-| 13 费用 | audit/pricing 分页核对累计与单步计数，匹配别名与上下文分档，按项目、日期与模型汇总步骤及费用 | 使用方传入价格与本地日期 | audit |
+| 07 Shell | Tree-sitter WASM 生成语法树，audit/command 选择方言、分词、判断类别与子命令、识别管道和嵌套包装器、处理不完整脚本并生成摘要。audit/files 统计文件操作后执行命令筛选，分别计数可见命令和进程结果 | 加载语法、提取语法树范围和祖先 | audit、check-grammars.mjs |
+| 08 文件证据 | audit/files 与 patch 定位读取参数、展开路径、归并读写和移动、统计增删，按需提取文件搜索所需的路径和行号 | 还原来源引用，按区域设置排序 | audit、trace、analytics |
+| 09 轨迹 | audit/trajectory 按回合配对镜像、排序、建立父子关系并核对模型证据。audit/tools/detail 生成预览、附件数和跳转目标，可单独输出命令 | 按索引复用工具和步骤对象 | audit |
+| 10 搜索与下钻 | trace、audit/rows 和 audit/search 提取可见字段、对话分页、匹配、行号去重、目录索引、常驻分页和多引用事件预览 | 按字节切片、按需加载和取消查询 | trace、audit、analytics |
+| 11 多会话 | database 与 timeline 常驻索引、紧凑快照生成与恢复、日期校验、默认项目键、模型日期筛选、项目主归属、分组和增量替换 | 输入版本、本地日历与自定义项目键，验证追加保证 | database、timeline、tail、refresh、rollout-collection |
+| 12 文件存储 | database 与 timeline 分桶、P50/P95、大文件、前五/前十占用及七种排序，按核对后的 Token 排名 | 提供物理大小、选择筛选条件 | database、timeline、rollout-collection |
+| 13 费用 | audit/pricing 分页核对累计与单步计数，匹配别名与上下文分档，按项目、日期与模型汇总步骤及费用 | 使用方传入价格与本地日期 | audit、analytics |
 | 14 媒体与原件归档 | media 和 media/archive 校验 Base64、提供可移植哈希、计算重复距离、跨文件复用、清单与还原校验。独立的 session-images 计算图片特征并校验 WebP 副本 | Node 默认以原生 SHA-256 增量计算摘要，按范围组装 Blob 并校对整文件摘要 | archive、images |
-| 15 精简副本 | session-wasm 计算输入指纹，audit/rows 拼接跨页记录，audit/archive 提取预览和附件、配对、累计候选字节、处理脱敏和裁剪、保留原始数字、生成清单、核对工具关联、步骤、附件与空间分布 | 核对源版本、对照正文、按切片计划组装 JSONL 或 Markdown | audit |
+| 15 精简副本 | session-wasm 计算输入指纹，audit/rows 拼接跨页记录，audit/archive 提取预览和附件、配对、累计候选字节、处理脱敏和裁剪、保留原始数字、按范围编辑大图、核对附件下标和规则冲突、生成清单、核对工具关联、步骤、附件与空间分布 | 核对源版本、对照正文、按切片计划组装 JSONL 或 Markdown | audit、archive-policy |
 
 `npm run verify` 同时运行上述 SDK 测试、语法树对照、大流和安装包检查。安装包的 Worker 使用独立的时间线与详情搜索实例。多会话列表无需建立全文索引，搜索结束后应释放单独的索引。
 
@@ -38,45 +38,45 @@ Rust 应用可通过 [原生读取器](native.md) 直接传入字节流。摘要
 
 **执行证据。** 允许结果先于调用到达。区分外层执行批次、内层逻辑工具和续接任务。共享一个结果不足以证明每个子命令成功。并行区间取并集，跨模型步骤时先裁剪。优先采用明确记录的耗时。
 
-**升级工具关联规则。** 升级后使旧的 TimelineFile 和详情摘要缓存失效，重新导入原始日志。已保存的辅助函数仅在单份输入内有效。外层调用的原始位置用于审计，子调用的静态输入可通过 `inspectTrace` 查看。未知参数、未打印的进程号、缺少定义的函数均不得凭输出猜测。共享返回只证明批次有结果。
+**升级工具关联规则。** 升级后使旧的 `TimelineFile` 和详情摘要缓存失效，重新导入原始日志。已保存的辅助函数仅在单份输入内有效。外层调用的原始位置用于审计，子调用的静态输入可通过 `inspectTrace` 查看。未知参数、未打印的进程号、缺少定义的函数均不得凭输出猜测。共享返回只证明批次有结果。
 
 **原始位置。** 保留物理顺序和字节范围。消息镜像只在可证实的同一回合内一对一关联。搜索命中不能证明读取过某个文件，失败的补丁不计为成功变更。日志内的代码仅作静态数据处理。
 
+## SDK 与宿主的分工
+
+| 位置 | 应该放在这里的工作 |
+| --- | --- |
+| `crates/session-core` | JSONL 校验和位置、Token 对账、时间线、工具与文件证据、计价、精简和导出核对。原生和 WASM 共用计算规则 |
+| `crates/session-native` | 适配 Rust 字节流、解压、进度与取消。按特性启用 Oxc 和原生 Tree-sitter |
+| `crates/session-wasm`、`src/` | 绑定调用、分页、File / Blob 和流、Worker、取消、宿主时间与区域设置、Acorn 和 Tree-sitter 语法树、恢复 JS 对象引用 |
+| SDK 的 `/analytics` | 同步处理已有数组、Map、卡片、筛选和编辑状态。独立加载无需 WASM。查询传入的时间线时复用其索引 |
+| 宿主应用 | 用户选取或拖入目录、授权、输入版本、调度和释放、价格表、界面与下载。仅通过[公开入口](api.md)使用 SDK |
+
+把影响对账、去重或证据判定的规则放进 Rust，配套合成回归用例。已有 JS 数据的简单汇总可以留在 `/analytics`。迁移前比较序列化的成本与实际收益，保留同步调用方式。共享模型、状态与规则从 Rust 生成，见[绑定说明](architecture.md#wasm-绑定)。
+
 ## 多会话计算边界
 
-`summarizeMany` 按文件返回结果。`createSessionDatabase` 已支持常驻摘要、按模型与目录聚合 Token、存储统计和分页查询。需要日期筛选时，宿主可在 Worker 中使用 `createTimeline` 的 import、query 和 storageRanking，日期、项目键及静态嵌套调用分析均可使用默认实现或由宿主覆盖。
+1. 单次处理多个独立来源可用 `summarizeMany`。按精确目录或模型查询常驻摘要可用 `createSessionDatabase`。需要日期、工具区间或回合统计时用 `createTimeline`。
+2. `timeline.import` 按顺序读取流或输入工厂。`timeline.importFiles` 接收 File 和 Blob，成功项按完成顺序提交，结果按输入顺序返回。两者均可用 Rust 紧凑快照，省去完整执行列表。需要来源或执行明细时用 `analyze`，再用 `timelineFile` 和 `put` 提交。
+3. 步骤和回合可以留在 Worker。主线程可接收 `sessionCard` 和筛选结果。文件大小按原始输入字节统计，压缩文件只计压缩后大小。默认按文件目录确定主项目，目录未知时取步骤数最多的已知项目，并列取最先达到最高计数者。Token 按步骤归属。
+4. `/audit` 的 `usageBuckets` 在 Rust 中核对单份文件并按项目、本地日期、明确模型和价格分档。`/analytics` 的 `usageBreakdown` 汇总已有分组。不要从预览推断步骤模型，展示用的推断值不参与计价。
+5. 日志始终是数据来源。SDK 不持久化文件句柄或原文。宿主若复用统计，只保存必要的派生值及版本。用户再次提供目录后校验版本，未知或变更的文件整份重读。只有能保证旧前缀完全不变时才用 `timeline.follow`。需要随机读取正文时，宿主显式选择 `parseDetail` 并管理解压快照的寿命。
 
-1. 单文件读取时，Rust 投影字段和对账，TypeScript 生成轻量事件，Rust 关联回合和执行批次。适配器把步骤及回合写入可恢复摘要。
-2. 导入结束后，Worker 将摘要写入常驻索引，只向 UI 发送文件卡片和汇总。筛选时按文件、步骤、回合分别计算。仅移动日期范围时复用全时段图表，替换文件时使缓存失效。
-3. 刷新目录时按相对路径、文件大小和修改时间复用未变化摘要。普通目录无法证明旧前缀未变，变更文件整份重读。有可靠追加保证的宿主可以用 timeline.follow 只读后缀。
+### 旧字段映射
 
-可直接调用 timeline.import 依次导入文件。需要缓存或明细时可使用 analyze、timelineFile 和 put。适配器需保留以下差异的处理依据。
-
-- 旧版 `meta.models` 只收集 `turn_context`，SDK 还收集会话和响应记录中的模型。使用 `meta.turnModelIndices?.map(i => meta.models[i])` 还原旧版顺序，最后一项作为默认模型。
-- 旧版 `warningCount` 排除信息提示。读取 `diagnostics.warningCount`，在样例截断前累计，`TOKEN_TOTAL_DECREASED` 仅计为信息。不可直接拿 `diagnostics.count` 作为警告数。
-- SDK 的 `tokenUsage.steps` 映射到旧版的 `tokenUsage.samples` 时保留步骤来源、时间、模型、目录和工具关联。未知耗时不参与耗时占比的计算，单独报告覆盖率。
-
-## 留在宿主的内容
-
-宿主负责页面、筛选交互、图表、虚拟列表、目录授权、缓存更新、文件下载和价格配置。目录中的每个实际文件只统计一次，存储口径使用导入文件的实际字节数，压缩文件按压缩后的大小计。宿主指定项目键。Rust 优先使用文件项目，未知时按已知项目的步骤数归属，并列时取最先达到最高计数的项目。
-
-SDK 默认先用 Rust 识别带字面量参数的直接工具调用，对其余脚本由随包提供的 Acorn 解析语法，再由 Rust 按受限规则静态展开，可用 decodeExec 提供宿主策略。根入口的 inspectTrace 仅确认有明确成功证据的 read_file 和补丁事件。需要镜像合并、命令分类、续接、完整轨迹和文件证据时，使用[单会话审计](api.md#单会话审计)。对应的 `/audit` 子入口还提供费用计算、精简副本检查和 Markdown 导出。宿主提供价格表、交互和显示策略。
-
-时间线和详情共享 Rust 的记录边界、Token 对账和时间区间计算。详情通过 audit_v1 调用 Rust 构造工具和消息关联、归并路径、计价并核对导出前后的工具关系。Rust 读取选中的详情正文并生成轨迹。JS 对接脚本语法、文件和输出对象，比较原文并执行导出。npm 包中已包含这些模块。仅替换一个 session.wasm 文件无法提供完整详情。
+- `meta.models` 也收集会话和响应记录中的模型。用 `meta.turnModelIndices?.map(i => meta.models[i])` 还原旧版 `turn_context` 顺序，最后一项作为展示默认值。
+- 警告数使用 `diagnostics.warningCount`，在样例截断前累计。`TOKEN_TOTAL_DECREASED` 属于信息提示，`diagnostics.count` 包含这类提示。
+- 将 `tokenUsage.steps` 映射为旧版 `tokenUsage.samples` 时保留来源、时间、模型、目录和工具关联。未知耗时不参与耗时占比，单独报告覆盖率。
 
 ## 切换和回退
 
-1. 用新编写的合成样本分别跑旧版和 SDK，比较稳定字段、位置和诊断。不要把本地路径、随机 ID 或中文提示文案当作等价条件。
-2. 在测试中并行对照两套结果。如决定切换，正常路径可使用 SDK。投影截断、损坏行或分析失败时按文件回退。常驻索引不可用时将完整摘要交给旧版聚合器。Zstd 文件仍需要解压模块。
-3. 更换摘要结构或统计口径时更新缓存版本。对同一输入保留一个明确的解析版本，避免混用新旧计数。
-4. 单文件详情和搜索使用 indexedRecords，必要时回退到原有 JSONL 解析器。单文件 CSAR1 归档以解压后的 JSONL 为输入，导出前重新校验。多文件联合归档由 SDK 提供。源文件始终保持只读。
+1. 先在 SDK 内独立验证合成样本、公开契约和安装包。涉及大文件或解析口径的改动再按[本地对账](validation.md#本地对账)核对。比较稳定字段、字节位置、覆盖率和诊断级别。
+2. SDK 发布并确认目标版本可安装后，宿主再升级依赖，整体更新同一构建的 JS、WASM、语法资源与派生统计版本。回退时同时恢复这组资源，从源文件重建不兼容的摘要。
+3. 读取失败时保留该来源上次成功提交的结果，标明版本。覆盖不足时检查诊断或按需读取原始范围。根入口 `inspectTrace` 查位置和明确的文件证据，完整关联用[单会话审计](api.md#单会话审计)。避免在宿主重复实现解析规则。
+4. 原件归档用 CSAR1。需要删减内容时另行生成精简副本并复核。源文件保持只读。
 
 ## 边界样例
 
 - 只有 `thread_source.parent_session_id` 的元数据也要保留父会话 ID，标记可能继承。
 - `{"type":"a"}\r` 文件末尾没有 LF，非空记录的 `byteEnd` 为 13。换成 CRLF 时为 12，`lineEnd` 为 14。单独的空 CR 行不产生记录。
 - Token 计数按非负安全整数校验，`1.0` 和 `1e2` 分别接受为 1 和 100。单条用量不合法时跳过并标记不完整。多个有效步骤求和越界则终止任务。
-
-## 宿主与 SDK 的分界（0.3.0-rc.1）
-
-将对话分页、搜索字段与定位、账户用量对账、模型归属、命令与文件证据、聚合、归档策略和校验交给 SDK。浏览器只处理文件选择与授权、快照版本与重试、Worker 调度和取消、索引寿命、持久化统计缓存、价格配置、界面和下载。不要根据预览字符串恢复模型，不能将推断模型用于计价。仅使用[公开入口](api.md)，SDK 构建及测试不读取宿主仓库。升级时更新静态资源与统计缓存的 SDK 版本。

@@ -28,6 +28,10 @@
 - Add opt-in local reconciliation and move synthetic parser regressions to the SDK. Independently check decoded byte ranges, usage pairing, direct tool calls and source references.
 - Preserve each script's own previews, trace parents and stored inputs when a log repeats a call ID. Count partial and opaque scripts recovered by the detail reader. Native trace pages identify restored inputs by key.
 - Report source read failures without exposing provider messages. Validate referenced byte ranges, compare retained tool calls in bounded pages and keep inspection previews on Unicode boundaries. Allow one trace query to stop waiting for a shared index independently.
+- Build compact timeline snapshots from reconciled Rust steps and activity, including native `into_snapshot`. Rank by reconciled token totals and return ordered collection IDs in one sort per order on supported builds.
+- Align project fallback and custom process identity handling. Generate shared command outcomes, coverage defaults and archive policies for the standalone analytics entry.
+- Return file paths and command lists without building the complete JS detail graph. Aggregate multi-record trace previews in Rust with shared Unicode and attachment limits.
+- Stream large image edits through Rust while preserving untouched source ranges. Count duplicate decisions once and reject invalid retained attachment indices before applying edits.
 
 ## 0.2.0 · 2026-12-18
 

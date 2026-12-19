@@ -4,6 +4,12 @@ Start with [goals](GOALS.md), the [roadmap](ROADMAP.md) and the [acceptance matr
 
 Building from source needs Clang with a wasm32 target. The pinned rustup toolchain supplies llvm-ar and rust-lld. The build compiles all three shell grammars from the pinned npm sources. The package includes `session.wasm`, `zstd.wasm`, `images.wasm`, the Tree-sitter runtime and three compressed grammar modules.
 
+## SDK 开发顺序
+
+1. 用 `git rev-parse --show-toplevel` 和 `git status --short --branch` 确认进入独立的 `codex-session` 仓库，先辨认已有改动。从[开发目标](GOALS.md)、[路线图](ROADMAP.md)和[职责分工](docs/migration.md#sdk-与宿主的分工)确定本次范围。
+2. 在 SDK 内完成源码、合成回归测试、文档与[验收](docs/validation.md#开发版验收顺序)。保持 npm 公开入口兼容，修改共享模型后重新生成声明和规则。构建与验证不依赖宿主仓库。
+3. 先提交 SDK，由维护者安排推送和 npm 发布。确认目标版本已可安装后，再单独更新宿主依赖与静态资源。不要从工作区直接复制零散 JS 或 WASM 到宿主。
+
 ## Local verification
 
 Run these commands at the repository root. The package check launches an installed desktop Chrome using Playwright. Set CHROME_CHANNEL to select another locally available Playwright channel.
@@ -26,7 +32,7 @@ npm run bench:js
 
 The optional native frontends have their own test path. Run `cargo test --locked -p codex-session-native --all-features`, `node scripts/check-grammars.mjs --native` after building the SDK and `cargo clippy --workspace --all-features --all-targets --locked -- -D warnings` when changing it. The [native reader guide](docs/native.md) explains how to compare explicit large inputs locally without printing their contents.
 
-The native `contracts` example derives the shared TypeScript declarations from Rust models. The optional `bindings` feature and `ts-rs` run on the build host only. Run `npm run build:contracts` before a standalone TypeScript check in a fresh tree. A full build runs it automatically. Compare all public names and their structural assignability with `npm run test:contracts -- path/to/previous/dist`. This comparison excludes private class members, which have different identities between installations. Use matching JS and WASM assets at runtime.
+The native `contracts` example derives shared TypeScript declarations, archive policies and analytics defaults from Rust models. The build writes `dist/contracts.d.ts` and `dist/audit/policy.js`. Edit the source definitions and regenerate both files. The optional `bindings` feature and `ts-rs` run on the build host only. Run `npm run build:contracts` before a standalone TypeScript check in a fresh tree. A full build runs it automatically. Compare all public names and their structural assignability with `npm run test:contracts -- path/to/previous/dist`. This comparison excludes private class members, which have different identities between installations. Use matching JS and WASM assets at runtime.
 
 Run `npm run stats:source` for the current production source line counts or pass a revision after `--`. Counts exclude blank and comment-only lines, inline test modules, build scripts, examples, generated files and dependencies. The main view compares Rust under `crates/*/src` with TypeScript under `src` excluding declaration files. The conservative view removes Rust attributes used exclusively for type generation and includes handwritten declaration files. Generated contracts are listed separately after a build. Code share does not measure runtime performance.
 

@@ -6,11 +6,39 @@
 
 [15 项计算职责](migration.md)按功能列出对应测试。下表 A01–A14 是跨功能的边界用例。安装包测试还在浏览器 Worker 中以同一份合成样本核对单文件活动、筛选比率、重复搜索分页接口、精简候选及跨文件图片复用。搜索索引的跨页、取消和释放由 audit.test.mjs 单独验证。
 
+## 开发版验收顺序
+
+在 SDK 根目录运行。先检查准确性和公开接口，再评估耗时与内存。初次检出请先完成[依赖安装](../CONTRIBUTING.md#local-verification)。
+
+```sh
+npm run verify
+cargo test --workspace --all-features --locked
+node scripts/check-grammars.mjs --native
+npm run stats:source
+```
+
+`verify` 覆盖默认 Rust 和 JS 测试、构建、语法树、大流与离线安装包，包含文档链接、Node 示例、桌面 Chrome 页面与 Worker。Rust 文档示例来自[原生读取说明](native.md)。检查两种 WASM 时先运行 `CODEX_SESSION_SIMD=0 npm run verify`，再执行上面的默认构建，避免将标量版留在 `dist`。
+
+首条命令对比公开类型，将 `BASE_DIST` 设为可信的旧版完整构建目录。没有旧构建时可跳过这条命令。其余三条只读显式授权的真实数据目录，将 `ROLLOUTS` 设为该目录，其中至少有一份磁盘大小达到 1 GiB 的日志。数据和实测报告留在本机。
+
+```sh
+npm run test:contracts -- "$BASE_DIST"
+npm run test:real -- "$ROLLOUTS"
+npm run test:worker:real -- "$ROLLOUTS"
+npm run test:native:real -- "$ROLLOUTS" 1
+```
+
+- [本地对账](#本地对账)使用独立参考实现核对来源、计数和字节范围。不同轮次可能读到正在追加的日志的不同长度，比较时以每轮固定的文件前缀为准。
+- [Chrome Worker 核验](#chrome-worker-真实文件核验)检查最大文件，原生与 WASM 六种模式逐文件比较。单轮用于判定一致性。评估性能请使用[五轮构建对照](#sdk-构建对照)。
+- `tests/analytics.test.mjs` 覆盖按需查询，`tests/timeline.test.mjs` 和 `tests/rollout-collection.test.mjs` 覆盖快照及排名，`tests/archive-policy.test.mjs` 覆盖附件保留与编辑冲突。更改这些行为时添加能够独立运行的合成反例。
+
 ## 原生与 WASM 对照
 
 [原生读取说明](native.md)列出了显式本地验证命令、计时边界及内存口径。单元用例覆盖逐字节输入、多帧压缩、尾行、取消、损坏末帧和压缩前后的位置。对照脚本不写入真实会话。构建 SDK 后可用 `node scripts/check-grammars.mjs --native` 比较原生和浏览器的语法节点、UTF-16 范围与最终命令分析。全特性原生测试用 `cargo test --locked --workspace --all-features`。
 
 ## 摘要解析速度与峰值内存
+
+本节仅保留旧版本的合成摘要基准。当前开发版按[开发版验收顺序](#开发版验收顺序)复测。
 
 2026-12-18 在 Apple M6 上复测 [SDK v0.2.0](https://github.com/WinriseF/codex-session/tree/ce3671c5d8d46cbbce8e8f677ba55fbab16eebe6) 和[迁移前的 TypeScript 解析器](https://github.com/WinriseF/2025-blog-public/tree/6e4cc131498edea36d2181e00b0c95b8969329ea/src/lib/codex-session)。两组测试使用合成 JSONL，分别测量内存文件的摘要解析速度和读取含内嵌图片的磁盘文件时的进程峰值内存。
 
@@ -93,7 +121,10 @@ Chrome 159.0.8154.110 模块 Worker 在 100 MiB 档的耗时从 71.25 ms 降至 
 | --- | --- | --- |
 | 04 响应性能 | 三个回合首响应分别为未知模型 999 ms、模型一 5 ms、模型二 15 ms。导入和缓存恢复后全局均有三个回合，筛选模型二时仅一个，均值与 P95 均为 15 ms。 | timeline.test.mjs |
 | 06 工具与进程 | 元数据里的 7 秒不能覆盖时间戳推算的 1 秒。显式零值有效。明确记录的 7 秒在详情和时间线一致，落入 2 秒步骤窗口的部分只计 2 秒。 | audit.test.mjs |
-| 15 精简副本 | 拒绝同名等长替换与越界范围，接受内容相同的副本。普通行和长图片行经精简后保留未选中的数字原文。相邻大整数 ID 不误判为重复。 | audit.test.mjs |
+| 08 文件证据 | 单独搜索路径或导出命令时，与完整详情对照行号和顺序。进程结果和可见命令数分别统计。 | analytics.test.mjs |
+| 10 搜索与下钻 | 按引用顺序合并，检查重复范围、非 BMP 字符边界和跨记录附件上限。 | analytics.test.mjs |
+| 11 多会话 | 对照顺序导入、批量快照和完整分析。核对未知项目回退及 Token 排名，溢出时保留旧结果。 | timeline.test.mjs、rollout-collection.test.mjs |
+| 15 精简副本 | 拒绝同名等长替换与越界范围，接受内容相同的副本。普通行和长图片行经精简后保留未选中的数字原文。相邻大整数 ID 不误判为重复。 | audit.test.mjs、archive-policy.test.mjs |
 
 ## 最小验收集
 
@@ -446,6 +477,13 @@ tests/analytics.test.mjs 与 tests/rollout-*.test.mjs 使用合成输入验证�
 
 `npm run bench:real -- /path/to/rollouts /path/to/baseline/dist dist` 只读显式提供的目录。至少一份日志的磁盘大小须达到 1 GiB。只传目录则测当前 dist。仅传入可信的 SDK 构建目录，脚本会加载其中的 JS。准备好的构建须包含同版本 JS、WASM 和语法资源。
 
+默认测试 `timeline,detail,messages,search`。可通过环境变量选择模式。下面单独对比全目录顺序导入和最大文件的路径搜索。
+
+```sh
+CODEX_SESSION_BENCH_MODES=import,files npm run bench:real -- "$ROLLOUTS" "$BASE_DIST" dist
+```
+
+- `import` 使用 `timeline.import` 和一次全局查询，比较逐文件报告与聚合结果。`timeline` 使用 `analyze`、`timelineFile` 和 `put`。`files` 使用固定关键词 `src/` 搜索路径，不传入可复用的搜索索引。
 - 每次比较固定目录清单及文件字节前缀，适用于末尾追加。最大文件用于 File 搜索，运行期间应保持不变。不要在测试中覆写或替换文件。
 - 目录按顺序运行时间线分析、入库与总查询。最大文件分开测单遍详情、带 8 MiB 临时索引预算的可见消息首查和轨迹首查。两个搜索使用同一个固定词 `codex`。各用例的每轮使用独立的 Node 进程，交替运行构建，取 5 轮中位数。保留操作系统磁盘缓存。
 - 计时覆盖读取、解压和分析，排除入口模块导入与输出比对。RSS 为每个进程截至分析结束的峰值，包含启动开销。堆和外部内存按 40 ms 采样，可能遗漏短时峰值。内存单位为 MiB。
@@ -455,6 +493,6 @@ tests/analytics.test.mjs 与 tests/rollout-*.test.mjs 使用合成输入验证�
 
 `npm run test:worker:real -- /path/to/rollouts /path/to/baseline/dist dist` 仅在显式提供目录时运行，要求至少一份磁盘大小达到 1 GiB 的日志。只传入可信的本地 SDK 构建。传入目录而省略构建路径时，检查当前 dist。
 
-脚本通过本机回环地址提供 SDK 资源和测试页面。Playwright 把最大的原始文件选入本地文件控件，由页面将 File 交给模块 Worker，日志不经过 HTTP。每个构建分别在新的 Chrome 进程中执行单文件时间线与详情解析。单次耗时包含读取、解压和分析，不含模块导入及结果摘要计算。耗时只用于浏览器冒烟检查。性能对照使用上面的五轮测试。
+脚本通过本机回环地址提供 SDK 资源和测试页面。Playwright 把最大的原始文件选入本地文件控件，由页面将 File 交给模块 Worker，日志不经过 HTTP。每个构建分别在新的 Chrome 进程中执行单文件时间线、批量导入快照和详情解析。单次耗时包含读取、解压和分析，不含模块导入及结果摘要计算。耗时只用于浏览器冒烟检查。性能对照使用上面的五轮测试。
 
 Node 先用第一个构建处理同一文件。每个 Chrome Worker 都分段计算结果摘要，与 Node 结果比较。即使只提供当前构建，也会核验这两种环境。只输出大小、耗时和步骤数量。文件被替换或变更、结果不同、单轮超时均视为失败。测试期间应保持最大文件不变。Chrome 通道由 CHROME_CHANNEL 指定，默认 chrome。

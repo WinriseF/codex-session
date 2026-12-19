@@ -6,6 +6,8 @@ Read Codex rollout JSONL locally in Node.js or a desktop browser Worker. Reconci
 
 Rust applications can use the [native streaming reader](docs/native.md) from this workspace for JSONL, Gzip and Zstd inputs.
 
+This checkout documents the `0.3.0-rc.1` development build. The command below installs the default npm release. Check the [changelog](CHANGELOG.md) for API availability or [build from source](CONTRIBUTING.md).
+
 ## Installation
 
 ```sh
@@ -40,6 +42,8 @@ Open the printed loopback URL in desktop Chrome. Choose **Load sample** to see 4
 | Process independent files once | `summarizeMany(inputs)` | Up to two outstanding tasks |
 | Repeatedly filter and rank files | `createSessionDatabase()` | Per-file summaries and steps in WASM |
 | Query daily usage, turns, tool intervals and storage | `createTimeline()` → `importFiles` or `import`, `query`, `storageRanking` | Normalized timeline samples in WASM |
+| Build cards, usage breakdowns and command lists | `sessionCard`, `usageBreakdown`, `commandRows` from [`/analytics`](docs/guide.en.md#standalone-analytics) | Existing JS values, no WASM initialization |
+| Find files, tools and messages | `searchFile` from `/audit` | Counts and matching lines, with an optional in-memory index |
 | Search a detail snapshot repeatedly | `createTraceIndex(snapshot)` from `/audit` | Reusable WASM index with paged line numbers and explicit disposal |
 | Locate messages and confirmed file operations | `inspectTrace(input, {query})` | Source ranges and explicit file evidence |
 | Inspect tool relationships, shell commands, patches and costs | `@winrisef/codex-session/audit` → `analyzeDetail`, `parseDetail` | JS evidence graph, plus a decoded snapshot with `parseDetail` |
@@ -86,19 +90,9 @@ The host owns file access, scheduling and presentation. Browser Zstandard loads 
 
 ## Measured performance
 
-On a 100 MiB synthetic log, v0.2.0 produced a session summary in **15.20 ms** in a Chrome 159 Worker. That is **4.69× the throughput** of the previous TypeScript parser and **3.42×** that of a streaming JS reader limited to metadata and token usage.
+For a current checkout, [reconcile the input](docs/validation.md#本地对账) before [comparing SDK builds](docs/validation.md#sdk-构建对照). Supply a directory containing at least one log of 1 GiB or larger. Compare elapsed time and peak process memory separately for directory imports, detail reads and search.
 
-| In-memory log | Previous TS | Minimal JS | WASM SDK | Speedup vs TS |
-| --- | ---: | ---: | ---: | ---: |
-| 10 MiB · 81,920 short records | 80.15 ms | 24.60 ms | 15.00 ms | 5.34× |
-| 100 MiB · 25,600 records | 71.25 ms | 52.05 ms | 15.20 ms | 4.69× |
-| 5,000 turns with paired usage events | 37.55 ms | 13.95 ms | 14.55 ms | 2.58× |
-
-Times are medians of 12 runs on Apple M6 after warm-up. Each parser reads the same in-memory file and produces matching token counts.
-
-**Peak memory.** In the Node.js 24 disk test, the SDK streamed past a 200 MiB inline Base64 field while building the summary. Peak process RSS fell **85.8%**, from **836.17 to 118.64 MiB**. The reduction was 1.8% for a 1 MiB field.
-
-Indexing the record offsets in the 100 MiB file took 46.45 ms with streaming JS and 13.05 ms with the SDK. See [how to reproduce the measurements](docs/guide.en.md#measurements) and [all sample sizes](docs/validation.md#摘要解析速度与峰值内存).
+The [v0.2.0 synthetic results](docs/validation.md#摘要解析速度与峰值内存) document the historical summary benchmark. Measure current end-to-end performance on the target runtime.
 
 ## Scope and verification
 

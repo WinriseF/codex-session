@@ -1,8 +1,19 @@
-# SDK 接口 · 0.2.0
+# SDK 接口 · 0.3.0-rc.1（开发版）
 
 [English guide](guide.en.md) · [架构](architecture.md) · [迁移](migration.md) · [验收](validation.md)
 
 ESM 包 `@winrisef/codex-session` 包含类型声明和预编译 WASM。可在桌面浏览器模块 Worker 内直接导入根入口。原生 Rust 的内部结构不直接成为 npm 公共接口。
+
+本文对应仓库中的 npm 开发版本。已安装版本的接口请核对[变更记录](../CHANGELOG.md)。Rust 应用可直接使用[工作区原生库](native.md)。
+
+| npm 入口 | 浏览器静态模块 | 适用场景 |
+| --- | --- | --- |
+| `@winrisef/codex-session` | `index.js` | 摘要、时间线、消息定位、存储与可还原归档 |
+| `@winrisef/codex-session/analytics` | `audit/analytics.js` | [对已有结果做同步统计](#统计与宿主接入)，独立加载无需 WASM |
+| `@winrisef/codex-session/audit` | `audit/index.js` | [单会话审计](#单会话审计)、文件搜索、轨迹下钻、计价与精简 |
+| `@winrisef/codex-session/images` | `images.js` | [图片特征与像素复核](#可选图片分析) |
+
+根入口的 `inspectTrace(input, options)` 返回消息位置与明确的文件证据。`/audit` 的 `inspectTrace(snapshot, event)` 读取选中事件的内容。两者不能互换。
 
 ## 调用模型
 
@@ -66,7 +77,7 @@ node node_modules/@winrisef/codex-session/scripts/build-static.mjs public/sessio
 mkdir -p public/session/sdk
 cp node_modules/@winrisef/codex-session/examples/worker/{index.html,worker.js} public/session/
 cp node_modules/@winrisef/codex-session/dist/*.js node_modules/@winrisef/codex-session/dist/*.wasm public/session/sdk/
-# 可选，部署详情入口时保留完整子目录
+# 根入口也引用 audit 下的模块，保留整个子目录
 cp -R node_modules/@winrisef/codex-session/dist/audit public/session/sdk/
 ```
 
@@ -240,6 +251,7 @@ try {
 - `await timeline.import([{sourceId, input, sizeBytes}])` 按顺序打开输入，逐文件原子替换。返回每个文件的物理大小、解压字节数、记录数、步骤数、回合数和诊断计数。complete 仅表示用量对账完整性，工具投影另看 truncatedFields 等字段。sizeBytes 可省略，默认取实际输入字节数。支持输入工厂、取消、进度及样本上限。失败时保留之前已提交的文件和当前文件的旧版。导入期间查询可见已提交的结果，其他写请求返回 ENGINE_BUSY。
 - `timeline.query(filter).storage` 和 `timeline.storageRanking({...filter, offset, limit})` 使用同一组选中文件。统计口径及分页限制与常驻数据库相同，支持日期范围。日期必须有效且起点不能晚于终点。
 - `storage.top5Bytes` 和 `storage.top10Bytes` 按命中文件从大到小统计。给 `storageRanking` 传入 `order` 可按 largest（默认）、smallest、steps、duration、tokens、newest 或 oldest 排序，排序后再分页。
+- `order: 'tokens'` 使用文件的记录总量与正的步骤合计中较大的值。缺少记录总量且步骤合计为零时保留未知。排序不改写原始累计值，也不增加可计价用量。步骤合计超出安全整数范围时返回 `UNSAFE_INTEGER`，之前提交的同名文件保持不变。
 - 内置解析器按输入隔离 `store` / `load`，按记录顺序识别 `eval(load('key'))(...)` 中的单个函数表达式。只遍历 Acorn 语法树，不运行 JS。可保留标量、带未知片段的字符串模板和单条已等待命令的进程标识来源。读取 `store` 保存的 `session_id` 时，只有原命令仍在同一回合运行，才按来源关联。不会给未知的运行时 ID 补值。条件分支可能改写的键需要重新确认，达到容量时优先淘汰最久未使用的键。最多 128 个键，键长上限 256，键和值合计最多 1,048,576 个 UTF-16 码元，非字符串值按 1 计。单个函数字符串最多 16,384 个码元。追加读取的未终止行只在当前快照生效。独立调用 `decodeExecSource` 不共享状态。
 - 静态展开支持用已知数组和 `for...of` 构造命令表，按对象键顺序枚举，并对已知的同步回调处理 `map` 和 `flatMap`。字符串的 `indexOf` 和 `slice` 使用 UTF-16 下标。写入只影响后续读取，已经记录的调用保留原参数。如果命令依赖未记录的工具输出或未知的切片位置，详情仍保留已识别的工具调用，无法确认的命令不会生成进程或文件路径。
 - `opaqueExecs` 排除可证明只做数据运算、存取或打印的脚本。外层 exec 仍保留。依赖未记录的运行时值、无法区分的条件分支或超出预算时，不能据此补写命令。`unlinkedContinuations` 统计无法定位原任务的续接，`unlinkedResults` 统计未能关联至执行批次的返回。两个计数可能来自同一组记录，不宜相加当作失败次数。工具覆盖与 `summary.tokenUsage.complete` 独立。
@@ -330,7 +342,7 @@ console.log(result.tokenUsage.total.total, result.trajectory.length, coverage)
 - 两个入口都返回 result 和 coverage。检查 truncatedFields、opaqueExecs、partialExecs、unlinkedContinuations 和 unlinkedResults。详情按实际解码的正文统计 `opaqueExecs` 和 `partialExecs`。当 `JSON_FIELD_LIMIT` 导致时间线跳过整条记录而详情能从原文恢复时，这些计数可能不同。重复使用调用 ID 仍会产生诊断，轨迹中的预览和辅助函数参数按各自的来源记录关联。静态识别有上限，未知状态不能当作执行成功。默认启用 Bash、PowerShell 和 CMD 分析，按需加载本地 Tree-sitter 资源。shellBaseUrl 可指定以斜杠结尾的可信资源目录。设置 shell 为 false 可跳过命令语法解析及相关文件推断。
 - `estimateApiCost(result.tokenUsage, catalog, fallbackModel)` 按调用方提供的 PriceCatalog 估算费用。用量不完整、模型缺价或无法对账时返回 undefined。
 - `scanSessionCompression(file)` 返回的 `sourceFingerprint` 绑定扫描时的文件内容。`prepare(file, scan, edits)` 对同一不可变 File 复用指纹，重新打开文件后流式校验。指纹缺失、文件变化或行范围越界时抛出 `SOURCE_MISMATCH`。请重新扫描并基于新行生成编辑计划。旧版扫描缓存需要重建一次。
-- 精简改写与重复判断保留 JSON 数字原文，包括大整数、高精度小数和负零。运行时缺少保留原文所需的 JSON 接口时，涉及这些数字的操作会抛出 `UNSAFE_INTEGER`。
+- Rust 在精简改写与重复判断时保留 JSON 数字原文，包括大整数、高精度小数、负零和指数。同一行的重复规则只计一次。整行删除与字段操作互斥。`edits.keep` 以记录序号为键，附件下标从 0 开始。选中行的无效附件下标会触发 `RangeError`。取消或校验失败时，传入的编辑缓存保持原样。
 - `verifyCompaction(file, { edits: 'audit' })` 返回编辑副本 blob、报告 report、记录大小 sizes、逐项 checks 和汇总结论 equal。也支持 deep 或自定义 Edits。精简可能删除内容。equal 只说明选定检查通过。要求原件可还原时使用根入口的 CSAR1 归档，并保留源文件。
 
 ### 详情搜索
@@ -353,17 +365,20 @@ try {
 
 ### 详情资源限制
 
-分析器逐块读取输入，详情对象仍会随保留的记录、工具和消息数量增长。每个内部命令上限 64 MiB，包括提交给 Rust 的单会话工具和轨迹索引。工具结果与子调用关联限制为 200 万次，轨迹按每行 32 字节提交，最多输出 100 万节点。命令路径的花括号列表最多展开 256 项，展开后有 64 MiB 处理预算。归档候选每 256 行或累计输入达到 1 MiB 时提交，回合内未配对消息有 64 MiB 预算。超出任务资源限制会返回 RESOURCE_LIMIT。需要全量文件统计时可使用独立的时间线接口。调用方应分别检查投影覆盖情况和导出检查结果。
+分析器逐块读取输入，详情对象仍会随保留的记录、工具和消息数量增长。每个内部命令上限 64 MiB，包括提交给 Rust 的单会话工具和轨迹索引。工具结果与子调用关联限制为 200 万次，轨迹按每行 32 字节提交，最多输出 100 万节点。命令路径的花括号列表最多展开 256 项，展开后有 64 MiB 处理预算。精简预设和导出校验每批最多处理 2,048 行，分块编辑单行的上限为 512 MiB。回合内未配对消息有 64 MiB 预算。超出任务资源限制会返回 RESOURCE_LIMIT。需要全量文件统计时可使用独立的时间线接口。调用方应分别检查投影覆盖情况和导出检查结果。
 
-## 0.3.0-rc.1 · 宿主迁移
+## 统计与宿主接入
 
-包根、`/analytics`、`/audit` 均为公开入口。浏览器原生模块部署对应 `index.js`、`audit/analytics.js`、`audit/index.js`。请运行 `npm run build` 生成 Rust 规则目录，再部署整个静态产物。仅加载 `/analytics` 不会实例化 WASM。
+从源码运行 `npm run build` 时会生成 `audit/policy.js` 等共享规则。按[桌面部署](#桌面部署)整体部署同一构建。宿主负责输入授权、版本校验和展示，详见[接入指南](migration.md#sdk-与宿主的分工)。
 
 - 根入口的 `timelineSnapshot(sourceId, analysis)` 将 `timeline.analyze` 或非空的 `follow.append` 结果转成与批量导入相同的 `{entry, report}`。报告提供可选的 `sessionId` 和 `parentId`，子线程兼容 `source.subagent.thread_spawn.parent_thread_id`。文件名、大小和修改时间由调用方提供。
-- `/analytics` 的 `sessionCard({ key, file }, entry, report)` 汇总时间线卡片。`/audit` 的 `usageBuckets(entry, card, catalog?)` 按本地日期、规范化项目、明确模型分别汇总。价格表由调用方提供。没有匹配价格、缺少累计依据、可能继承、对账冲突及不完整记录均不计价。分组只对有明确模型且有费率的已知步骤计价，超出步骤之和的未分配量不参与。用 `priceCoverage(rows)` 查看计价覆盖，用 `usageBreakdown(index, ids, filters)` 查询命中步骤。`collectionQuery(timeline, index)` 仅用于同一索引版本，数据变更后重新创建。内置分组使用默认项目及本地日期键。
+- `/analytics` 的 `sessionCard({ key, file }, entry, report)` 汇总时间线卡片。文件目录规范化后为空（如只有空格或路径分隔符）时，主项目取步骤数最多的已知项目。并列时取最先达到最高计数的项目。
+- `/audit` 的 `usageBuckets(entry, card, catalog?)` 按本地日期、规范化项目、明确模型分别汇总。价格表由调用方提供。没有匹配价格、缺少累计依据、可能继承、对账冲突及不完整记录均不计价。分组只对有明确模型且有费率的已知步骤计价，超出步骤之和的未分配量不参与。用 `priceCoverage(rows)` 查看计价覆盖，用 `usageBreakdown(index, ids, filters)` 查询命中步骤。`collectionQuery(timeline, index)` 仅用于同一索引版本，数据变更后重新创建。内置分组使用默认项目及本地日期键。
 - `analyzeDetail(input, {catalog})` 除原有的 result 与 coverage，还返回 commandStats、performanceMetrics、cost 和以步骤 sequence 为键的 inferredModels。仅当独立响应缺少明确模型、当前文件同 ID 的回合上下文只有一种型号、没有相反步骤证据且下一物理行是 compacted 时，才显示推断。回合上下文允许在响应之后出现。推断值与原始样本分离，不参与价格、筛选和归档对账。
+- `commandStats.count` 统计可见命令数。`successful` 和 `failed` 按含可见命令的进程计数，完成算成功，失败和中断算失败，未知、等待与运行中均不计。关闭 Shell 解析时，命令数为零，结果按所有进程统计。
 - `/analytics` 提供 tokenMetrics、chartSamples、commandRows、mergeFiles、filterFiles、indexTrace 和 matchEvents。已解析的补丁可直接读取 normalizedPatch，片段保留原 diff。
 - `/audit` 与包根均导出 `conversationPages(decodeInput(file), pageBytes?, pageSize?)` 顺序返回可见对话片段及物理行号。首次迭代按需加载随包 WASM。默认每页 4 MiB 或 12 条，跳过超过 512 KiB 的行。每条最多展示 2048 个 UTF-16 单元并保留完整字符。调用方可随时终止迭代。
 - 在 `/audit` 中用 `searchFile({file,query,mode},{key,cache,signal})` 搜索 messages、tools 或 files。key 使用目录内唯一键。默认不保留索引，可选传入同一目录的 `new SearchCache(bytes)`，支持 clear 和按 versionOf 生成的版本集合 prune。命中总数与每份最多 20 个物理行号分开返回。工具搜索跳过超过 1 MiB 的行。身份筛选使用 `/analytics` 的 matchesIdentity。
-- 详情使用 `createTraceReader(file)`、`reader.search(query,signal)` 和 `reader.dispose()`，压缩数据流式查询，普通文件索引超出预算时回退扫描。取消一次查询会立即结束该次等待，其他查询仍可共用正在构建的索引。释放读取器会同时停止建索引。用 `inspectEvent(file,event,signal?)` 按引用查看压缩或普通文件。用 `exportCommands(file,commandSources(result.activity.tools))` 获取静态命令数组。commandSources 位于 `/analytics`。
+- 详情使用 `createTraceReader(file)`、`reader.search(query,signal)` 和 `reader.dispose()`，压缩数据流式查询，普通文件索引超出预算时回退扫描。取消一次查询会立即结束该次等待，其他查询仍可共用正在构建的索引。释放读取器会同时停止建索引。用 `inspectEvent(file,event,signal?)` 按引用查看压缩或普通文件。同一事件的多处引用按顺序合并，普通输出和原文预览各限 262,144 个 UTF-16 码元，最多返回 100 个附件。超长 `compact` 记录的原文预览取前 256 KiB，舍弃结尾不完整的字符。
+- 用 `exportCommands(file, commandSources(result.activity.tools))` 获取静态命令数组。`commandSources` 位于 `/analytics`，保留恢复嵌套脚本所需的前置记录。普通文件按引用读取，压缩文件顺序解压整份输入。命令导出和 `searchFile` 的 `files` 模式按需提取信息，均省去完整 JS 详情对象。
 - 归档按需使用 `openSessionFile(file,signal?)` 创建解码快照。`/analytics` 中的 archiveEvents、filterArchive、editArchive、archiveSelection 与 `/audit` 中的 prepare、previewEdit、verifyPrepared 使用相同规则。更换输入要丢弃旧计划和编辑缓存。原件导出与裁剪副本分别处理。

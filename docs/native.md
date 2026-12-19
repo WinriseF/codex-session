@@ -21,8 +21,13 @@ assert_eq!(summary.result.token_usage.step_totals.total, 12);
 let reader = ActivityReader { tools: Tools::Opaque, ..ActivityReader::default() };
 let timeline = reader.analyze(&data[..], Compression::Plain)?;
 assert_eq!(timeline.summary.record_count, 2);
+let mut snapshot = timeline.into_snapshot("sample".into())?;
+assert_eq!(snapshot.samples().count(), 1);
+assert_eq!(snapshot.samples().count(), 0);
 # Ok::<(), codex_session_native::Error>(())
 ```
+
+只需多会话统计时，`TimelineAnalysis::into_snapshot` 接收调用方给出的文件 ID，消耗完整分析结果并返回紧凑快照。`header` 和 `report` 可独立序列化。`samples()` 按步骤、`timings()` 按回合分别向前读取，读完后再次调用不会从头开始。快照不带执行列表、原始记录或来源位置。要查看这些证据，先从完整分析结果取出所需字段。
 
 - `Compression::Plain`、`Gzip`、`Zstd` 采用相同的解压位置语义。Zstd 采用与浏览器相同的 8 MiB 最大窗口。物理输入大小为 `source_bytes` 或 `size_bytes`，原文位置均相对解压字节。
 - `Options` 控制步骤上限、诊断样例数和解压字节上限。摘要可选 `inspection`。压缩输入默认通过有界通道复用三个 128 KiB 缓冲区，解码期间可能预读。同步输入或需要限制预读时设 `read_ahead: false`。
@@ -51,6 +56,7 @@ while let Some(page) = detail.page() {
     }
 }
 assert_eq!(processes, 1);
+assert_eq!(detail.files.command_stats.count, 1);
 assert_eq!(detail.shell.unwrap().analyses.len(), processes);
 # }
 # Ok::<(), codex_session_native::Error>(())
@@ -62,4 +68,4 @@ assert_eq!(detail.shell.unwrap().analyses.len(), processes);
 
 在 SDK 目录运行 `npm run build`，再运行 `npm run test:native:real -- <目录> 3`。脚本只读显式传入的测试目录，要求其中有至少一个 1 GiB 的 rollout。不要在运行中替换、截断或重新压缩文件。追加时只读取本轮开始时的原有字节数。脚本不会写入会话正文。
 
-对照程序在独立进程中交替运行 release 原生库和 Node SDK。摘要逐文件核对所有公开字段，时间线分别关闭和启用复杂脚本解析，按相同解码策略逐文件核对执行、回合、步骤和覆盖范围。详情对照使用两端的分页结果，包含原文范围、工具、步骤、进程、文件证据、轨迹和恢复出的参数。分别验证关闭与开启 Shell 语法的结果，开启时逐进程比较命令、语法诊断和文件操作，不包含最后的 JS 对象关联与排序。计时含打开、解压、解析与结果构建，不含对照摘要计算。峰值常驻内存包含进程运行时及验证开销。在 macOS 使用 `/usr/bin/time -l`，Linux 使用 GNU time。数据结果只保留在进程内。
+对照程序在独立进程中交替运行 release 原生库和 Node SDK，覆盖 `summary`、`opaque`、`timeline`、`snapshot`、`detail` 和 `shell` 六种模式。摘要逐文件核对所有公开字段，时间线分别关闭和启用复杂脚本解析，按相同解码策略逐文件核对执行、回合、步骤和覆盖范围。快照依次对照文件头、导入报告、全部步骤和回合。详情对照使用两端的分页结果，包含原文范围、工具、步骤、进程、文件证据、轨迹和恢复出的参数，另行核对 `files.command_stats`。分别验证关闭与开启 Shell 语法的结果，开启时逐进程比较命令、语法诊断和文件操作，不包含最后的 JS 对象关联与排序。计时含打开、解压、解析与结果构建，不含对照摘要计算。峰值常驻内存包含进程运行时及验证开销。在 macOS 使用 `/usr/bin/time -l`，Linux 使用 GNU time。数据结果只保留在进程内。

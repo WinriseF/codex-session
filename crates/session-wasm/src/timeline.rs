@@ -3,7 +3,10 @@ use codex_session_core::{
     Error,
     timeline::{
         File, Filter, Order, Timeline,
-        activity::{Event, Sample, analyze_mode, projection::Patch},
+        activity::{
+            Event, Sample, analyze_mode,
+            projection::{CustomPatch, Patch},
+        },
         import::Import,
     },
 };
@@ -179,6 +182,23 @@ pub extern "C" fn timeline_v2(len: usize, first: bool, last: bool) -> i32 {
                 }
                 Command::Remove(id) => write_json(out, &state.store.remove(&id)),
                 Command::Clear => state.store = Timeline::default(),
+            }
+            Ok(())
+        })
+    })
+}
+
+// Separate from the historical patch ABI, which accepts resolved handles.
+#[unsafe(no_mangle)]
+pub extern "C" fn custom_patch_v1(len: usize, first: bool, last: bool) -> i32 {
+    respond(|bridge| {
+        STATE.with_borrow_mut(|state| {
+            if let Some((rows, _)) =
+                super::receive::<Vec<CustomPatch>>(bridge, &mut state.pending, len, first, last)?
+            {
+                bridge
+                    .log
+                    .patch(rows.into_iter().map(Patch::from).collect())?;
             }
             Ok(())
         })

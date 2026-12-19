@@ -30,6 +30,7 @@ interface Binding {
   rows_page_v1?(len: number, last: number): number
   timeline_v1?: PageWriter
   timeline_v2?: PageWriter
+  custom_patch_v1?: PageWriter
   conversation_v1?(len: number, last: number): number
   begin_trace?(len: number, max: number): number
   fingerprint_v1?(len: number): bigint
@@ -460,6 +461,9 @@ export function bind(
     capacity,
     literalCalls,
     configureActivity: wasm.configure_activity_v2,
+    customPatch(rows: unknown[][]) {
+      send<void>(wasm.custom_patch_v1, JSON.stringify(rows))
+    },
     exec<T>(bytes: Uint8Array, seq = 0) {
       if (!wasm.exec_v1) throw new SessionError('WASM_INIT')
       return binary<T>(bytes, (len, first, last) => wasm.exec_v1!(len, first, last, seq)) as T

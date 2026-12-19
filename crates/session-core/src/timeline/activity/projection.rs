@@ -76,6 +76,29 @@ pub struct Patch(
     #[serde(default)] bool,
 );
 
+/// Host-defined calls have no access to private link keys. Resolve their
+/// projected JSON fields exactly like arguments on ordinary source records.
+#[derive(Deserialize)]
+pub struct CustomPatch(
+    Option<i64>,
+    #[serde(default)] Option<Vec<(String, serde_json::Value)>>,
+);
+
+impl From<CustomPatch> for Patch {
+    fn from(CustomPatch(at, calls): CustomPatch) -> Self {
+        let calls = calls.map(|batch| {
+            batch
+                .into_iter()
+                .map(|(name, input)| {
+                    let key = handle(&name, &input);
+                    (name, key)
+                })
+                .collect()
+        });
+        Self(at, calls, None, None, false)
+    }
+}
+
 impl Patch {
     /// A host may supplement nonstandard dates without changing any other evidence.
     pub fn timestamp(at: Option<i64>) -> Self {

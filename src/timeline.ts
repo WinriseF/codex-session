@@ -71,46 +71,31 @@ function instant(s?: string) {
   const n = s ? Date.parse(s) : NaN
   return Number.isFinite(n) ? n : undefined
 }
-// Custom decoders may supply cyclic objects. Inspect only ID fields and
-// keep the same distinction between absent and unusable IDs as Rust.
-function identifier(obj: Record<string, unknown>, key: 'session' | 'cell') {
-  const first = obj[key + '_id'],
-    other = obj[key + 'Id']
-  if (first === undefined && other === undefined) return
-  function valid(value: unknown) {
-    if (typeof value === 'string') return value.trim() && value !== 'null' && value !== 'undefined'
-    return Number.isSafeInteger(value)
-  }
-  const id = first ?? other
-  if (id == null) return null
-  if (!valid(id) || (first != null && other != null && (!valid(other) || String(first) !== String(other))))
-    return ''
-  return key + ':' + id
-}
-function handle(name: string, value: unknown) {
-  if (value === undefined) return
+// The callback can return cyclic values, functions or bigints. Cross the
+// bridge with only the four ID fields. Rust owns aliases and namespaces.
+function hostInput(value: unknown) {
+  if (value === undefined) return {}
   if (typeof value === 'string') {
     try {
       value = JSON.parse(value)
     } catch {
-      return ''
+      return null
     }
   }
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return ''
-  const obj = value as Record<string, unknown>
-  const session = identifier(obj, 'session'),
-    cell = identifier(obj, 'cell')
-  if (session == null && cell == null) return session === undefined && cell === undefined ? undefined : ''
-  if (session == null) return cell
-  if (cell == null) return session
-  if (!session || !cell) return ''
-  const leaf = name
-    .trim()
-    .toLowerCase()
-    .split(/[.:/]|__/)
-    .filter(Boolean)
-    .at(-1)
-  return leaf === 'wait' ? cell : leaf === 'write_stdin' ? session : ''
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const input = value as Record<string, unknown>
+  const field = (v: unknown) =>
+    v == null ||
+    (typeof v === 'number' && Number.isFinite(v)) ||
+    (typeof v === 'string' && !/[\uD800-\uDFFF]/u.test(v))
+      ? v
+      : false
+  return {
+    session_id: field(input.session_id),
+    sessionId: field(input.sessionId),
+    cell_id: field(input.cell_id),
+    cellId: field(input.cellId)
+  }
 }
 type HostRow = {
   timestamp?: string
@@ -220,7 +205,8 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
   )
   // A partial upgrade must not silently drain plain steps without attaching
   // them to the activity log. Older readers use the complete legacy path.
-  const native = exports.has('configure_activity_v2')
+  const native =
+    exports.has('configure_activity_v2') && (!options.decodeExec || exports.has('custom_patch_v1'))
   const required = native
     ? ['begin_activity_v1', 'next_activity_steps_v1', 'timeline_v2']
     : ['begin_events', 'begin_v2']
@@ -273,7 +259,9 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
     const patches: unknown[][] = []
     function flush() {
       if (patches.length) {
-        ;(compat ?? parser!).timeline({ patch: patches })
+        const engine = compat ?? parser!
+        if (options.decodeExec) engine.customPatch(patches)
+        else engine.timeline({ patch: patches })
         patches.length = 0
       }
     }
@@ -285,7 +273,7 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
         if (decoder) decoder.project(input, exec)
         else if (options.decodeExec) {
           const batch = options.decodeExec(input, call ?? String(exec))
-          if (batch.length) calls = batch.map((c) => [c.name, handle(c.name, c.input)])
+          if (batch.length) calls = batch.map((c) => [c.name, hostInput(c.input)])
         }
       }
       patches.push(calls ? [at, calls] : [at])
@@ -309,7 +297,7 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
       compat ? projectLegacy : undefined
     )
     detail?.connect(parser)
-    parser.configureActivity?.(+!!Decoder)
+    if (!compat) parser.configureActivity?.(+!!Decoder)
     if (Decoder) decoder = new Decoder(compat ?? parser, false)
     function release() {
       parser = undefined

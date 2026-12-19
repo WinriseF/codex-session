@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict'
 import { it, describe, after as afterAll } from 'node:test'
 import { createTimeline } from '../dist/index.js'
-import { collectionQuery, queryCollection, normalizeProjectKey } from '../dist/audit/analytics.js'
+import {
+  collectionQuery,
+  queryCollection,
+  normalizeProjectKey,
+  sessionCard,
+  UNKNOWN_PROJECT
+} from '../dist/audit/analytics.js'
 const MiB = 1024 ** 2
 const timeline = await createTimeline()
 afterAll(() => timeline.dispose())
@@ -54,6 +60,37 @@ function summarizeStorage(files) {
   }
 }
 describe('session collection analytics', () => {
+  it('uses the same normalized project and tie break for file cards and storage', () => {
+    const sessions = [
+      [undefined, ['/a', '/b', '/b', '/a'], '/b'],
+      ['/', ['/a', '/b', '/b', '/a'], '/b'],
+      ['   ', ['C:\\Work\\Demo/', 'c:/work/demo', '/a'], 'c:/work/demo'],
+      ['/fixed/', ['/a', '/a', '/b'], '/fixed'],
+      ['/', ['/', '  ', undefined], UNKNOWN_PROJECT],
+      [undefined, [], UNKNOWN_PROJECT]
+    ]
+    for (const [cwd, dirs, expected] of sessions) {
+      const entry = {
+        ...summary(
+          'sample',
+          dirs.map((d) => sample(100, '2026-01-01T00:00:00Z', d)),
+          dirs.length * 100
+        ),
+        cwd
+      }
+      const card = sessionCard(
+        { key: entry.id, file: { name: 'a', size: entry.size, lastModified: 0 } },
+        entry,
+        { stepCount: dirs.length }
+      )
+      const metrics = buildCollectionAnalytics([entry])
+      assert.equal(metrics.fileProjects[0].key, expected)
+      assert.equal(card.primary, expected)
+      assert.ok(card.projectKeys.includes(card.primary))
+      assert.equal(card.tokens, metrics.total.total)
+      assert.equal(card.projectKeys.length, new Set(card.projectKeys).size)
+    }
+  })
   it('按本地日期和请求当时的项目汇总 Token', () => {
     const sessions = [
       summary(

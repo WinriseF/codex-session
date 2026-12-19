@@ -1318,3 +1318,50 @@ test('unreachable stores and local names cannot erase a saved helper in the next
     db.dispose()
   }
 })
+
+test('host ID projection matches Rust on both current and pre-projection activity modules', async () => {
+  const { readFileSync } = await import('node:fs')
+  const old = readFileSync(new URL('../dist/session.wasm', import.meta.url))
+  const pos = old.indexOf('custom_patch_v1')
+  assert.ok(pos >= 0)
+  old.write('custom_patch_v0', pos)
+  for (const wasm of [undefined, old]) {
+    let input
+    const policy = await createTimeline({ wasm, decodeExec: () => [{ name: 'host__write_stdin', input }] })
+    try {
+      const data = bytes(
+        context(),
+        call(1, 'one'),
+        result(2, 'one', { session_id: 7 }),
+        execRow('poll', 'custom'),
+        step(5)
+      )
+      const cycle = {}
+      cycle.session_id = cycle
+      for (const [value, expected] of [
+        [undefined, 0],
+        [{}, 0],
+        ['{}', 0],
+        ['{"sessionId":"7"}', 0],
+        [{ session_id: 7, sessionId: '7' }, 0],
+        [{ session_id: null, sessionId: 7 }, 0],
+        [{ session_id: 7, cellId: '7' }, 0],
+        [cycle, 1],
+        [{ session_id: 7n }, 1],
+        [{ session_id: Infinity, sessionId: 7 }, 1],
+        [{ session_id: () => 7 }, 1],
+        [{ session_id: Symbol('invalid') }, 1],
+        [{ session_id: null }, 1],
+        ['{"session_id":false}', 1],
+        ['bad', 1],
+        [null, 1],
+        [[7], 1]
+      ]) {
+        input = value
+        assert.equal((await policy.analyze(data)).unlinkedContinuations, expected)
+      }
+    } finally {
+      policy.dispose()
+    }
+  }
+})

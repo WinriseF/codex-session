@@ -62,7 +62,8 @@ export function sessionCard(
   const coverage = { ...emptyCoverage }
   for (const key of coverageKeys) coverage[key] = report[key]
   const { file, key } = source
-  let primary = normalizeProjectKey(entry.cwd)
+  const root = normalizeProjectKey(entry.cwd)
+  let primary = root
   const projects = new Map([[primary, 0]])
   const models = new Set(entry.models)
   for (const step of entry.samples) {
@@ -72,7 +73,7 @@ export function sessionCard(
     if (project === UNKNOWN_PROJECT) continue
     const count = (projects.get(project) ?? 0) + 1
     projects.set(project, count)
-    if (!entry.cwd && count > (projects.get(primary) ?? 0)) primary = project
+    if (root === UNKNOWN_PROJECT && count > (projects.get(primary) ?? 0)) primary = project
   }
   if (projects.size > 1) projects.delete(UNKNOWN_PROJECT)
   return {

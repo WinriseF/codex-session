@@ -1,11 +1,13 @@
 //! Display fields are shared by trace inspection and search. Match a
 //! single field at a time so terms never span two rows or unrelated values.
+mod inspection;
 use super::Search;
 use crate::{
     Error,
     audit::{document::Value, tools::detail::project::input},
     text::prefix,
 };
+pub use inspection::Viewer;
 use serde::Serialize;
 use std::borrow::Cow;
 
@@ -126,9 +128,10 @@ pub struct Inspection {
     raw: String,
     attachments: Vec<String>,
 }
-pub fn inspect(source: &str) -> Result<Inspection, Error> {
-    let doc = Value::parse(source).ok_or(Error::Limit)?;
-    let mut view = Inspection::default();
+fn attachments(doc: &Value<'_>, out: &mut Vec<String>) {
+    if out.len() == 100 {
+        return;
+    }
     let p = &doc["payload"];
     if doc["type"].text() == Some("response_item") && p["type"].text() == Some("message") {
         for block in p["content"].array().unwrap_or_default() {
@@ -144,24 +147,34 @@ pub fn inspect(source: &str) -> Result<Inspection, Error> {
                             "文件"
                         }
                     });
-                view.attachments.push(prefix(name, 180).to_owned());
-                if view.attachments.len() == 100 {
+                out.push(prefix(name, 180).to_owned());
+                if out.len() == 100 {
                     break;
                 }
             }
         }
     }
+}
+
+fn raw_text(source: &str, doc: &Value<'_>) -> String {
+    if prefix(source, LIMIT).len() < source.len() {
+        bounded(source)
+    } else {
+        bounded(&display(doc))
+    }
+}
+
+pub fn inspect(source: &str) -> Result<Inspection, Error> {
+    let doc = Value::parse(source).ok_or(Error::Limit)?;
+    let mut view = Inspection::default();
+    attachments(&doc, &mut view.attachments);
     match body(&doc) {
         Some(Field::Message(s)) => view.message = bounded(&s),
         Some(Field::Input(s)) => view.input = bounded(&s),
         Some(Field::Output(s)) => view.output = bounded(&s),
         None => {}
     }
-    view.raw = if prefix(source, LIMIT).len() < source.len() {
-        bounded(source)
-    } else {
-        bounded(&display(&doc))
-    };
+    view.raw = raw_text(source, &doc);
     Ok(view)
 }
 

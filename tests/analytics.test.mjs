@@ -667,3 +667,40 @@ test('command-only pages preserve raw spelling, subcall order and duplicate comm
     assert.deepEqual(await exportCommands(source, refs), list)
   }
 })
+
+test('trace inspection shares attachment and Unicode budgets across ordered source rows', async () => {
+  const n = 256 * 1024
+  const msg = (text, prefix) => ({
+    type: 'message',
+    role: 'user',
+    content: [
+      { type: 'input_text', text },
+      ...Array.from({ length: 63 }, (_, i) => ({ type: 'input_file', filename: prefix + i }))
+    ]
+  })
+  const result = (output) => ({ type: 'function_call_output', output })
+  const rows = [
+    msg('first', 'a'),
+    msg('second', 'b'),
+    result('x'.repeat(n - 3)),
+    result('🧪next'),
+    result('discard')
+  ]
+  let size = 0
+  const parts = rows.map((payload) => JSON.stringify({ type: 'response_item', payload }) + '\n')
+  const refs = parts.map((s, i) => {
+    const byteStart = size
+    size += Buffer.byteLength(s)
+    return { line: 2 * i + 3, byteStart, byteEnd: size - 1 }
+  })
+  const source = new File(parts, 'rows.jsonl')
+  const view = await inspectTrace(source, { kind: 'tool', refs })
+  assert.equal(view.message, 'first')
+  assert.equal(view.output, 'x'.repeat(n - 3) + '\n\n\n… 内容过长，已截断')
+  assert.ok(view.raw.startsWith('L3\n') && view.raw.includes('\n\nL5\n'))
+  assert.equal(view.attachments.length, 100)
+  assert.equal(view.attachments[63], 'b0')
+  assert.equal(view.attachments.at(-1), 'b36')
+  const empty = await inspectTrace(source, { kind: 'tool', refs: [] })
+  assert.deepEqual(empty, { message: '', input: '', output: '', raw: '', attachments: [] })
+})

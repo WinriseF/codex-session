@@ -19,12 +19,15 @@ pub(super) enum Control {
     Commit(Vec<(u32, u64)>),
     Options(Options),
     FinishEdit,
+    Inspect(Vec<u64>),
+    FinishInspection,
     Finish,
 }
 
 #[derive(Default)]
 pub(super) struct Records {
     scan: Option<Scanner>,
+    viewer: Option<display::Viewer>,
     plan: Option<plan::Plan>,
     settings: Options,
     pub editor: archive::editor::Editor,
@@ -40,6 +43,10 @@ impl Records {
                     scan: Some(Scanner::new(threshold)),
                     ..Self::default()
                 }
+            }
+            Control::Inspect(lines) => self.viewer = Some(display::Viewer::new(lines)),
+            Control::FinishInspection => {
+                write_json(out, &self.viewer.take().ok_or(Error::Limit)?.finish()?)
             }
             Control::Plan(source) => self.plan = Some(plan::Plan::new(source)?),
             Control::Check(rows) => match self.plan.as_mut().ok_or(Error::Limit)?.check(rows) {
@@ -103,6 +110,9 @@ impl Records {
         Ok(last.then(|| std::mem::take(&mut self.pending)))
     }
     pub fn record(&mut self, bytes: &[u8], mode: u32, out: &mut Vec<u8>) -> Result<(), Error> {
+        if mode == 15 {
+            return self.viewer.as_mut().ok_or(Error::Limit)?.compact(bytes);
+        }
         let text = str::from_utf8(bytes).map_err(|_| Error::Limit)?;
         let settings = std::mem::take(&mut self.settings);
         match mode {
@@ -121,7 +131,16 @@ impl Records {
                 }
             }
             4 => write_json(out, &archive::without_inline(text)),
-            6 => write_json(out, &display::inspect(text)?),
+            6 => {
+                if let Some(viewer) = &mut self.viewer {
+                    let input = viewer.push(text)?;
+                    if !input.is_empty() {
+                        write_json(out, &input);
+                    }
+                } else {
+                    write_json(out, &display::inspect(text)?);
+                }
+            }
             7 => write_json(out, &display::message(text)?),
             8 => {
                 if let Some(item) = conversation::visible(text)? {

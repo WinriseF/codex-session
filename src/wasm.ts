@@ -414,7 +414,8 @@ export function bind(
     retained: 11,
     compareMedia: 12,
     pretty: 13,
-    editPart: 14
+    editPart: 14,
+    inspectPrefix: 15
   }
   function record<T>(op: keyof typeof records, data: Uint8Array | string) {
     const entry = wasm.record_v2

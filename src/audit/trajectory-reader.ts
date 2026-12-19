@@ -58,34 +58,28 @@ function bounded(text: string) {
 }
 
 export async function inspectTrace(file: File, event: TraceEvent) {
-  let message = '',
-    input = event.resolvedInput === undefined ? '' : bounded(display(event.resolvedInput)),
-    output = '',
-    raw = ''
   const reader = auditEngine()
-  const attachments: string[] = []
+  let input = event.resolvedInput === undefined ? '' : bounded(display(event.resolvedInput))
+  reader.audit({ records: { inspect: event.refs.map((r) => r.line) } })
   for (const ref of event.refs) {
     if (event.kind === 'compact' && ref.byteEnd - ref.byteStart > FIELD_LIMIT) {
-      const prefix = await readRange(sliceOf(file, ref), { byteStart: 0, byteEnd: FIELD_LIMIT })
-      // A byte limit can fall inside a UTF-8 character. Drop only that fragment.
-      raw = new TextDecoder().decode(prefix, { stream: true }) + '\n… 内容过长，已截断'
+      reader.record(
+        'inspectPrefix',
+        await readRange(sliceOf(file, ref), { byteStart: 0, byteEnd: FIELD_LIMIT })
+      )
       continue
     }
-    const bytes = await readRange(file, ref)
-    const value = reader.record<Inspection>('inspect', bytes)
-    attachments.push(...value.attachments.slice(0, 100 - attachments.length))
-    if (value.message && !message) message = bounded(value.message)
-    if (value.input && !input) {
+    const candidate = reader.record<string | undefined>('inspect', await readRange(file, ref))
+    if (!input && candidate) {
       const parent = event.tool?.parentCallId
       const child = parent
-        ? decodeExecSource(value.input, parent).calls.find((call) => call.id === event.tool?.callId)
+        ? decodeExecSource(candidate, parent).calls.find((c) => c.id === event.tool?.callId)
         : undefined
-      input = bounded(child ? display(child.input ?? child.inputSource ?? child.source) : value.input)
+      input = child ? bounded(display(child.input ?? child.inputSource ?? child.source)) : candidate
     }
-    if (value.output && output.length < FIELD_LIMIT)
-      output = bounded(output + (output ? '\n\n' : '') + value.output)
-    if (raw.length < FIELD_LIMIT) raw = bounded(raw + (raw ? '\n\n' : '') + 'L' + ref.line + '\n' + value.raw)
   }
-  return { message, input, output, raw, attachments }
+  const view = reader.audit<Inspection>({ records: 'finishInspection' })
+  view.input = input
+  return view
 }
 export type Inspection = import('../contracts.js').TraceInspection

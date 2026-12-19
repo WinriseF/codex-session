@@ -44,6 +44,7 @@ enum Command {
     Pricing(pricing::Pricing),
     Grouping(pricing::Grouping),
     Records(super::records::Control),
+    Select(Vec<[serde_json::Value; 2]>),
     Catalog,
     Preset(bool, Vec<(u32, Vec<archive::Rule>)>),
     Links(Vec<archive::Link>, Vec<archive::Link>),
@@ -120,6 +121,9 @@ pub extern "C" fn audit_v1(len: usize, first: bool, last: bool) -> i32 {
                 Command::Grouping(g) => write_json(out, &g.group()?),
                 Command::Pricing(p) => write_json(out, &p.estimate()),
                 Command::Records(cmd) => state.records.control(cmd, out)?,
+                Command::Select(refs) => {
+                    write_json(out, &codex_session_core::audit::source::select(refs)?)
+                }
                 Command::Catalog => write_json(out, &archive::catalog()),
                 Command::Preset(deep, rows) => write_json(out, &archive::preset(deep, rows)),
                 Command::Links(a, b) => write_json(out, &archive::compare_links(a, b)),

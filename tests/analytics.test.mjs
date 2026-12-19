@@ -450,3 +450,43 @@ test('escaped role and event type spellings are consistent across collection sea
     lines: [2]
   })
 })
+
+test('overlapping and repeated references are independent of compressed stream chunk boundaries', async () => {
+  const event = {
+    refs: [
+      [8, 12],
+      [1, 6],
+      [4, 10],
+      [1, 6]
+    ].map(([byteStart, byteEnd], i) => ({ line: i + 1, byteStart, byteEnd }))
+  }
+  const source = Buffer.from('0123456789abc')
+  async function* parts(width) {
+    const next = Buffer.alloc(width)
+    for (let i = 0; i < source.length; i += width) {
+      const n = source.copy(next, 0, i, i + width)
+      yield next.subarray(0, n)
+    }
+  }
+  for (const width of [1, 2, 5, 9, 13]) {
+    const selected = await extractEvent(parts(width), event)
+    assert.equal(await selected.file.text(), '123451234545678989ab')
+    for (const [i, ref] of selected.event.refs.entries()) {
+      const original = event.refs[i]
+      assert.equal(ref.line, original.line)
+      assert.equal(
+        await selected.file.slice(ref.byteStart, ref.byteEnd).text(),
+        source.toString('utf8', original.byteStart, original.byteEnd)
+      )
+    }
+  }
+  for (const byteEnd of [-1, NaN, Number.MAX_SAFE_INTEGER + 1, 0.5, 999]) {
+    await assert.rejects(extractEvent(parts(3), { refs: [{ byteStart: 0, byteEnd }] }), {
+      code: 'INPUT_READ'
+    })
+  }
+  await assert.rejects(
+    extractEvent(parts(3), { refs: Array(2).fill({ byteStart: 0, byteEnd: (256 << 20) + 1 }) }),
+    { code: 'RESOURCE_LIMIT' }
+  )
+})

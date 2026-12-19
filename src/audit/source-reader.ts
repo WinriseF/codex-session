@@ -1,5 +1,6 @@
 import type { SourceRef, TraceEvent } from './types.js'
 import { decodeInput, SessionError } from '../index.js'
+import { auditTask } from './core.js'
 import { describe } from '../compression.js'
 import { analyzeDetail } from './index.js'
 import { searchTrace, inspectTrace, createTraceIndex, type TraceIndex } from './trajectory-reader.js'
@@ -20,38 +21,32 @@ export async function* commandInput(file: File, refs: SourceRef[]) {
 // Extract only the referenced rows from
 // the original compressed stream. Preserve physical line numbers for inspection.
 export async function extractEvent(chunks: AsyncIterable<Uint8Array<ArrayBuffer>>, event: TraceEvent) {
-  const refs = event.refs.map((r) => ({ ...r }))
-  const ranges = refs
-    .map((ref) => ({ ref, start: ref.byteStart, end: ref.byteEnd }))
-    .sort((a, b) => a.start - b.start)
+  type Span = [number, number]
+  const plan = auditTask()<{ spans: Span[]; size: number; refs: Span[]; parts: Span[] | null } | null>({
+    select: event.refs.map((r) => [r.byteStart, r.byteEnd])
+  })
+  if (!plan) throw new SessionError('INPUT_READ')
   const parts: BlobPart[] = []
   let offset = 0,
-    size = 0,
     i = 0
-  for (const { start, end } of ranges) {
-    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start)
-      throw new SessionError('INPUT_READ')
-    size += end - start
-    if (size > 512 * 1024 ** 2) throw new SessionError('RESOURCE_LIMIT')
-  }
-  let written = 0
-  for await (const chunk of chunks) {
-    while (i < ranges.length) {
-      const { start, end, ref } = ranges[i]
-      if (start >= offset + chunk.length) break
-      if (start >= offset) ref.byteStart = written
-      const bytes = chunk.slice(Math.max(0, start - offset), end - offset)
-      parts.push(bytes)
-      written += bytes.length
-      if (end > offset + chunk.length) break
-      ref.byteEnd = written
-      i++
+  if (plan.size)
+    for await (const chunk of chunks) {
+      const limit = offset + chunk.length
+      while (i < plan.spans.length) {
+        const [start, end] = plan.spans[i]
+        if (start >= limit) break
+        parts.push(new Uint8Array(chunk.subarray(Math.max(0, start - offset), end - offset)))
+        if (end > limit) break
+        i++
+      }
+      if (i === plan.spans.length) break
+      offset = limit
     }
-    if (i === ranges.length) break
-    offset += chunk.length
-  }
-  if (written !== size) throw new SessionError('INPUT_READ')
-  return { file: new File(parts, 'inspection.jsonl'), event: { ...event, refs } }
+  const source = new Blob(parts)
+  if (source.size !== plan.size) throw new SessionError('INPUT_READ')
+  const slices = plan.parts?.map(([start, end]) => source.slice(start, end)) ?? [source]
+  const refs = plan.refs.map(([byteStart, byteEnd], n) => ({ ...event.refs[n], byteStart, byteEnd }))
+  return { file: new File(slices, 'inspection.jsonl'), event: { ...event, refs } }
 }
 
 // Rust tracks physical lines across all chunks. Keep the fourth argument

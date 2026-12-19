@@ -6,11 +6,13 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
+pub mod detail;
+
 type Id = u32;
 type Row = u32;
 #[derive(Deserialize, Serialize, Copy, Clone, Default, PartialEq, Eq, Debug)]
 #[serde(rename_all = "camelCase")]
-enum Status {
+pub(crate) enum Status {
     #[default]
     Pending,
     Running,

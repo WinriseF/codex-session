@@ -1073,3 +1073,28 @@ test('custom exec policy retains the full source and can override a literal call
     db.dispose()
   }
 })
+
+test('native literal calls preserve handle namespaces and match custom decoding', async () => {
+  const nested = (t, id, input) => item(t, 'custom_tool_call', { call_id: id, name: 'exec', input })
+  const raw = bytes(
+    context(),
+    nested(1, 'a', 'let r = await tools.exec_command({cmd:"git status"}); text(r.output)'),
+    result(2, 'a', { session_id: 'pty:9' }),
+    nested(3, 'b', 'text((await tools.write_stdin({sessionId:"pty:9"})).output)'),
+    result(4, 'b', { exit_code: 0 }),
+    step(5)
+  )
+  const { decodeExecSource } = await import('../dist/audit/index.js')
+  const native = await createTimeline(),
+    custom = await createTimeline({ decodeExec: (source, id) => decodeExecSource(source, id).calls })
+  try {
+    const a = await native.analyze(raw)
+    assert.equal(a.execCount, 2)
+    assert.equal(a.executions.length, 1)
+    assert.equal(a.unlinkedContinuations, 0)
+    assert.deepEqual(a, await custom.analyze(raw))
+  } finally {
+    native.dispose()
+    custom.dispose()
+  }
+})

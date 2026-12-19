@@ -1,5 +1,5 @@
 import { auditAssets } from './audit-assets.mjs'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { join } from 'node:path'
@@ -12,6 +12,10 @@ export async function serveSdk(root, worker, html) {
   ])
   for (const file of [
     ...auditAssets,
+    // A comparison build may predate the native detail journal.
+    ...['activity-analysis', 'file-evidence', 'process-tracker']
+      .map((name) => 'audit/' + name + '.js')
+      .filter((file) => existsSync(join(root, file))),
     'index.js',
     'images.js',
     'images.wasm',

@@ -48,7 +48,12 @@ function* imageRanges(bytes: Uint8Array, ranges?: number[]) {
     i = end
   }
 }
-function compactImages(bytes: Uint8Array, decoder: TextDecoder, images?: ScanImages, ranges?: number[]) {
+export function compactImages(
+  bytes: Uint8Array,
+  decoder: TextDecoder,
+  images?: ScanImages,
+  ranges?: number[]
+) {
   let begin = 0,
     text = ''
   for (const [p, end] of imageRanges(bytes, ranges)) {

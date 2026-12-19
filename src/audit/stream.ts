@@ -1,11 +1,11 @@
-import { limit, type DetailPage } from '../wasm.js'
+import { limit } from '../wasm.js'
 import { SessionError, type IndexRecord } from '../types.js'
 import type { RecordEnvelope } from './record-utils.js'
 import { parseBody, parseScan } from './images.js'
 
 // Browser Web IDL may reject resizable views in TextDecoder and Blob.
 // Copy only a requested record in that case, never a skipped history.
-function fixed(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
+export function fixed(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
   if (bytes.buffer instanceof ArrayBuffer && !bytes.buffer.resizable) return bytes as Uint8Array<ArrayBuffer>
   return new Uint8Array(bytes)
 }
@@ -16,24 +16,16 @@ export type Header = IndexRecord & {
   role?: string | null
   history?: [number, number]
   mediaRanges?: number[]
-  fields?: Record<string, unknown>
-}
-function needsBody(r: Pick<Header, 'type' | 'payloadType'>) {
-  return (
-    r.type !== 'compacted' &&
-    r.type !== 'world_state' &&
-    !(r.type === 'event_msg' && r.payloadType === 'item_completed') &&
-    !(r.type === 'response_item' && r.payloadType === 'reasoning')
-  )
+  body?: boolean
 }
 
 // Consume validated headers before the input page is reused. Only the
 // unfinished row may need a copy. A skipped row can exceed the body budget.
 export function recordSink(
-  visit: (row: RecordEnvelope, projected?: boolean) => void,
+  visit: (row: RecordEnvelope) => void,
   maxRecordBytes: number,
   wanted: (header: Header) => boolean,
-  mode: 'search' | 'scan'
+  mode: 'search' | 'scan' | ((row: Header, bytes: Uint8Array<ArrayBuffer>) => void)
 ) {
   const max = limit(maxRecordBytes, 512 * 1024 ** 2)
   const decoder = new TextDecoder('utf-8', { fatal: true })
@@ -83,14 +75,10 @@ export function recordSink(
       const e: RecordEnvelope = { sequence, lineEnd, sourceRef: { line, byteStart, byteEnd } }
       if (row.history) e.history = row.history
       if (type === null) e.parseError = row.diagnostic
-      else if (row.fields) {
-        if (byteEnd - byteStart > max) throw new SessionError('RESOURCE_LIMIT')
-        e.record = { type, timestamp: timestamp ?? undefined, payload: row.fields }
-        visit(e, true)
-        continue
-      } else if (!wanted(row))
-        e.record = { type, timestamp: timestamp ?? undefined, payload: { type: payloadType ?? undefined } }
-      else {
+      else if (!wanted(row)) {
+        if (typeof mode !== 'function')
+          e.record = { type, timestamp: timestamp ?? undefined, payload: { type: payloadType ?? undefined } }
+      } else {
         if (byteEnd - byteStart > max) throw new SessionError('RESOURCE_LIMIT')
         let bytes
         if (byteStart >= offset) bytes = part.subarray(byteStart - offset, byteEnd - offset)
@@ -101,10 +89,12 @@ export function recordSink(
           bytes = tail.subarray(start, start + byteEnd - byteStart - omitted)
         }
         const view = direct ? (bytes as Uint8Array<ArrayBuffer>) : fixed(bytes)
-        e.record =
-          mode === 'scan'
-            ? parseScan(view, decoder, e, type, payloadType, row.mediaRanges)
-            : parseBody(view, decoder, type, payloadType)
+        if (typeof mode === 'function') mode(row, view)
+        else
+          e.record =
+            mode === 'scan'
+              ? parseScan(view, decoder, e, type, payloadType, row.mediaRanges)
+              : parseBody(view, decoder, type, payloadType)
       }
       visit(e)
     }
@@ -130,31 +120,4 @@ export function recordSink(
       if (scratch.resizable && scratch.byteLength) scratch.resize(0)
     }
   }
-}
-
-/** @internal Consume private detail pages before the next WASM call. */
-export function detailSink(
-  visit: (row: RecordEnvelope, projected?: boolean) => void,
-  maxRecordBytes = 64 * 1024 ** 2,
-  snapshot?: Blob[]
-) {
-  const sink = recordSink(visit, maxRecordBytes, needsBody, 'search')
-  const consume: DetailPage = (page, rows, historyPage) => {
-    if (snapshot && page) snapshot.push(new Blob([fixed(page)]))
-    if (!rows.length) sink.consume(page, undefined, historyPage)
-    else
-      sink.consume(
-        page,
-        rows.map(({ source, kind, timestamp, diagnostic, payload, sub, fields }) => ({
-          fields,
-          ...source,
-          type: kind,
-          timestamp: timestamp ?? null,
-          diagnostic,
-          payloadType: payload?.type ?? sub ?? null
-        }))
-      )
-    if (!page) sink.release()
-  }
-  return { consume, release: sink.release }
 }

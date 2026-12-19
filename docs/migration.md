@@ -14,11 +14,11 @@
 | 02 元数据 | analysis 提取身份、模型、项目目录、继承关系和记录构成 | 输入身份与错误提示 | inspection、sdk |
 | 03 用量 | analysis/usage 对账、累计回退、可见输出与未分配差额 | 将步骤映射到旧字段 | differential、sdk |
 | 04 响应性能 | timeline/activity 和 timeline 关联回合、首响应、分位数、端到端速率 | 日期解析和显示 | timeline、inspection |
-| 05 步骤活动 | timeline/activity 裁剪并行区间，audit/tools 分配消息、推理条目和步骤工具 | 提交轻量标记并还原时间字符串 | timeline、audit |
-| 06 工具与进程 | audit/exec 识别直接字面量调用，静态展开复杂表达式并维护每个输入独立的辅助函数。timeline/activity 提取结果头和运行状态，配合 audit/tools 关联续接、乱序结果、执行批次 | Acorn 提供语法树，恢复打印的进程组和预览 | audit、timeline |
+| 05 步骤活动 | timeline/activity 裁剪并行区间，audit/tools 分配消息、推理条目和步骤工具 | 还原时间字符串和步骤引用 | timeline、audit |
+| 06 工具与进程 | audit/exec 识别直接字面量调用，静态展开复杂表达式并维护每个输入独立的辅助函数。timeline/activity 提取结果头和运行状态，配合 audit/results、audit/tools 关联续接、乱序结果、执行批次和预览 | Acorn 提供语法树，恢复对象引用 | audit、timeline |
 | 07 Shell | Tree-sitter WASM 生成语法树，audit/command 选择方言、分词、判断类别与子命令、识别管道和嵌套包装器、处理不完整脚本并生成摘要 | 加载语法、提取语法树范围和祖先 | audit、check-grammars.mjs |
-| 08 文件证据 | audit/files 与 patch 定位读取参数、展开路径、归并读写和移动、统计增删 | 还原 diff 原文、来源和显示顺序 | audit、trace |
-| 09 轨迹 | audit/trajectory 按回合配对镜像、排序、建立父子关系和核对压缩响应的模型证据 | 组装预览、附件和跳转目标 | audit |
+| 08 文件证据 | audit/files 与 patch 定位读取参数、展开路径、归并读写和移动、统计增删 | 还原来源引用，按区域设置排序 | audit、trace |
+| 09 轨迹 | audit/trajectory 按回合配对镜像、排序、建立父子关系并核对模型证据。audit/tools/detail 生成预览、附件数和跳转目标 | 按索引复用工具和步骤对象 | audit |
 | 10 搜索与下钻 | trace 和 audit/search 按字段匹配、行号去重、三字节片段索引与常驻分页 | 选择可见字段、按字节切片和展示原文 | trace、audit |
 | 11 多会话 | database 与 timeline 常驻索引、模型日期筛选、项目主归属、分组和增量替换 | 输入版本、时区与项目键，验证追加保证 | database、timeline、tail、refresh |
 | 12 文件存储 | database 与 timeline 分桶、P50/P95、大文件、前五/前十占用及七种排序 | 提供物理大小、选择筛选条件 | database、timeline |
@@ -60,7 +60,7 @@
 
 SDK 默认先用 Rust 识别带字面量参数的直接工具调用，对其余脚本由随包提供的 Acorn 解析语法，再由 Rust 按受限规则静态展开，可用 decodeExec 提供宿主策略。根入口的 inspectTrace 仅确认有明确成功证据的 read_file 和补丁事件。需要镜像合并、命令分类、续接、完整轨迹和文件证据时，使用[单会话审计](api.md#单会话审计)。对应的 `/audit` 子入口还提供费用计算、精简副本检查和 Markdown 导出。宿主提供价格表、交互和显示策略。
 
-时间线和详情共享 Rust 的记录边界、Token 对账和时间区间计算。详情通过 audit_v1 调用 Rust 构造工具和消息关联、归并路径、计价并核对导出前后的工具关系。JS 解析选中的 JSON 正文和脚本、还原输出对象、比较原文并执行导出。npm 包中已包含这些模块。仅替换一个 session.wasm 文件无法提供完整详情。
+时间线和详情共享 Rust 的记录边界、Token 对账和时间区间计算。详情通过 audit_v1 调用 Rust 构造工具和消息关联、归并路径、计价并核对导出前后的工具关系。Rust 读取选中的详情正文并生成轨迹。JS 对接脚本语法、文件和输出对象，比较原文并执行导出。npm 包中已包含这些模块。仅替换一个 session.wasm 文件无法提供完整详情。
 
 ## 切换和回退
 

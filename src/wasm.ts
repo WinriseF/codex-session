@@ -25,7 +25,7 @@ interface Binding {
   media_page_v1?(len: number, first: number): number
   media_v1?(len: number, first: number, last: number, images: number): number
   search_field_v1?(len: number, line: number, last: number): number
-  trajectory_v2?(len: number, last: number): number
+  detail_body_v1?(len: number, first: number, last: number, seq: number, at: number): number
   audit_v1?: PageWriter
   exec_v1?: PageWriter
   timeline_v1?: PageWriter
@@ -37,6 +37,7 @@ interface Binding {
   history_page_v1?(): number
   begin_detail?(samples: number, diagnostics: number): number
   literal_calls_v1?(len: number): number
+  enable_literals_v1?(): void
   begin_activity_v1?(samples: number, diagnostics: number, detail: number): number
   begin_events?(samples: number, diagnostics: number): number
   begin_combined?(samples: number, diagnostics: number): number
@@ -203,7 +204,7 @@ type DetailRow = {
   timestamp?: string | null
   diagnostic?: IndexRecord['diagnostic']
   activity?: boolean
-  fields?: Record<string, unknown>
+  body?: boolean
   payload?: { type?: string }
   sub?: string | null
 }
@@ -211,8 +212,9 @@ type DetailRow = {
 export type DetailJob = {
   consume: DetailPage
   sessionAt(sequence: number): string | undefined
+  nativeAt(sequence: number): [string, string | null][] | undefined
   execAt(sequence: number): import('./exec.js').ExecDecodeResult | undefined
-  recordTiming(sequence: number, milliseconds: number): void
+  connect(engine: ReturnType<typeof bind>): void
   completed?: ReturnType<typeof bind>
 }
 export type DetailPage = (data: Uint8Array | undefined, rows: DetailRow[], historyPage?: boolean) => void
@@ -392,15 +394,15 @@ export function bind(
     if (json.length > 64 * 1024 ** 2) throw new SessionError('RESOURCE_LIMIT')
     return readResult<T>(writePages(json, entry)) as T
   }
-  // A trajectory owns its instance. Each call may detach the input view.
-  function trajectoryPage(length = 0, last = false) {
-    if (!wasm.trajectory_v2) throw new SessionError('WASM_INIT')
-    if (!last && !length) return new DataView(wasm.memory.buffer, ptr, capacity)
-    const size = wasm.trajectory_v2(length, Number(last))
-    if (size < 0) readResult(size)
-    return last
-      ? new DataView(wasm.memory.buffer, wasm.output(), size)
-      : new DataView(wasm.memory.buffer, ptr, capacity)
+  function detailBody<T>(data: Uint8Array, sequence: number, at = NaN) {
+    if (!wasm.detail_body_v1) throw new SessionError('WASM_INIT')
+    for (let start = 0; start < data.length; start += capacity) {
+      const page = data.subarray(start, start + capacity)
+      new Uint8Array(wasm.memory.buffer, ptr, page.length).set(page)
+      const last = start + page.length === data.length
+      const size = wasm.detail_body_v1(page.length, +(start === 0), +last, sequence, at)
+      if (last || size < 0) return readResult<T>(size)
+    }
   }
   function searchField(line: number, text: string) {
     const entry = wasm.search_field_v1
@@ -460,6 +462,7 @@ export function bind(
   return {
     capacity,
     literalCalls,
+    enableLiterals: wasm.enable_literals_v1,
     exec<T>(bytes: Uint8Array) {
       if (!wasm.exec_v1) throw new SessionError('WASM_INIT')
       for (let offset = 0; offset < bytes.length; offset += capacity) {
@@ -481,7 +484,7 @@ export function bind(
     command,
     timeline,
     audit,
-    trajectoryPage,
+    detailBody,
     searchField,
     analyzeEvents,
     eventPage: (events: string[]) => send<void>(wasm.timeline_v2, '{"eventPage":[' + events.join(',') + ']}'),

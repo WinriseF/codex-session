@@ -1,0 +1,166 @@
+//! Build compact join facts in physical order, without transferring an
+//! intermediate graph or a second copy of tool results to the host.
+use super::{Body, Descriptor, Journal, Kind as Trace, Text};
+use crate::{
+    Error,
+    audit::{
+        results::Identifiers,
+        tools::{Call, Fact, Graph, Handle, Id, Kind, Marker, Role, Row, Status, analyze},
+    },
+};
+use indexmap::IndexSet;
+
+#[derive(Default)]
+struct Names(IndexSet<Text>);
+impl Names {
+    fn id(&mut self, key: Option<&str>) -> Option<Id> {
+        let name = key.filter(|s| !s.is_empty())?;
+        let index = self
+            .0
+            .get_index_of(name)
+            .unwrap_or_else(|| self.0.insert_full(Text::from(name)).0);
+        Some(index as Id + 1)
+    }
+    fn handle(&mut self, ids: &Identifiers) -> Handle {
+        Handle {
+            session: self.id(ids.session_id.as_deref()),
+            cell: self.id(ids.cell_id.as_deref()),
+            sessions: ids
+                .sessions
+                .iter()
+                .filter_map(|s| self.id(Some(s)))
+                .collect(),
+        }
+    }
+    fn call(&mut self, d: &Descriptor) -> Call {
+        Call {
+            id: self.id(d.call_id.as_deref()).unwrap_or(0),
+            name: d.name.clone(),
+            process: d.command.is_some(),
+            handle: self.handle(&d.handles),
+        }
+    }
+}
+fn fact(kind: Kind, seq: Row) -> Fact {
+    Fact {
+        kind,
+        seq,
+        turn: None,
+        at: None,
+        call: Call::default(),
+        children: vec![],
+        status: Status::Pending,
+        duration: None,
+        synthetic: false,
+        usage: None,
+    }
+}
+
+impl Journal {
+    pub(super) fn join(&mut self) -> Result<Graph, Error> {
+        if !self.bodies.is_empty() || self.pending.is_some() {
+            return Err(Error::Limit);
+        }
+        let mut names = Names::default();
+        let mut cwd = None;
+        let mut turn = None;
+        let mut steps = self.samples.iter().peekable();
+        let mut facts = vec![];
+        let mut markers = vec![];
+        for (i, row) in self.rows.iter_mut().enumerate() {
+            let seq = (i + 1) as Row;
+            let mut mark = |role, turn: &Option<Text>| {
+                markers.push(Marker(seq, names.id(turn.as_deref()), role))
+            };
+            match &row.body {
+                Body::Metadata | Body::Boundary(Trace::Context) => {
+                    if row.cwd.is_some() {
+                        cwd = row.cwd.clone();
+                    }
+                    if matches!(row.body, Body::Boundary(Trace::Context)) {
+                        if row.turn.is_some() {
+                            turn = row.turn.clone();
+                        }
+                        if row.timestamp.is_some() {
+                            mark(Role::Start, &turn);
+                        }
+                    }
+                }
+                Body::Boundary(Trace::Start) => {
+                    if row.turn.is_some() {
+                        turn = row.turn.clone();
+                    }
+                    if row.started.is_some() || row.timestamp.is_some() {
+                        mark(Role::Start, &turn);
+                    }
+                }
+                Body::Boundary(Trace::Abort) => facts.push(fact(Kind::Abort, seq)),
+                Body::Reasoning => mark(Role::Reasoning, &turn),
+                Body::Message(m) => match m.role.as_deref() {
+                    Some("user") if row.timestamp.is_some() => mark(Role::User, &turn),
+                    Some("assistant") if !m.mirror => mark(Role::Assistant, &turn),
+                    _ => {}
+                },
+                Body::Call(d) => {
+                    row.scope = turn.clone();
+                    row.cwd = cwd.clone();
+                    facts.push(Fact {
+                        turn: names.id(turn.as_deref()),
+                        at: row.at,
+                        call: names.call(d),
+                        children: d.children.iter().map(|c| names.call(c)).collect(),
+                        synthetic: d.synthetic,
+                        ..fact(Kind::Call, seq)
+                    });
+                }
+                Body::Web(d, status) => {
+                    row.scope = turn.clone();
+                    facts.push(Fact {
+                        turn: names.id(turn.as_deref()),
+                        at: row.at,
+                        call: names.call(d),
+                        status: *status,
+                        ..fact(Kind::Web, seq)
+                    })
+                }
+                Body::End(d, status) => {
+                    row.scope = row.turn.clone().or_else(|| turn.clone());
+                    row.cwd = cwd.clone();
+                    facts.push(Fact {
+                        turn: names.id(row.scope.as_deref()),
+                        at: row.at,
+                        call: names.call(d),
+                        status: *status,
+                        duration: row.duration,
+                        ..fact(Kind::End, seq)
+                    });
+                }
+                Body::Output(id, data, synthetic) => {
+                    facts.push(Fact {
+                        call: Call {
+                            id: names.id(Some(id)).unwrap_or(0),
+                            handle: names.handle(&data.ids),
+                            ..Call::default()
+                        },
+                        at: row.at,
+                        duration: row.duration,
+                        status: data.status,
+                        synthetic: *synthetic,
+                        ..fact(Kind::Result, seq)
+                    });
+                }
+                _ => {}
+            }
+            if let Some(step) = steps.next_if(|step| step.seq == seq) {
+                row.scope = step.turn.clone().or_else(|| turn.clone());
+                facts.push(Fact {
+                    turn: names.id(row.scope.as_deref()),
+                    usage: Some((step.output, step.reasoning, step.timed)),
+                    ..fact(Kind::Request, seq)
+                })
+            }
+        }
+        drop(names);
+        analyze(facts, markers)
+    }
+}

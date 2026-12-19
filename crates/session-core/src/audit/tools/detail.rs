@@ -1,0 +1,512 @@
+//! One detail journal per input. Metadata and counter context come from
+//! validated headers. Only records needing a display body are projected.
+mod graph;
+pub(crate) mod project;
+mod render;
+mod trace;
+
+use super::{Row, Status, command, continuation};
+use crate::{
+    Error,
+    audit::{
+        document::Value,
+        files::evidence::Collector,
+        results::{self, Identifiers, ResultData},
+        trajectory::Kind,
+    },
+    text::units,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value as Header;
+use std::{
+    collections::{HashMap, VecDeque},
+    rc::Rc,
+};
+
+pub use render::{Page, Report, Summary};
+
+type Text = Rc<str>;
+
+#[derive(Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+enum Origin {
+    Direct,
+    Event,
+    ExecNested,
+}
+
+struct Command {
+    command: String,
+    argv: Option<Vec<String>>,
+    cwd: Option<Text>,
+    shell: Option<String>,
+}
+struct Descriptor {
+    name: String,
+    normalized: String,
+    origin: Origin,
+    call_id: Option<Text>,
+    parent: Option<Text>,
+    preview: String,
+    command: Option<Command>,
+    paths: Option<Vec<String>>,
+    handles: Identifiers,
+    children: Vec<Descriptor>,
+    synthetic: bool,
+    stored: bool,
+}
+impl Descriptor {
+    fn needs_output(&self) -> bool {
+        self.name.contains("__") || command(&self.normalized) || continuation(&self.normalized)
+    }
+}
+
+struct Message {
+    role: Option<String>,
+    preview: String,
+    hash: (usize, i32),
+    mirror: bool,
+    attachments: usize,
+}
+
+enum Body {
+    Invalid(String),
+    Metadata,
+    Reasoning,
+    Boundary(Kind),
+    Counters { response: bool, window: Option<f64> },
+    Message(Message),
+    Error(String),
+    Call(Box<Descriptor>),
+    End(Box<Descriptor>, Status),
+    Web(Box<Descriptor>, Status),
+    Output(Text, Box<ResultData>, bool),
+    Other,
+}
+
+struct Entry {
+    line: u64,
+    timestamp: Option<Text>,
+    at: Option<i64>,
+    duration: Option<f64>,
+    turn: Option<Text>,
+    scope: Option<Text>,
+    model: Option<Text>,
+    cwd: Option<Text>,
+    started: Option<Text>,
+    body: Body,
+}
+impl Entry {
+    fn description(&self, child: Option<usize>) -> &Descriptor {
+        let desc = match &self.body {
+            Body::Call(d) | Body::End(d, _) | Body::Web(d, _) => d,
+            _ => unreachable!("only tool rows have descriptors"),
+        };
+        child.map_or(desc, |i| &desc.children[i])
+    }
+}
+
+#[derive(Deserialize)]
+pub struct Sample {
+    seq: Row,
+    turn: Option<Text>,
+    model: Option<Text>,
+    output: u64,
+    reasoning: u64,
+    timed: bool,
+    response: bool,
+    calls: u32,
+}
+
+#[derive(Default)]
+pub struct Journal {
+    rows: Vec<Entry>,
+    samples: Vec<Sample>,
+    bodies: VecDeque<Row>,
+    pending: Option<Row>,
+    aliases: HashMap<Text, String>,
+    omit: HashMap<Text, bool>,
+    decoded: HashMap<Text, Row>,
+    notices: Vec<(Row, &'static str, String)>,
+    partial: bool,
+    limit: usize,
+    files: Collector,
+}
+
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Hint {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exec: Option<(Text, String)>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    native: Vec<(String, Option<String>)>,
+}
+
+fn text(v: &Header) -> Option<Text> {
+    v.as_str().map(Rc::from)
+}
+
+impl Journal {
+    pub fn new(max: usize) -> Result<Self, Error> {
+        if max > 512 * 1024 * 1024 {
+            return Err(Error::Limit);
+        }
+        Ok(Self {
+            limit: max,
+            ..Self::default()
+        })
+    }
+    // Consume the very same location and event projection used by the
+    // timeline before releasing the WASM input page.
+    pub fn headers(&mut self, headers: &mut [Header]) -> Result<(), Error> {
+        if !self.bodies.is_empty() || self.pending.is_some() {
+            return Err(Error::Limit);
+        }
+        for h in headers {
+            let source = &h["source"];
+            let line = source["line"].as_u64().ok_or(Error::Limit)?;
+            let seq = source["sequence"].as_u64().ok_or(Error::Limit)?;
+            if seq != self.rows.len() as u64 + 1 || seq > u32::MAX as u64 {
+                return Err(Error::Limit);
+            }
+            let kind = h["kind"].as_str().unwrap_or_default();
+            let sub = h["sub"].as_str().unwrap_or_default();
+            let skip = matches!(
+                (kind, sub),
+                ("compacted" | "world_state", _)
+                    | ("event_msg", "item_completed")
+                    | ("response_item", "reasoning")
+            );
+            if !skip
+                && !h["kind"].is_null()
+                && source["byteEnd"]
+                    .as_u64()
+                    .and_then(|end| end.checked_sub(source["byteStart"].as_u64()?))
+                    .ok_or(Error::Limit)?
+                    > self.limit as u64
+            {
+                return Err(Error::Limit);
+            }
+            let fields = &h["fields"];
+            let mut body = !skip && !h["kind"].is_null() && h["diagnostic"] == "JSON_FIELD_LIMIT";
+            let data = match (kind, sub) {
+                ("", _) if h["kind"].is_null() => {
+                    Body::Invalid(h["diagnostic"].as_str().unwrap_or("未知错误").to_owned())
+                }
+                ("session_meta", _) => Body::Metadata,
+                ("turn_context", _) => Body::Boundary(Kind::Context),
+                ("compacted", _) => Body::Boundary(Kind::Compact),
+                ("token_usage_record", _) => Body::Counters {
+                    response: true,
+                    window: None,
+                },
+                ("event_msg", "token_count") => Body::Counters {
+                    response: false,
+                    window: fields["info"]["model_context_window"].as_f64(),
+                },
+                ("event_msg", "task_started") => Body::Boundary(Kind::Start),
+                ("event_msg", "task_complete") => Body::Boundary(Kind::End),
+                ("event_msg", "turn_aborted") => Body::Boundary(Kind::Abort),
+                ("response_item", "reasoning") => Body::Reasoning,
+                ("response_item", _)
+                | (
+                    "event_msg",
+                    "user_message" | "agent_message" | "error" | "exec_command_end"
+                    | "mcp_tool_call_end" | "web_search_end" | "patch_apply_end",
+                ) => {
+                    body = true;
+                    Body::Other
+                }
+                _ => Body::Other,
+            };
+            self.rows.push(Entry {
+                line,
+                timestamp: text(&h["timestamp"]),
+                at: None,
+                duration: h["duration"].as_f64(),
+                turn: text(&fields["turn_id"]),
+                scope: None,
+                cwd: text(&fields["cwd"]),
+                model: text(&fields["model"]),
+                started: text(&fields["started_at"]),
+                body: data,
+            });
+            if let Some(obj) = h.as_object_mut() {
+                obj.remove("fields");
+                if body {
+                    self.bodies.push_back(seq as Row);
+                    obj.insert("body".into(), Header::Bool(true));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn body(&mut self, seq: Row, source: &str, at: f64) -> Result<Option<Hint>, Error> {
+        if self.pending.is_some()
+            || self.bodies.pop_front() != Some(seq)
+            || source.len() > self.limit
+        {
+            return Err(Error::Limit);
+        }
+        let doc = Value::parse(source).ok_or(Error::Limit)?;
+        let row = &mut self.rows[seq as usize - 1];
+        row.at = at.is_finite().then_some(at as i64);
+        let p = &doc["payload"];
+        let sub = p["type"].text().unwrap_or_default();
+        // A metadata field over the timeline budget leaves an intact,
+        // syntax-checked body. Recover the detail fields from that row.
+        let kind = doc["type"].text().unwrap_or_default();
+        let event = kind == "event_msg";
+        row.timestamp = doc["timestamp"].text().map(Rc::from);
+        if kind != "response_item"
+            && (!event
+                || !matches!(
+                    sub,
+                    "user_message"
+                        | "agent_message"
+                        | "error"
+                        | "exec_command_end"
+                        | "mcp_tool_call_end"
+                        | "web_search_end"
+                        | "patch_apply_end"
+                ))
+        {
+            match kind {
+                "session_meta" | "turn_context" => {
+                    row.cwd = p["cwd"].text().map(Rc::from);
+                    if kind == "turn_context" {
+                        row.turn = p["turn_id"].text().map(Rc::from);
+                        row.model = p["model"].text().map(Rc::from);
+                    }
+                }
+                "token_usage_record" => row.turn = p["turn_id"].text().map(Rc::from),
+                "event_msg" if sub == "token_count" => {
+                    row.body = Body::Counters {
+                        response: false,
+                        window: p["info"]["model_context_window"].finite(),
+                    };
+                }
+                "event_msg" if matches!(sub, "task_complete" | "task_started" | "turn_aborted") => {
+                    row.turn = p["turn_id"].text().map(Rc::from);
+                    row.started = p["started_at"].text().map(Rc::from)
+                }
+                _ => {}
+            }
+            return Ok(None);
+        }
+        let mut hint = None;
+        row.body = match (event, sub) {
+            (true, "user_message" | "agent_message") | (false, "message") => {
+                row.turn = p["turn_id"].text().map(Rc::from);
+                Body::Message(project::message(p, event))
+            }
+            (true, "error") => Body::Error(project::preview(&p["message"].extract())),
+            (
+                false,
+                "function_call" | "custom_tool_call" | "local_shell_call" | "tool_search_call",
+            ) => {
+                row.turn = p["turn_id"].text().map(Rc::from);
+                let synthetic = sub == "tool_search_call";
+                let name = if synthetic {
+                    "tool_search"
+                } else {
+                    p["name"].text().unwrap_or(sub)
+                };
+                let id = project::call_id(p, seq);
+                let raw = project::input(p, sub);
+                let parsed = raw.parsed_object();
+                let input = parsed.as_ref().unwrap_or(raw);
+                let mut desc = project::describe(
+                    name,
+                    Some(id.clone()),
+                    None,
+                    Origin::Direct,
+                    input,
+                    input.or(&p["action"]),
+                );
+                desc.synthetic = synthetic;
+                if sub == "custom_tool_call"
+                    && name.eq_ignore_ascii_case("exec")
+                    && let Some(script) = input.text()
+                {
+                    if let Some(calls) = crate::audit::exec::direct(script) {
+                        let mut native = Vec::with_capacity(calls.len());
+                        for (ordinal, call) in calls.iter().enumerate() {
+                            let entry = call.activity();
+                            let raw = call.argument();
+                            let input = raw.as_deref().and_then(Value::parse).unwrap_or_default();
+                            let value = if matches!(input, Value::Null) {
+                                Value::Text("null".into())
+                            } else {
+                                input
+                            };
+                            desc.children.push(project::describe(
+                                &entry.0,
+                                Some(format!("{id}:{ordinal}").into()),
+                                Some(id.clone()),
+                                Origin::ExecNested,
+                                &value,
+                                &value,
+                            ));
+                            native.push(entry);
+                        }
+                        self.decoded.insert(id.clone(), seq);
+                        self.aliases.remove(&id);
+                        if !id.is_empty() && !id.contains(':') {
+                            self.omit.entry(id.clone()).or_insert_with(|| {
+                                desc.children.len() != 1 || !desc.children[0].needs_output()
+                            });
+                        }
+                        hint = Some(Hint {
+                            native,
+                            ..Hint::default()
+                        });
+                    } else {
+                        self.pending = Some(seq);
+                        hint = Some(Hint {
+                            exec: Some((id.clone(), script.to_owned())),
+                            ..Hint::default()
+                        });
+                    }
+                } else if !synthetic && !id.is_empty() && !id.contains(':') {
+                    self.omit.entry(id).or_insert(false);
+                }
+                Body::Call(Box::new(desc))
+            }
+            (
+                false,
+                "function_call_output"
+                | "custom_tool_call_output"
+                | "local_shell_call_output"
+                | "tool_search_output",
+            ) => {
+                let id = project::call_id(p, seq);
+                let alias = self.aliases.remove(&id);
+                let value = if p["output"].missing() {
+                    p["result"].or(p)
+                } else {
+                    p
+                };
+                let synthetic = sub == "tool_search_output";
+                let keep = synthetic || !self.omit.get(&id).copied().unwrap_or(false);
+                let parsed = results::parse(value, alias.as_deref(), keep);
+                if parsed.ids.session_id.is_some() {
+                    hint = Some(Hint {
+                        session_id: parsed.ids.session_id.clone(),
+                        ..Hint::default()
+                    });
+                }
+                Body::Output(id, Box::new(parsed), synthetic)
+            }
+            (false, "web_search_call") => {
+                let d = project::describe(
+                    "web_search",
+                    None,
+                    None,
+                    Origin::Direct,
+                    &Value::Missing,
+                    &p["action"],
+                );
+                Body::Web(Box::new(d), results::parse(p, None, false).status)
+            }
+            (
+                true,
+                "exec_command_end" | "mcp_tool_call_end" | "web_search_end" | "patch_apply_end",
+            ) => {
+                row.turn = p["turn_id"].text().map(Rc::from);
+                let name = project::event_name(sub, p);
+                let id = p["call_id"].text().map(Rc::from);
+                if sub == "patch_apply_end" {
+                    self.files.patch(
+                        seq,
+                        &p["changes"],
+                        p["success"].bool() == Some(true),
+                        id.clone(),
+                        row.timestamp.clone(),
+                    );
+                }
+                let d = project::describe(
+                    &name,
+                    id,
+                    None,
+                    Origin::Event,
+                    &Value::Missing,
+                    &p["action"],
+                );
+                Body::End(Box::new(d), results::event_status(p))
+            }
+            _ => Body::Other,
+        };
+        Ok(hint)
+    }
+
+    // One physical exec is allowed to contribute at most one batch. Store
+    // only the compact command, path, handle and preview for each child.
+    pub fn decoded(&mut self, source: &str) -> Result<(), Error> {
+        let seq = self.pending.take().ok_or(Error::Limit)?;
+        let data = Value::parse(source).ok_or(Error::Limit)?;
+        let Body::Call(outer) = &mut self.rows[seq as usize - 1].body else {
+            return Err(Error::Limit);
+        };
+        let id = outer.call_id.clone().ok_or(Error::Limit)?;
+        let calls = data["calls"].array().ok_or(Error::Limit)?;
+        if calls.len() > 128 {
+            return Err(Error::Limit);
+        }
+        self.decoded.insert(id.clone(), seq);
+        if let Some(alias) = data["alias"].text()
+            && units(&id) <= 256
+            && self.aliases.len() < 128
+        {
+            self.aliases.insert(id.clone(), alias.to_owned());
+        } else {
+            self.aliases.remove(&id);
+        }
+        if data["partial"].bool() == Some(true) && !self.partial {
+            self.partial = true;
+            self.notices
+                .push((seq, "EXEC_PARTIAL_INPUT", String::new()));
+        }
+        if let Some(diags) = data["diagnostics"].array() {
+            for msg in diags.iter().filter_map(Value::text) {
+                self.notices
+                    .push((seq, "EXEC_STATIC_ANALYSIS", msg.to_owned()))
+            }
+        }
+        for (ordinal, c) in calls.iter().enumerate() {
+            let name = c["name"].text().ok_or(Error::Limit)?;
+            let child_id = format!("{id}:{ordinal}");
+            let mut d = project::describe(
+                name,
+                Some(child_id.into()),
+                Some(id.clone()),
+                Origin::ExecNested,
+                &c["input"],
+                &c["input"],
+            );
+            d.stored = c["stored"].bool() == Some(true);
+            outer.children.push(d);
+        }
+        if !id.is_empty() && !id.contains(':') {
+            self.omit
+                .entry(id)
+                .or_insert_with(|| outer.children.len() != 1 || !outer.children[0].needs_output());
+        }
+        Ok(())
+    }
+    pub fn samples(&mut self, rows: Vec<Sample>) -> Result<(), Error> {
+        for item in rows {
+            if item.seq == 0
+                || item.seq as usize > self.rows.len()
+                || self.samples.last().is_some_and(|prev| prev.seq >= item.seq)
+            {
+                return Err(Error::Limit);
+            }
+            self.samples.push(item);
+        }
+        Ok(())
+    }
+}

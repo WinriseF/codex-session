@@ -1339,3 +1339,62 @@ test('projected metadata retains counter context and observes body limits', asyn
   assert.equal(result.tokenUsage.samples[0].turnId, 't')
   await assert.rejects(analyzeDetail(r, { maxRecordBytes: 32 }), { code: 'RESOURCE_LIMIT' })
 })
+
+test('detail output fields preserve absence, reference identity and terminal escapes', async () => {
+  const data = bytes(
+    context,
+    call('exec_command', 'used', { cmd: 'git status' }),
+    result('used', '\x1b]title\x07\x1b[32mready\x1b[m'),
+    call('exec_command', 'missing', { cmd: 'git diff' }),
+    step
+  )
+  const { result: r } = await analyzeDetail(data, { shell: false })
+  const [used, missing] = r.processes
+  assert.equal(used.output, 'ready')
+  for (const key of ['exitCode', 'sessionId', 'cellId']) {
+    assert.equal(Object.hasOwn(used, key), true)
+    assert.equal(used[key], undefined)
+    assert.equal(Object.hasOwn(missing, key), false)
+  }
+  const t = r.trajectory.find((e) => e.tool?.callId === 'used')
+  assert.equal(t.tool, r.activity.tools[0])
+  assert.equal(t.refs, t.tool.sourceRefs)
+  assert.equal(t.refs[0], used.sourceRefs[0])
+  assert.equal(r.trajectory.find((e) => e.step)?.step, r.activity.requests[0])
+})
+
+test('late detail pages retain physical indices and command text order', async () => {
+  const input = { z: 1, 10: 2, 2: 3, note: '🧩' }
+  const data = bytes(
+    context,
+    ...Array.from({ length: 525 }, (_, i) => [
+      call('tool_call', 't' + i, input),
+      result('t' + i, { success: true })
+    ]).flat(),
+    step
+  )
+  const { result: r } = await analyzeDetail(data, { shell: false })
+  assert.equal(r.activity.tools.length, 525)
+  const last = r.trajectory.find((e) => e.tool?.callId === 't524')
+  assert.equal(last.preview, JSON.stringify(input))
+  assert.equal(last.tool, r.activity.tools.at(-1))
+  assert.deepEqual(
+    last.refs.map((o) => o.line),
+    [1050, 1051]
+  )
+  assert.equal(r.activity.requests[0].toolCallIds.at(-1), 'tool-t524')
+})
+
+test('a metadata field beyond the timeline projection still scopes evidence to the same source', async () => {
+  const cwd = '/root/' + 'a'.repeat(18000)
+  const data = bytes(
+    context,
+    line('turn_context', { turn_id: 't', cwd }),
+    call('read_file', 'read', { path: 'file.rs' }),
+    result('read', { success: true }),
+    step
+  )
+  const a = await analyzeDetail(data, { shell: false })
+  assert.equal(a.result.fileAudit.reads[0].path, cwd + '/file.rs')
+  assert.equal(a.result.fileAudit.reads[0].occurrences[0].sourceRef.line, 3)
+})

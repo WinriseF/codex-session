@@ -92,6 +92,7 @@ struct SummaryAnalysis {
     events: Option<Vec<serde_json::Value>>,
     detail: bool,
     native: Option<Vec<Event>>,
+    literals: bool,
 }
 
 // Detail consumers need only these fields from metadata and counters.
@@ -136,7 +137,9 @@ impl Analysis for SummaryAnalysis {
         }
         if let Some(events) = self.events.as_mut() {
             if let Some(activity) = self.native.as_mut() {
-                let mut host = if let Some((event, host)) = Event::project(row, self.detail) {
+                let mut host = if let Some((event, host)) =
+                    Event::project(row, self.detail, self.literals)
+                {
                     activity.push(event);
                     let mut value = serde_json::to_value(host).expect("serializable host fields");
                     value["activity"] = serde_json::Value::Bool(true);
@@ -346,6 +349,9 @@ impl Analyzer {
         self.reader.history_page()
     }
 
+    pub fn enable_literals(&mut self) {
+        self.state.analysis.literals = true;
+    }
     pub fn enable_activity(&mut self) {
         self.state.analysis.native = Some(Vec::new());
     }
@@ -373,6 +379,7 @@ impl Analyzer {
             ledger: usage::Ledger::default(),
             detail: false,
             native: None,
+            literals: false,
             events: (selection == Selection::Timeline).then(Vec::new),
             measurements: (selection == Selection::Combined).then(Box::default),
         };

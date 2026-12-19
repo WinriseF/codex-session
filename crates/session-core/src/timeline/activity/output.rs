@@ -4,9 +4,7 @@ use super::{Event, projection::Host};
 use crate::reader::FieldValue;
 use memchr::memchr2_iter;
 
-fn space(c: char) -> bool {
-    c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}')
-}
+use crate::text::space;
 fn strip<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
     s.get(..prefix.len())?
         .eq_ignore_ascii_case(prefix)
@@ -47,7 +45,7 @@ fn wall(s: &str) -> Option<f64> {
     rest[..n].parse().ok()
 }
 
-fn header(line: &str, cell: bool) -> Option<&str> {
+pub(crate) fn header(line: &str, cell: bool) -> Option<&str> {
     let prefix = if cell {
         "Script running with "
     } else {
@@ -85,28 +83,25 @@ fn valid(value: &&str) -> bool {
     value.len() <= 256 && !matches!(*value, "null" | "undefined")
 }
 
-fn exited(s: &str) -> bool {
-    memchr2_iter(b'e', b'E', s.as_bytes()).any(|i| {
-        let Some(rest) = strip(&s[i..], "exit") else {
-            return false;
-        };
-        let Some(rest) = strip(rest, "_code")
+pub(crate) fn exit_text(s: &str) -> Option<&str> {
+    memchr2_iter(b'e', b'E', s.as_bytes()).find_map(|i| {
+        let rest = strip(&s[i..], "exit")?;
+        let rest = strip(rest, "_code")
             .or_else(|| strip(rest, " code"))
-            .or_else(|| strip(rest, "ed with code"))
-        else {
-            return false;
-        };
+            .or_else(|| strip(rest, "ed with code"))?;
         let code = rest.trim_start_matches(|c| space(c) || matches!(c, '"' | '\'' | '=' | ':'));
-        code.len() != rest.len()
-            && code
-                .strip_prefix('-')
-                .unwrap_or(code)
-                .as_bytes()
-                .first()
-                .is_some_and(u8::is_ascii_digit)
+        if code.len() == rest.len() {
+            return None;
+        }
+        let digits = code.strip_prefix('-').unwrap_or(code);
+        let n = digits.bytes().take_while(u8::is_ascii_digit).count();
+        (n != 0).then(|| &code[..code.len() - digits.len() + n])
     })
 }
-fn running(s: &str) -> bool {
+fn exited(s: &str) -> bool {
+    exit_text(s).is_some()
+}
+pub(crate) fn running(s: &str) -> bool {
     memchr2_iter(b'r', b'R', s.as_bytes()).any(|i| {
         i >= 7
             && strip(&s[i..], "running").is_some()
@@ -128,16 +123,7 @@ fn id(data: &FieldValue, key: &str, alternative: &str) -> Option<String> {
     };
     match value {
         FieldValue::Scalar(serde_json::Value::Number(n)) => {
-            let num = n.as_f64()?;
-            if num == 0. {
-                Some("0".into())
-            } else if (1e-6..1e21).contains(&num.abs()) {
-                Some(num.to_string())
-            } else if num.abs() >= 1e21 {
-                Some(format!("{num:e}").replace('e', "e+"))
-            } else {
-                Some(format!("{num:e}"))
-            }
+            n.as_f64().map(crate::audit::document::number)
         }
         _ => value.as_str().filter(|s| !s.is_empty()).map(str::to_owned),
     }
@@ -166,8 +152,9 @@ pub(super) fn observe(e: &mut Event, host: &mut Host, p: &FieldValue) {
         });
     let mut cell = None;
     let mut session = None;
-    // Printed JSON envelopes need JS's own-property iteration order and
-    // safe-integer semantics. Only send possible envelopes, never full output.
+    // Apply the same bounded envelope rules as the detail reader. Keep
+    // ordered IDs in the native event, not copies of potentially huge lines.
+    let mut printed = crate::audit::results::Sessions::default();
     let mut offset = 0;
     for (i, line) in text.split('\n').enumerate() {
         if seconds.is_none() && matches!(line.as_bytes().first(), Some(b'w' | b'W')) {
@@ -192,8 +179,12 @@ pub(super) fn observe(e: &mut Event, host: &mut Host, p: &FieldValue) {
             && line.trim_start_matches(space).starts_with(['[', '{'])
             && line.contains("\"session_id\"")
         {
-            host.printed.push(line.to_owned())
+            printed.line(line)
         }
+    }
+    let sessions = printed.finish();
+    if session.is_none() && sessions.len() == 1 {
+        session = Some(&sessions[0]);
     }
     e.duration = seconds
         .map(|s| s * 1000.)
@@ -205,13 +196,15 @@ pub(super) fn observe(e: &mut Event, host: &mut Host, p: &FieldValue) {
         .or_else(|| id(out, "cell_id", "cellId"))
         .or_else(|| cell.filter(valid).map(str::to_owned))
         .map(|s| format!("cell:{s}"));
-    if e.handle.is_none() {
-        match session {
-            Some(s) if valid(&s) => e.handle = Some(format!("session:{s}")),
-            Some(_) => host.invalid_id = true,
-            None => {}
-        }
+    if e.handle.is_none()
+        && let Some(s) = session.filter(valid)
+    {
+        e.handle = Some(format!("session:{s}"))
     }
+    e.sessions = sessions
+        .into_iter()
+        .map(|s| format!("session:{s}"))
+        .collect();
     if e.handle.is_none()
         && let Some(last) = text.trim_end_matches(space).rsplit('\n').next()
     {
@@ -232,7 +225,7 @@ pub(super) fn observe(e: &mut Event, host: &mut Host, p: &FieldValue) {
         && (e.cell.is_some() || e.handle.is_some() || status == Some("running") || running(text));
     // The host may supply an alias or a detail-only process ID after the
     // projection. Explicit exits still override any such evidence.
-    let may_link = host.source.is_some() || host.tail.is_some() || !host.printed.is_empty();
+    let may_link = host.source.is_some() || host.tail.is_some() || !e.sessions.is_empty();
     host.can_run = eligible && (e.running || may_link) && !exited(text);
     e.running &= host.can_run;
 }

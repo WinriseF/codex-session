@@ -1,6 +1,6 @@
 import { buildGrammars } from './build-grammars.mjs'
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -50,6 +50,10 @@ build(['codex-session-wasm'], ['-Clink-arg=--compress-relocations', '-Cllvm-args
 build(['codex-session-compression', 'codex-session-images'])
 
 mkdirSync('dist', { recursive: true })
+// Remove retired generated modules when building over an older checkout.
+for (const name of ['activity-analysis', 'file-evidence', 'process-tracker']) {
+  for (const suffix of ['.js', '.d.ts']) rmSync(join('dist/audit', name + suffix), { force: true })
+}
 const release = join(process.env.CARGO_TARGET_DIR || 'target', target, 'release')
 copyFileSync(join(release, 'codex_session_wasm.wasm'), 'dist/session.wasm')
 copyFileSync(join(release, 'codex_session_compression.wasm'), 'dist/zstd.wasm')

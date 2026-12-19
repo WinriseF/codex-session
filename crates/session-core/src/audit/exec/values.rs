@@ -34,10 +34,9 @@ pub(super) fn blocked(key: &str) -> bool {
     matches!(key, "__proto__" | "prototype" | "constructor")
 }
 
+use crate::audit::document::array_index as index_key;
+pub(super) use crate::audit::document::number as number_text;
 pub(super) use crate::text::{space as whitespace, units};
-pub(super) fn number_text(n: f64) -> String {
-    ryu_js::Buffer::new().format(n).to_owned()
-}
 
 pub(super) fn to_number(s: &str) -> f64 {
     let text = s.trim_matches(whitespace);
@@ -98,18 +97,6 @@ pub(super) fn string_slice(s: &str, start: usize, end: usize) -> Value {
     let data: Vec<u16> = s.encode_utf16().skip(start).take(end - start).collect();
     // Never turn half of a surrogate pair into a different file name.
     String::from_utf16(&data).map_or(Value::Unknown, Value::text)
-}
-
-// Integer index keys enumerate before other own properties in JavaScript.
-fn index_key(key: &str) -> u32 {
-    if key.is_empty()
-        || key.len() > 10
-        || key.len() > 1 && key.starts_with('0')
-        || !key.as_bytes()[0].is_ascii_digit()
-    {
-        return u32::MAX;
-    }
-    key.parse().unwrap_or(u32::MAX)
 }
 
 impl Value {

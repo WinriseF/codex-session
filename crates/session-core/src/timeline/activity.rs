@@ -1,5 +1,5 @@
 //! Correlate evidence by source order. Timestamps affect intervals, never pairing.
-mod output;
+pub(crate) mod output;
 pub mod projection;
 use crate::audit::tools::{command, continuation, leaf};
 use crate::{Error, Location, checked_sum};

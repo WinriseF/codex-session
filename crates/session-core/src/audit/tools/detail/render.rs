@@ -1,0 +1,416 @@
+//! Public detail projections. Source references, tool objects and steps are
+//! shared by identity in the SDK, so all joins below return row numbers or
+//! indices that the binding resolves after receiving each page.
+use super::{Body, Entry, Journal, Origin, Text, trace::Trace};
+use crate::{
+    Error,
+    audit::{
+        files::evidence::{Collector, Context},
+        results::append,
+        tools::{Bucket, Graph, Row, Status, Tool, command},
+    },
+};
+use serde::Serialize;
+use std::collections::VecDeque;
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Time {
+    Recorded(Text),
+    Calculated(i64),
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Activity {
+    pub id: Text,
+    pub call_id: Option<Text>,
+    execution_id: Text,
+    turn_id: Option<Text>,
+    sequence: f64,
+    name: Text,
+    normalized_name: String,
+    origin: Origin,
+    category: &'static str,
+    pub parent_call_id: Option<Text>,
+    pub continuation_target_id: Option<Text>,
+    logical: bool,
+    status: Status,
+    source_refs: Vec<Row>,
+    started_at: Option<Time>,
+    ended_at: Option<Text>,
+    duration_ms: Option<f64>,
+    duration_source: Option<&'static str>,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Run {
+    id: String,
+    sequence: f64,
+    call_id: Text,
+    parent_call_id: Option<Text>,
+    turn_id: Option<Text>,
+    timestamp: Option<Text>,
+    tool_name: Text,
+    command: String,
+    argv: Option<Vec<String>>,
+    execution_mode: &'static str,
+    cwd: Option<Text>,
+    shell_hint: Option<String>,
+    status: Status,
+    continuation_call_ids: Vec<Text>,
+    source_refs: Vec<Row>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exit_code: Option<Option<f64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session_id: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cell_id: Option<Option<String>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Step {
+    turn: Option<Text>,
+    start: Option<Text>,
+    reasoning: u32,
+    assistant: u32,
+    share: Option<f64>,
+    tools: Vec<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    window: Option<f64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Notice {
+    id: String,
+    code: &'static str,
+    message: String,
+    process_id: Option<String>,
+    severity: &'static str,
+    source_ref: Row,
+}
+
+#[derive(Serialize)]
+pub struct Summary {
+    categories: Vec<Bucket>,
+    diagnostics: Vec<Notice>,
+    inferred: Vec<(Row, Text)>,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Page {
+    Tools(Vec<Activity>),
+    Requests(Vec<Step>),
+    Processes(Vec<Run>),
+    Trace(Vec<Trace>),
+}
+
+pub struct Report {
+    tools: std::vec::IntoIter<Activity>,
+    processes: VecDeque<Run>,
+    steps: std::vec::IntoIter<Step>,
+    trace: std::vec::IntoIter<Trace>,
+}
+
+impl Report {
+    pub fn page(&mut self) -> Option<Page> {
+        if self.tools.len() > 0 {
+            return Some(Page::Tools(self.tools.by_ref().take(512).collect()));
+        }
+        if self.steps.len() > 0 {
+            return Some(Page::Requests(self.steps.by_ref().take(512).collect()));
+        }
+        if !self.processes.is_empty() {
+            let mut rows = Vec::new();
+            let mut bytes = 0;
+            while let Some(run) = self.processes.pop_front() {
+                bytes += run
+                    .output
+                    .as_ref()
+                    .and_then(Option::as_ref)
+                    .map_or(0, String::len)
+                    + run.command.len();
+                rows.push(run);
+                if rows.len() >= 256 || bytes >= 512 * 1024 {
+                    break;
+                }
+            }
+            return Some(Page::Processes(rows));
+        }
+        if self.trace.len() > 0 {
+            return Some(Page::Trace(self.trace.by_ref().take(512).collect()));
+        }
+        None
+    }
+}
+
+fn row(rows: &[Entry], seq: Row) -> &Entry {
+    &rows[seq as usize - 1]
+}
+
+fn activity(rows: &[Entry], links: &[Tool]) -> Vec<Activity> {
+    let mut out: Vec<Activity> = Vec::with_capacity(links.len());
+    for t in links {
+        let r = row(rows, t.seq);
+        let d = r.description(t.child);
+        let key = d.call_id.clone().unwrap_or_else(|| {
+            if d.origin == Origin::Event {
+                format!("event-{}-{}", d.name, t.seq).into()
+            } else {
+                format!("web-search-{}", t.seq).into()
+            }
+        });
+        let target = t.target.map(|i| &out[i]);
+        let start = t.start.map(Time::Calculated).or_else(|| {
+            if d.origin != Origin::Event && d.call_id.is_some() {
+                r.timestamp.clone().map(Time::Recorded)
+            } else {
+                None
+            }
+        });
+        out.push(Activity {
+            id: format!("tool-{key}").into(),
+            call_id: d.call_id.clone(),
+            execution_id: target
+                .map(|a| a.execution_id.clone())
+                .or_else(|| d.parent.clone())
+                .unwrap_or(key),
+            turn_id: r.scope.clone(),
+            sequence: f64::from(t.seq) + t.child.map_or(0., |n| (n + 1) as f64 / 1000.),
+            name: d.name.as_str().into(),
+            normalized_name: d.normalized.clone(),
+            origin: d.origin,
+            category: t.category,
+            parent_call_id: d.parent.clone(),
+            continuation_target_id: target.map(|a| a.id.clone()),
+            logical: t.logical,
+            status: t.status,
+            source_refs: t.refs.clone(),
+            started_at: start,
+            ended_at: t.end.and_then(|seq| row(rows, seq).timestamp.clone()),
+            duration_ms: t.duration,
+            duration_source: t
+                .duration
+                .map(|_| if t.recorded { "recorded" } else { "correlated" }),
+        })
+    }
+    out
+}
+
+fn runs(rows: &mut [Entry], graph: &Graph, tools: &[Activity]) -> Result<VecDeque<Run>, Error> {
+    let mut runs = VecDeque::with_capacity(graph.processes.len());
+    let mut uses = vec![0u32; rows.len()];
+    for p in &graph.processes {
+        for &seq in &p.results {
+            uses[seq as usize - 1] += 1;
+        }
+    }
+    for p in &graph.processes {
+        let tool = &tools[p.tool];
+        let link = &graph.tools[p.tool];
+        let id = tool.call_id.as_ref().ok_or(Error::Limit)?;
+        let mut output = String::new();
+        let mut exit_code = None;
+        let mut session_id = None;
+        let mut cell_id = None;
+        for &seq in &p.results {
+            let i = seq as usize - 1;
+            let Body::Output(_, data, _) = &mut rows[i].body else {
+                return Err(Error::Limit);
+            };
+            uses[i] -= 1;
+            if uses[i] == 0 && output.is_empty() {
+                output = std::mem::take(&mut data.output);
+            } else {
+                append(&mut output, &data.output);
+                if uses[i] == 0 {
+                    data.output = String::new();
+                }
+            }
+            exit_code = data.exit_code.or(exit_code);
+            if data.ids.session_id.is_some() {
+                session_id = data.ids.session_id.clone()
+            }
+            if data.ids.cell_id.is_some() {
+                cell_id = data.ids.cell_id.clone()
+            }
+        }
+        let r = row(rows, link.seq);
+        let desc = r.description(link.child);
+        let args = desc.command.as_ref().ok_or(Error::Limit)?;
+        // A linked result exposes all four optional keys even when the
+        // underlying log never supplied a code or a handle.
+        let linked = !p.results.is_empty();
+        runs.push_back(Run {
+            id: format!("process-{id}"),
+            sequence: tool.sequence,
+            call_id: id.clone(),
+            parent_call_id: tool.parent_call_id.clone(),
+            turn_id: tool.turn_id.clone(),
+            timestamp: r.timestamp.clone(),
+            tool_name: tool.name.clone(),
+            command: args.command.clone(),
+            argv: args.argv.clone(),
+            execution_mode: if tool.normalized_name == "local_shell_call" {
+                "argv"
+            } else {
+                "shell"
+            },
+            cwd: args.cwd.clone().or_else(|| r.cwd.clone()),
+            shell_hint: args.shell.clone(),
+            status: p.status,
+            continuation_call_ids: p
+                .continuations
+                .iter()
+                .filter_map(|&i| tools[i].call_id.clone())
+                .collect(),
+            source_refs: p.refs.clone(),
+            output: linked.then_some((!output.is_empty()).then_some(output)),
+            exit_code: linked.then_some(exit_code),
+            session_id: linked.then_some(session_id),
+            cell_id: linked.then_some(cell_id),
+        })
+    }
+    Ok(runs)
+}
+
+impl Journal {
+    fn diagnostics(&mut self, graph: &Graph, tools: &[Activity], partial: u32) -> Vec<Notice> {
+        let mut notices = Vec::new();
+        let mut add =
+            |seq: Row, code: &'static str, message: String, process_id: Option<String>| {
+                notices.push(Notice {
+                    id: format!("diagnostic-{code}-{seq}-{}", notices.len()),
+                    code,
+                    message,
+                    process_id,
+                    severity: if code.starts_with("TOOL_RESULT_MISSING") {
+                        "info"
+                    } else {
+                        "warning"
+                    },
+                    source_ref: seq,
+                });
+            };
+        for (i, r) in self.rows.iter().enumerate() {
+            if let Body::Invalid(error) = &r.body {
+                self.notices.push((
+                    i as Row + 1,
+                    "JSONL_LINE_INVALID",
+                    format!("第 {} 行无法解析：{error}", r.line),
+                ));
+            }
+        }
+        self.notices.sort_by_key(|v| v.0);
+        for (seq, code, mut msg) in self.notices.drain(..) {
+            if code == "EXEC_PARTIAL_INPUT" {
+                msg = format!(
+                    "有 {partial} 条 exec 使用了含动态参数的辅助函数，仅保留可确认的工具和参数。"
+                )
+            }
+            add(seq, code, msg, None);
+        }
+        for &(seq, code, i) in &graph.diagnostics {
+            let tool = if matches!(code, "TOOL_RESULT_MISSING_SUMMARY" | "TOOL_CALL_MISSING") {
+                None
+            } else {
+                tools.get(i)
+            };
+            let id = tool
+                .and_then(|t| t.call_id.clone())
+                .or_else(|| {
+                    if let Body::Output(id, ..) = &row(&self.rows, seq).body {
+                        Some(id.clone())
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_else(|| format!("missing-call-id-{seq}").into());
+            let message = match code {
+                "TOOL_RESULT_MISSING_SUMMARY" => format!("另有 {i} 个调用缺少可关联结果"),
+                "TOOL_CALL_MISSING" => format!("结果 {id} 没有可关联的调用"),
+                "DUPLICATE_TOOL_CALL" => format!("调用 ID {id} 被重复使用"),
+                "DUPLICATE_TOOL_RESULT" => format!("调用 {id} 出现多个结果"),
+                _ => format!("调用 {id} 没有可关联的结果"),
+            };
+            let process = tool
+                .filter(|t| code != "DUPLICATE_TOOL_CALL" && command(&t.normalized_name))
+                .map(|_| format!("process-{id}"));
+            add(seq, code, message, process)
+        }
+        notices
+    }
+
+    pub fn finish(mut self, partial: u32) -> Result<(Report, Summary, Collector), Error> {
+        self.omit = Default::default();
+        self.aliases = Default::default();
+        let mut graph = self.join()?;
+        let tools = activity(&self.rows, &graph.tools);
+        let diagnostics = self.diagnostics(&graph, &tools, partial);
+        let processes = runs(&mut self.rows, &graph, &tools)?;
+        self.files.associate(|seq| row(&self.rows, seq).cwd.clone());
+        for &(i, status) in &graph.reads {
+            let a = &tools[i];
+            let t = &graph.tools[i];
+            let r = row(&self.rows, t.seq);
+            let d = r.description(t.child);
+            let ctx = Context {
+                sequence: a.sequence,
+                timestamp: r.timestamp.clone(),
+                call_id: a.call_id.clone(),
+                source_ref: t.refs[0],
+                cwd: r.cwd.clone(),
+                status,
+            };
+            self.files.tool(&d.normalized, d.paths.clone(), ctx)
+        }
+        if graph.requests.len() != self.samples.len() {
+            return Err(Error::Limit);
+        }
+        let steps = self
+            .samples
+            .iter()
+            .zip(graph.segments.drain(..))
+            .zip(graph.requests.drain(..))
+            .map(|((sample, seg), tools)| {
+                let r = row(&self.rows, sample.seq);
+                let start = seg.start.and_then(|seq| {
+                    let opener = row(&self.rows, seq);
+                    opener.started.clone().or_else(|| opener.timestamp.clone())
+                });
+                Step {
+                    turn: r.scope.clone(),
+                    start,
+                    reasoning: seg.reasoning,
+                    assistant: seg.assistant,
+                    share: seg.share,
+                    tools,
+                    window: if let Body::Counters { window, .. } = r.body {
+                        window
+                    } else {
+                        None
+                    },
+                }
+            })
+            .collect::<Vec<_>>();
+        let (trace, inferred) = self.trace(&graph, &tools)?;
+        Ok((
+            Report {
+                tools: tools.into_iter(),
+                processes,
+                steps: steps.into_iter(),
+                trace: trace.into_iter(),
+            },
+            Summary {
+                categories: graph.categories,
+                diagnostics,
+                inferred,
+            },
+            self.files,
+        ))
+    }
+}

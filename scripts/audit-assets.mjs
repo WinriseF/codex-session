@@ -1,6 +1,5 @@
 // Explicit list shared by the offline package verifier and loopback fixture server.
 const modules = [
-  'activity-analysis',
   'analytics',
   'grouping',
   'metrics',
@@ -15,13 +14,11 @@ const modules = [
   'api-cost',
   'command-semantics',
   'core',
-  'file-evidence',
   'images',
   'index',
   'jsonl-reader',
   'parser',
   'patch-analysis',
-  'process-tracker',
   'projection',
   'record-utils',
   'session-compression',

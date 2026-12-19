@@ -1,4 +1,5 @@
 //! Lexical evidence only. No filesystem operations or shell expansion.
+pub mod evidence;
 use super::command::{shell, surrounded, tokenize};
 use crate::Error;
 use serde::{Deserialize, Serialize};

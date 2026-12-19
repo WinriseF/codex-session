@@ -8,15 +8,11 @@ import { estimateApiCost, type PriceCatalog } from './api-cost.js'
 import { openTimeline } from '../timeline.js'
 import { SessionError, type Options, type Input, type TimelineAnalysis } from '../index.js'
 import { describe } from '../compression.js'
-import { limit, type DetailJob } from '../wasm.js'
+import { limit } from '../wasm.js'
 import { processRecord } from './archive/transform.js'
 import type { SessionParseResult, SessionCompressionRecord } from './types.js'
 import { detailCollector } from './projection.js'
-import { detailSink } from './stream.js'
-import type { RecordEnvelope } from './record-utils.js'
-import { parseCodexSession } from './parser.js'
-import { FileEvidenceCollector } from './file-evidence.js'
-import { isAuditCommand } from './command-semantics.js'
+import { parseCodexSession, finishFiles } from './parser.js'
 import { decodeExecSource } from './projection.js'
 
 export type * from './types.js'
@@ -79,73 +75,42 @@ export function analyzeDetail(input: Input, options: StreamOptions = {}) {
 }
 
 async function readDetail(input: Input, options: StreamOptions, parts?: Blob[]) {
-  const records: RecordEnvelope[] = []
   const { signal, onProgress } = options
   const source = describe(input)
   const maxDecodedBytes = Math.min(
     limit(options.maxDecodedBytes ?? Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER),
     limit(source.maxDecodedBytes ?? Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER)
   )
-  const { visit, memo } = detailCollector(records)
-  const sink = detailSink(visit, options.maxRecordBytes, parts)
-  const job: DetailJob = {
-    consume: sink.consume,
-    execAt: (sequence) => memo.get(sequence),
-    sessionAt: (sequence) =>
-      (records[sequence - 1].record?.payload as { parsed?: { sessionId?: string } })?.parsed?.sessionId,
-    recordTiming(sequence, ms) {
-      records[sequence - 1].toolDurationMs = ms
-    }
-  }
+  const { refs, restored, job, release } = detailCollector(options.maxRecordBytes, parts)
   const db = await openTimeline({}, job)
   const analysis = await db
     .analyze({ ...source, maxDecodedBytes }, { signal, onProgress, maxDiagnostics: 1024 })
     .finally(() => {
-      sink.release()
+      release()
       db.dispose()
     })
   const size = analysis.sizeBytes
   const file = source.input instanceof File ? source.input : undefined
   if (!job.completed) throw new SessionError('WASM_RUNTIME')
-  return finishDetail(records, analysis, options, memo, job.completed, {
-    name: options.name ?? file?.name ?? '',
-    lastModified: options.lastModified ?? file?.lastModified ?? 0,
-    size
-  })
-}
-
-async function finishDetail(
-  records: RecordEnvelope[],
-  analysis: TimelineAnalysis,
-  options: DetailOptions,
-  memo: Parameters<typeof parseCodexSession>[3],
-  task: Parameters<typeof parseCodexSession>[4],
-  file: { name: string; size: number; lastModified: number }
-) {
-  const { signal } = options
-  if (records.length !== analysis.summary.recordCount) throw new SessionError('INPUT_READ')
-  const inferredModels = new Map<number, string>()
-  const result = parseCodexSession(
-    {
-      name: file.name,
-      size: file.size,
-      lastModified: file.lastModified,
-      lineCount: analysis.summary.lineCount
+  if (refs.length !== analysis.summary.recordCount) throw new SessionError('INPUT_READ')
+  const task = job.completed
+  const { data, diagnostics, inferredModels } = parseCodexSession(refs, analysis, restored, task)
+  const shell = options.shell !== false && data.processes.length > 0
+  if (shell) await analyzeShellProcesses(data.processes, options.shellBaseUrl, signal)
+  const fileAudit = finishFiles(task, refs, shell ? data.processes : [])
+  const result: SessionParseResult = {
+    source: {
+      name: options.name ?? file?.name ?? '',
+      size,
+      lastModified: options.lastModified ?? file?.lastModified ?? 0,
+      lineCount: analysis.summary.lineCount,
+      recordCount: refs.length
     },
-    records,
-    analysis,
-    memo,
-    task,
-    inferredModels
-  )
-  records.length = 0
-  if (options.shell !== false && result.processes.length) {
-    await analyzeShellProcesses(result.processes, options.shellBaseUrl, signal)
-    const files = new FileEvidenceCollector(result.fileAudit)
-    files.addProcesses(result.processes)
-    result.fileAudit = files.result()
-    for (const p of result.processes)
-      if (p.analysis) p.analysis.commands = p.analysis.commands.filter(isAuditCommand)
+    ...data,
+    fileAudit,
+    diagnostics
+  }
+  if (shell) {
     result.processes = result.processes.filter((p) => p.analysis?.commands.length)
     let shellDiagnostics = 0
     for (const process of result.processes) {

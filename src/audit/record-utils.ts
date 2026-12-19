@@ -34,7 +34,6 @@ export function isRawNumber(value: object): value is { rawJSON: string } {
 }
 
 export type RecordEnvelope = {
-  toolDurationMs?: number
   history?: [number, number]
   scanImages?: ScanImages
   lineEnd?: number
@@ -58,10 +57,6 @@ export function asString(value: unknown): string | undefined {
 
 export function asNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
-}
-
-export function asBoolean(value: unknown): boolean | undefined {
-  return typeof value === 'boolean' ? value : undefined
 }
 
 export function parseJsonObject(value: unknown): UnknownRecord | undefined {

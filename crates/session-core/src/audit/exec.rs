@@ -40,6 +40,49 @@ fn ordered<S: Serializer>(props: &[(&str, Literal<'_>)], s: S) -> Result<S::Ok, 
     map.end()
 }
 
+impl Call<'_> {
+    pub(crate) fn argument(&self) -> Option<String> {
+        self.argument
+            .as_ref()
+            .map(|(_, _, v)| serde_json::to_string(v).expect("literal data"))
+    }
+    // Only the target name and any continuation handle affect the
+    // timeline. Never serialize a command or a patch just to recover them.
+    pub(crate) fn activity(&self) -> (String, Option<String>) {
+        let handle = self
+            .argument
+            .as_ref()
+            .and_then(|(_, _, value)| value.handle());
+        (self.name.into(), handle)
+    }
+}
+
+impl Literal<'_> {
+    fn handle(&self) -> Option<String> {
+        if let Self::Str(raw) = self {
+            return crate::audit::results::argument_handle(raw);
+        }
+        let Self::Object(fields) = self else {
+            return None;
+        };
+        for (prefix, primary, alias) in [
+            ("session", "session_id", "sessionId"),
+            ("cell", "cell_id", "cellId"),
+        ] {
+            let field = |key: &str| fields.iter().rev().find(|(k, _)| *k == key).map(|(_, v)| v);
+            match field(primary)
+                .filter(|v| !matches!(v, Self::Null))
+                .or_else(|| field(alias))
+            {
+                Some(Self::Str(v)) if !v.is_empty() => return Some(format!("{prefix}:{v}")),
+                Some(Self::Number(v)) => return Some(format!("{prefix}:{v}")),
+                _ => {}
+            }
+        }
+        None
+    }
+}
+
 struct Parser<'a> {
     source: &'a str,
     at: usize,

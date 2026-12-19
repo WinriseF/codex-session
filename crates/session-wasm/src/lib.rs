@@ -2,6 +2,7 @@
 //! Only the designated input slice is writable. Output lives until the next call.
 mod audit;
 mod database;
+mod detail;
 mod exec;
 mod index;
 mod media;
@@ -31,6 +32,7 @@ struct Bridge {
     activity: Vec<codex_session_core::timeline::activity::Sample>,
     timed: usize,
     log: timeline::Activity,
+    detail: Option<Box<detail::Task>>,
 }
 
 thread_local! {
@@ -45,6 +47,7 @@ thread_local! {
         activity:Vec::new(),
         timed:0,
         log:Default::default(),
+        detail:None,
     });
 }
 
@@ -55,6 +58,7 @@ fn start(task: Mode, v2: bool) -> *const u8 {
         b.activity = Vec::new();
         b.timed = 0;
         b.log = Default::default();
+        b.detail = None;
         b.task = Some(task);
         b.input.as_ptr()
     })
@@ -181,6 +185,17 @@ pub extern "C" fn begin_activity_v1(samples: u32, diagnostics: u32, detail: bool
     start(Mode::Summary(Box::new(analyzer)), true)
 }
 
+// Enabled only for the bundled default decoder. A caller policy must
+// still see the untouched input even for literal-only programs.
+#[unsafe(no_mangle)]
+pub extern "C" fn enable_literals_v1() {
+    BRIDGE.with_borrow_mut(|b| {
+        if let Some(Mode::Summary(analyzer)) = &mut b.task {
+            analyzer.enable_literals();
+        }
+    });
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn begin_events(samples: u32, diagnostics: u32) -> *const u8 {
     start(
@@ -266,12 +281,20 @@ impl Bridge {
                 analyzer.push(bytes)?;
                 if last {
                     let mut summary = analyzer.finish()?;
+                    if let Some(task) = &mut self.detail {
+                        task.headers(&mut summary.events)?;
+                    }
                     self.log
                         .append(std::mem::take(&mut summary.activity_events), false)?;
                     self.write_summary(summary);
                     None
                 } else {
-                    let events = analyzer.take_events();
+                    let mut events = analyzer.take_events();
+                    if let Some(task) = &mut self.detail
+                        && !events.is_empty()
+                    {
+                        task.headers(&mut events)?;
+                    }
                     if !events.is_empty() {
                         self.log.append(analyzer.take_activity(), false)?;
                     }

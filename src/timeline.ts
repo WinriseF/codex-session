@@ -233,6 +233,7 @@ type HostRow = {
   call?: string
   exec?: number
   memo?: boolean
+  literal?: boolean
   input?: unknown
   result?: boolean
   duration?: number
@@ -252,7 +253,6 @@ function activityPatch(
 ) {
   const at = instant(row.start) ?? instant(row.timestamp)
   if (row.truncated) stats.truncatedFields++
-  if (detail && row.duration !== undefined) detail.recordTiming(row.source!.sequence, row.duration)
   if (row.result) {
     const alias = row.call ? decoder?.takeAlias(row.call) : undefined
     const sessions = row.printed ? printedSessions(row.printed.join('\n')) : undefined
@@ -265,6 +265,12 @@ function activityPatch(
   }
   if (row.exec !== undefined) {
     stats.execCount++
+    if (row.literal) {
+      decoder?.takeAlias(row.call ?? String(row.exec))
+      return [at]
+    }
+    const matches = row.memo && detail?.nativeAt(row.exec)
+    if (matches) return [at, matches]
     const batch = row.memo
       ? detail?.execAt(row.exec)
       : typeof row.input === 'string'
@@ -566,15 +572,6 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
         }
         const event = evidence(row as Row, decode, stats, decoder, detail)
         if (event) {
-          // Reuse evidence from the bounded Rust projection. Arbitrary nested
-          // metadata in a tool response may describe a different operation.
-          if (
-            detail &&
-            (event.kind === 'toolEnd' || event.kind === 'result') &&
-            'duration' in event &&
-            event.duration !== undefined
-          )
-            detail.recordTiming(event.source.sequence, event.duration)
           const encoded = JSON.stringify(event)
           weight += encoded.length
           if (weight > 48 * 1024 ** 2) throw new SessionError('RESOURCE_LIMIT')
@@ -589,7 +586,16 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
       },
       detail?.consume
     )
-    if (Decoder) decoder = new Decoder(legacyDecoder ? bind(legacyDecoder, {}, 'database') : parser, false)
+    detail?.connect(parser)
+    if (Decoder) {
+      parser.enableLiterals?.()
+      decoder = new Decoder(
+        legacyDecoder ? bind(legacyDecoder, {}, 'database') : parser,
+        false,
+        false,
+        !parser.enableLiterals
+      )
+    }
     function release() {
       parser = undefined
       decoder = undefined

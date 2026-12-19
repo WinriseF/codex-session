@@ -1,5 +1,5 @@
 //! Convert validated reader fields directly into activity evidence. Only
-//! host date parsing, exec decoding and printed object envelopes need JS.
+//! host date parsing and exec syntax projection need JS.
 use super::{Event, Kind};
 use crate::{Location, Record, reader::FieldValue};
 use serde::{Deserialize, Serialize};
@@ -31,15 +31,13 @@ pub struct Host {
     #[serde(skip_serializing_if = "off")]
     memo: bool,
     #[serde(skip_serializing_if = "off")]
+    literal: bool,
+    #[serde(skip_serializing_if = "off")]
     truncated: bool,
     #[serde(skip_serializing_if = "off")]
     pub(super) result: bool,
     #[serde(skip_serializing_if = "off")]
     pub(super) can_run: bool,
-    #[serde(skip_serializing_if = "off")]
-    pub(super) invalid_id: bool,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub(super) printed: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) tail: Option<String>,
     #[serde(skip_serializing_if = "off")]
@@ -70,7 +68,7 @@ pub struct Patch(
 );
 
 impl Event {
-    pub fn project(row: &Record, detail: bool) -> Option<(Self, Host)> {
+    pub fn project(row: &Record, detail: bool, literals: bool) -> Option<(Self, Host)> {
         use Kind::*;
         let p = row.fields();
         let sub = row.payload_type().unwrap_or_default();
@@ -170,6 +168,16 @@ impl Event {
                     if sub == "custom_tool_call" && name.eq_ignore_ascii_case("exec") {
                         host.exec = Some(row.location.sequence);
                         host.call = e.call.clone();
+                    }
+                    if literals
+                        && !detail
+                        && host.exec.is_some()
+                        && let Some(source) = input.and_then(FieldValue::as_str)
+                        && let Some(calls) = crate::audit::exec::direct(source)
+                    {
+                        e.calls = calls.iter().map(|c| c.activity()).collect();
+                        host.literal = true;
+                        return Some((e, host));
                     }
                     // A handle on a non-continuation is never consulted.
                     if (host.exec.is_some()

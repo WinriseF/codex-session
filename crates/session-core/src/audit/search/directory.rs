@@ -128,10 +128,21 @@ struct Tools {
 // Tool search displays verbatim arguments and result data. Normalization
 // and the indexed version use exactly the same field as a one-shot scan.
 fn tool_text(source: &str) -> Result<Option<String>, Error> {
-    if !["_call\"", "_output\"", "_end\"", "\"error\"", "\\u"]
+    // A result usually identifies its type before the potentially very
+    // large output. Always check the full row if that prefix is inconclusive.
+    let relevant = |bytes: &[u8]| {
+        [
+            b"_call\"".as_slice(),
+            b"_output\"",
+            b"_end\"",
+            b"\"error\"",
+            b"\\u",
+        ]
         .iter()
-        .any(|s| memchr::memmem::find(source.as_bytes(), s.as_bytes()).is_some())
-    {
+        .any(|s| memchr::memmem::find(bytes, s).is_some())
+    };
+    let bytes = source.as_bytes();
+    if !bytes.get(..256).is_some_and(relevant) && !relevant(bytes) {
         return Ok(None);
     }
     let record = Value::parse(source).ok_or(Error::Limit)?;
@@ -159,13 +170,29 @@ fn tool_text(source: &str) -> Result<Option<String>, Error> {
         Some("event_msg") if kind == "error" || kind.ends_with("_end") => p.stringify(false, false),
         _ => return Ok(None),
     };
-    if field.is_ascii() {
-        let mut lower = field;
-        lower.make_ascii_lowercase();
-        Ok(Some(lower))
-    } else {
-        Ok(Some(field.to_lowercase()))
+    Ok(Some(lower(field)))
+}
+
+// A single non-ASCII character should not force Unicode conversion of
+// every subsequent ASCII byte in a long log. Skip ASCII runs, and take
+// the standard whole-string path as soon as a non-ASCII letter changes.
+// This preserves expansions and context-dependent forms such as final sigma.
+fn lower(mut text: String) -> String {
+    let mut rest = text.as_str();
+    while !rest.is_empty() {
+        let n = rest.floor_char_boundary(128.min(rest.len()));
+        let block = &rest[..n];
+        if !block.is_ascii()
+            && block
+                .chars()
+                .any(|c| !c.is_ascii() && !c.to_lowercase().eq([c]))
+        {
+            return text.to_lowercase();
+        }
+        rest = &rest[n..];
     }
+    text.make_ascii_lowercase();
+    text
 }
 
 impl Tools {
@@ -353,6 +380,47 @@ impl Directory {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn folding_matches_unicode_across_fast_path_boundaries() {
+        for n in 121..=132 {
+            for token in [
+                "✉️中文🦀",
+                "ΑΣ",
+                "ΟΣ.",
+                "İK",
+                "JÚLIO",
+                "Σ\u{301}",
+                "ΔΣ!",
+                "ß",
+            ] {
+                let text = format!("{}{token}{}", "Q".repeat(n), " XYZ".repeat(100));
+                assert_eq!(lower(text.clone()), text.to_lowercase());
+            }
+        }
+    }
+
+    #[test]
+    fn late_escaped_type_and_invalid_utf8_still_match() {
+        let mut job = Directory::default();
+        let token = job
+            .begin(Mode::Tools, "tools:key".to_owned(), "x�y".into(), 4096)
+            .unwrap();
+        let raw = format!(
+            r#"{{"pad":"{}","type":"response_item","payload":{{"type":"function_call_out\u0070ut","output":"X!Y"}}}}"#,
+            ".".repeat(300)
+        );
+        let mut bytes = raw.into_bytes();
+        let marker = bytes.iter().position(|b| *b == b'!').unwrap();
+        bytes[marker] = 0xff;
+        for page in bytes.chunks(17) {
+            job.push(token, page).unwrap();
+        }
+        let hits = job.finish(token, 0).unwrap();
+        assert_eq!(hits.lines, vec![1]);
+        assert_eq!(hits.skipped, 0);
+        assert_eq!(job.get("tools:key", "X�Y").unwrap().lines, hits.lines);
+    }
+
     #[test]
     fn concurrent_tool_jobs_publish_complete_entries_only() {
         let mut dir = Directory::default();

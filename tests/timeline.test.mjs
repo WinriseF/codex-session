@@ -1246,3 +1246,50 @@ test('older reader protocol shares activity, sparse dates and provisional replay
     original.dispose()
   }
 })
+
+test('incomplete activity readers fail before any token step can silently disappear', async () => {
+  const { readFileSync } = await import('node:fs')
+  for (const name of ['begin_activity_v1', 'next_activity_steps_v1', 'exec_v1']) {
+    const wasm = readFileSync(new URL('../dist/session.wasm', import.meta.url))
+    const start = wasm.indexOf(name)
+    assert.ok(start >= 0)
+    wasm.write(name.slice(0, -1) + '0', start)
+    await assert.rejects(createTimeline({ wasm }), { code: 'WASM_INIT' })
+  }
+})
+
+test('custom decoder IDs stay conservative without serializing cyclic inputs', async () => {
+  for (const [name, input, target] of [
+    ['write_stdin', { session_id: 7 }, 2],
+    ['write_stdin', { sessionId: '8' }, 4],
+    ['wait', { cellId: 'one', session_id: 8 }, 2],
+    ['write_stdin', { sessionId: 8, cell_id: 'one' }, 4],
+    ['write_stdin', { session_id: 7, sessionId: 8 }, undefined],
+    ['write_stdin', { session_id: false }, undefined],
+    ['write_stdin', { session_id: 9007199254740992 }, undefined]
+  ]) {
+    input.cycle = input
+    const db = await createTimeline({ decodeExec: () => [{ name, input }] })
+    try {
+      const analysis = await db.analyze(
+        bytes(
+          context(),
+          call(1, 'one'),
+          result(2, 'one', { session_id: 7, cell_id: 'one' }),
+          call(3, 'two'),
+          result(4, 'two', { sessionId: 8 }),
+          execRow('poll', 'custom'),
+          step(6)
+        )
+      )
+      assert.equal(analysis.unlinkedContinuations, target ? 0 : 1)
+      const owners = analysis.executions.filter((e) => e.sourceRefs.some((ref) => ref.line === 6))
+      assert.deepEqual(
+        owners.map((e) => e.sourceRefs[0].line),
+        target ? [target] : []
+      )
+    } finally {
+      db.dispose()
+    }
+  }
+})

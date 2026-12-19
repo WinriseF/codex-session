@@ -1,7 +1,10 @@
 //! Read evidence from bounded, validated result fields. A process handle is
 //! meaningful only in a recognized header or a proven static projection.
 use super::{Event, projection::Host};
-use crate::reader::FieldValue;
+use crate::{
+    audit::{handles::Id, results::explicit_status, tools::Status},
+    reader::FieldValue,
+};
 use memchr::memchr2_iter;
 
 use crate::text::space;
@@ -116,17 +119,12 @@ pub(crate) fn running(s: &str) -> bool {
 }
 
 fn id(data: &FieldValue, key: &str, alternative: &str) -> Option<String> {
-    let value = if data[key].is_null() {
-        &data[alternative]
-    } else {
-        &data[key]
+    let value = |k: &str| match data.get(k) {
+        None => Id::Missing,
+        Some(FieldValue::Scalar(v)) => Id::json(Some(v)),
+        _ => Id::Invalid,
     };
-    match value {
-        FieldValue::Scalar(serde_json::Value::Number(n)) => {
-            n.as_f64().map(crate::audit::document::number)
-        }
-        _ => value.as_str().filter(|s| !s.is_empty()).map(str::to_owned),
-    }
+    value(key).aliases(value(alternative)).known()
 }
 
 pub(super) fn observe(e: &mut Event, host: &mut Host, p: &FieldValue) {
@@ -218,11 +216,29 @@ pub(super) fn observe(e: &mut Event, host: &mut Host, p: &FieldValue) {
             host.numeric = out.get("_numericTail").is_some() && out.get("_truncated").is_none();
         }
     }
-    let status = out["status"].as_str();
-    let eligible =
-        out.get("exit_code").is_none() && out.get("exitCode").is_none() && status != Some("failed");
+    let items = [p, out];
+    let status = explicit_status(
+        items.iter().find_map(|item| {
+            item["is_error"]
+                .as_bool()
+                .or_else(|| item["isError"].as_bool())
+        }),
+        items.iter().find_map(|item| item["success"].as_bool()),
+        items.iter().find_map(|item| {
+            item["exit_code"]
+                .as_number()
+                .or_else(|| item["exitCode"].as_number())
+        }),
+        items
+            .iter()
+            .find_map(|item| item["status"].as_str().filter(|s| !s.is_empty())),
+    );
+    let eligible = matches!(status, None | Some(Status::Running));
     e.running = eligible
-        && (e.cell.is_some() || e.handle.is_some() || status == Some("running") || running(text));
+        && (e.cell.is_some()
+            || e.handle.is_some()
+            || status == Some(Status::Running)
+            || running(text));
     // The host may supply an alias or a detail-only process ID after the
     // projection. Explicit exits still override any such evidence.
     let may_link = host.source.is_some() || host.tail.is_some() || !e.sessions.is_empty();

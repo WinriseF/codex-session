@@ -4,6 +4,7 @@ use super::{Body, Descriptor, Journal, Kind as Trace, Text};
 use crate::{
     Error,
     audit::{
+        handles::Target,
         results::Identifiers,
         tools::{Call, Fact, Graph, Handle, Id, Kind, Marker, Role, Row, Status, analyze},
     },
@@ -23,6 +24,8 @@ impl Names {
     }
     fn handle(&mut self, ids: &Identifiers) -> Handle {
         Handle {
+            unresolved: false,
+            source: None,
             session: self.id(ids.session_id.as_deref()),
             cell: self.id(ids.cell_id.as_deref()),
             sessions: ids
@@ -33,11 +36,19 @@ impl Names {
         }
     }
     fn call(&mut self, d: &Descriptor) -> Call {
+        let mut handle = Handle::default();
+        match &d.target {
+            Target::Implicit => {}
+            Target::Unresolved => handle.unresolved = true,
+            Target::Source(seq) => handle.source = Some(*seq),
+            Target::Session(id) => handle.session = self.id(Some(id)),
+            Target::Cell(id) => handle.cell = self.id(Some(id)),
+        }
         Call {
             id: self.id(d.call_id.as_deref()).unwrap_or(0),
             name: d.name.clone(),
             process: d.command.is_some(),
-            handle: self.handle(&d.handles),
+            handle,
         }
     }
 }
@@ -94,7 +105,10 @@ impl Journal {
                         mark(Role::Start, &turn);
                     }
                 }
-                Body::Boundary(Trace::Abort) => facts.push(fact(Kind::Abort, seq)),
+                Body::Boundary(Trace::Abort) => facts.push(Fact {
+                    turn: names.id(row.turn.as_deref().or(turn.as_deref())),
+                    ..fact(Kind::Abort, seq)
+                }),
                 Body::Reasoning => mark(Role::Reasoning, &turn),
                 Body::Message(m) => match m.role.as_deref() {
                     Some("user") if row.timestamp.is_some() => mark(Role::User, &turn),

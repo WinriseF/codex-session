@@ -11,6 +11,7 @@ pub use projection::StoredInput;
 mod state;
 mod statements;
 mod values;
+use super::handles::{Id, Target};
 use serde::{Serialize, Serializer, ser::SerializeMap};
 pub use state::{Decoder, Reply, Request};
 
@@ -74,37 +75,26 @@ impl Call<'_> {
     // Only the target name and any continuation handle affect the
     // timeline. Never serialize a command or a patch just to recover them.
     pub(crate) fn activity(&self) -> (String, Option<String>) {
-        let handle = self
-            .argument
-            .as_ref()
-            .and_then(|(_, _, value)| value.handle());
-        (self.name.into(), handle)
+        (self.name.into(), self.target().key())
     }
-}
 
-impl Literal<'_> {
-    fn handle(&self) -> Option<String> {
-        if let Self::Str(raw) = self {
-            return crate::audit::results::argument_handle(raw);
-        }
-        let Self::Object(fields) = self else {
-            return None;
+    pub(crate) fn target(&self) -> Target {
+        let Some((_, _, value)) = &self.argument else {
+            return Target::Implicit;
         };
-        for (prefix, primary, alias) in [
-            ("session", "session_id", "sessionId"),
-            ("cell", "cell_id", "cellId"),
-        ] {
-            let field = |key: &str| fields.iter().rev().find(|(k, _)| *k == key).map(|(_, v)| v);
-            match field(primary)
-                .filter(|v| !matches!(v, Self::Null))
-                .or_else(|| field(alias))
-            {
-                Some(Self::Str(v)) if !v.is_empty() => return Some(format!("{prefix}:{v}")),
-                Some(Self::Number(v)) => return Some(format!("{prefix}:{v}")),
-                _ => {}
-            }
+        match value {
+            Literal::Str(raw) => Target::raw(self.name, raw),
+            Literal::Object(fields) => Target::fields(self.name, |key| {
+                match fields.iter().rev().find(|(k, _)| *k == key).map(|(_, v)| v) {
+                    None => Id::Missing,
+                    Some(Literal::Null) => Id::Null,
+                    Some(Literal::Str(v)) => Id::text(v),
+                    Some(Literal::Number(v)) => Id::number(*v as f64),
+                    _ => Id::Invalid,
+                }
+            }),
+            _ => Target::Unresolved,
         }
-        None
     }
 }
 

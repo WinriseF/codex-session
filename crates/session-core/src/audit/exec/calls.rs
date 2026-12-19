@@ -36,7 +36,9 @@ impl Evaluation<'_> {
             (arg, "number")
         };
         let owner = expr.child(0);
-        if owner.op() != Op::Identifier || !matches!(env.get(owner.word()), Some(Value::Tool(0))) {
+        if owner.op() != Op::Identifier
+            || !matches!(env.get(owner.word()), Some(Value::Tool(0, true)))
+        {
             return;
         }
         match expr.member() {
@@ -96,7 +98,7 @@ impl Evaluation<'_> {
             from_store: self.invocation.is_some(),
             special,
         });
-        Ok(Value::Tool(index))
+        Ok(Value::Tool(index, false))
     }
 
     pub fn call(&mut self, n: Expr<'_>, env: &mut Scope) -> Result<Value> {
@@ -183,7 +185,7 @@ impl Evaluation<'_> {
             });
         }
         if target.named("Object") && matches!(name, "keys" | "values" | "entries") {
-            let Value::Object(fields) = first else {
+            let Value::Object(fields, false) = first else {
                 return Ok(Value::Unknown);
             };
             self.charge(fields.len())?;
@@ -198,6 +200,9 @@ impl Evaluation<'_> {
             return Ok(Value::Array(list.into()));
         }
         if target.named("JSON") && name == "stringify" {
+            if matches!(first, Value::Object(_, true)) {
+                return Ok(Value::Unknown);
+            }
             if first.hidden() {
                 return Ok(Value::Undefined);
             }
@@ -223,7 +228,7 @@ impl Evaluation<'_> {
             && let Value::Text(needle) = first
         {
             let replacement = argument(&args, 1);
-            let text = if matches!(replacement, Value::Unknown) {
+            let text = if matches!(replacement, Value::Unknown | Value::SessionRef(_)) {
                 "\0"
             } else if let Some(text) = replacement.pattern() {
                 text

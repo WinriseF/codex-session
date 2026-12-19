@@ -24,6 +24,37 @@ fn cost(key: &str, value: &Value) -> usize {
     units(key) + value.pattern().map_or(1, units)
 }
 impl Store {
+    fn bind_session(&mut self, sequence: u32, done: &Execution) {
+        // A shared result does not identify any one child. A subsequent
+        // write_stdin may pass on an already established dependency.
+        for value in self.data.values_mut() {
+            if !matches!(value, Value::SessionRef(0)) {
+                continue;
+            }
+            *value = match done.calls.as_slice() {
+                [c] if sequence != 0 && c.name.as_ref() == "exec_command" => {
+                    Value::SessionRef(sequence)
+                }
+                [c] if sequence != 0 && c.name.as_ref() == "write_stdin" => match c.target() {
+                    crate::audit::handles::Target::Source(seq) => Value::SessionRef(seq),
+                    _ => Value::Unknown,
+                },
+                _ => Value::Unknown,
+            }
+        }
+    }
+
+    pub fn invalidate_prefix(&mut self, prefix: &str) {
+        self.data.retain(|key, value| {
+            if key.starts_with(prefix) {
+                self.size -= cost(key, value);
+                false
+            } else {
+                true
+            }
+        });
+    }
+
     pub fn load(&mut self, key: &Value) -> Value {
         let Some(key) = key.key() else {
             return Value::Unknown;
@@ -45,7 +76,12 @@ impl Store {
         }
         if !matches!(
             value,
-            Value::Null | Value::Bool(_) | Value::Number(_) | Value::Text(_) | Value::Pattern(_)
+            Value::Null
+                | Value::Bool(_)
+                | Value::Number(_)
+                | Value::Text(_)
+                | Value::Pattern(_)
+                | Value::SessionRef(_)
         ) {
             return;
         }
@@ -100,6 +136,12 @@ pub struct Decoder {
 
 impl Decoder {
     pub fn request(&mut self, request: Request) -> Result<Reply, Error> {
+        self.request_at(request, 0)
+    }
+
+    /// Sequence numbers are local to one input. The standalone decoder
+    /// has no result stream, so it cannot bind a runtime process.
+    pub fn request_at(&mut self, request: Request, sequence: u32) -> Result<Reply, Error> {
         let mut attempt = match request {
             Request::Failure(diagnostic) => {
                 self.pending = None;
@@ -147,6 +189,7 @@ impl Decoder {
         match outcome {
             Ok(done) => {
                 if !attempt.provisional {
+                    store.bind_session(sequence, &done);
                     self.store = store;
                 }
                 Ok(Reply::Done(done))

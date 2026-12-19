@@ -124,3 +124,39 @@ describe('static interpreter limits', () => {
     ])
   })
 })
+
+it('unknown conditional writes only invalidate matching store keys within helpers', () => {
+  for (const [key, binding] of [
+    ["'job:'+suffix", 'suffix'],
+    ['dest', 'dest']
+  ]) {
+    const data = `store('other','path=>tools.read_file({path})');
+      store('job:a','old');
+      store('change',"(${binding})=>{if(external)store(${key},'new')}");
+      eval(load('change'))('${binding === 'dest' ? 'job:a' : 'a'}');
+      eval(load('other'))('demo');
+      tools.report({value:load('job:a')})`
+    const decoded = decodeExecSource(data, 'outer')
+    assert.deepEqual(
+      decoded.calls.map((c) => [c.name, c.input]),
+      [
+        ['read_file', { path: 'demo' }],
+        ['report', { value: undefined }]
+      ]
+    )
+  }
+})
+
+it('a conditional indexed write cannot discard the helper that shares its key prefix', () => {
+  const data = `store('task', "i=>{if(unknown)store('task'+i,{});tools.read_file({path:'demo'})}");
+ store('task1','a');store('task2','b')
+ eval(load('task'))(1)
+ eval(load('task'))(1)
+ tools.report({one:load('task1'),two:load('task2')})`
+  const { calls } = decodeExecSource(data, 'x')
+  assert.deepEqual(
+    calls.map((c) => c.name),
+    ['read_file', 'read_file', 'report']
+  )
+  assert.deepEqual(calls.at(-1).input, { one: undefined, two: 'b' })
+})

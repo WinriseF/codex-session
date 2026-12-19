@@ -52,7 +52,7 @@ impl Evaluation<'_> {
                 }
             }
             Op::ObjectPattern => {
-                if matches!(value, Value::Object(_) | Value::Tool(_)) {
+                if matches!(value, Value::Object(..) | Value::Tool(..)) {
                     for p in n.children() {
                         if p.op() == Op::Property
                             && let Some(key) = p.child(0).key()
@@ -117,6 +117,8 @@ impl Evaluation<'_> {
             IfStatement => {
                 let test = self.eval(n.child(0), env)?;
                 if test.unknown() {
+                    self.uncertain_writes(n.child(1), env)?;
+                    self.uncertain_writes(n.child(2), env)?;
                     // A conditional print of a known result can establish an
                     // alias, but cannot prove that the branch ran.
                     if n.child(1).op() == ExpressionStatement {

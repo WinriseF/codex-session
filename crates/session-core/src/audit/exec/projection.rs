@@ -6,38 +6,39 @@ use super::{
     Execution,
     values::{Special, Value, number_text},
 };
-use crate::audit::{document::Value as Document, results::argument_handle};
+use crate::audit::{
+    document::Value as Document,
+    handles::{Id, Target},
+};
 use serde::Serialize;
 use std::borrow::Cow;
 
-impl Value {
-    fn handle(&self) -> Option<String> {
-        if let Self::Text(s) = self {
-            return argument_handle(s);
-        }
-        let Self::Object(fields) = self else {
-            return None;
-        };
-        if self.hidden() {
-            return None;
-        }
-        for (kind, key, other) in [
-            ("session", "session_id", "sessionId"),
-            ("cell", "cell_id", "cellId"),
-        ] {
-            let id = fields
-                .get(key)
-                .filter(|v| !(v.hidden() || v.nullish()))
-                .or_else(|| fields.get(other));
-            match id {
-                Some(Self::Text(s)) if !s.is_empty() => return Some(format!("{kind}:{s}")),
-                Some(Self::Number(n)) => return Some(format!("{kind}:{}", number_text(*n))),
-                _ => {}
+impl super::eval::Call {
+    pub(super) fn target(&self) -> Target {
+        match &self.input {
+            Value::Text(s) => Target::raw(&self.name, s),
+            Value::Object(fields, open) if !self.input.hidden() => {
+                let target = Target::fields(&self.name, |key| match fields.get(key) {
+                    None => Id::Missing,
+                    Some(Value::Null | Value::Undefined) => Id::Null,
+                    Some(Value::Text(s)) => Id::text(s),
+                    Some(Value::Number(n)) => Id::number(*n),
+                    Some(Value::SessionRef(n)) if *n != 0 => Id::Source(*n),
+                    _ => Id::Invalid,
+                });
+                if *open && target == Target::Implicit {
+                    Target::Unresolved
+                } else {
+                    target
+                }
             }
+            Value::Undefined if self.input_source.is_none() => Target::Implicit,
+            _ => Target::Unresolved,
         }
-        None
     }
+}
 
+impl Value {
     // Match JSON's object/array distinction for insufficiently known
     // leaves. The public decoder restores special values separately.
     fn document(&self) -> Document<'_> {
@@ -46,7 +47,7 @@ impl Value {
             Self::Number(n) if n.is_finite() => Document::Number(Cow::Owned(number_text(*n))),
             Self::Bool(b) => Document::Bool(*b),
             Self::Array(items) => Document::Array(items.iter().map(Self::document).collect()),
-            Self::Object(fields) if !self.hidden() => Document::Object(
+            Self::Object(fields, _) if !self.hidden() => Document::Object(
                 fields
                     .iter()
                     .filter(|(_, v)| !v.hidden())
@@ -73,7 +74,7 @@ impl Execution {
     pub(crate) fn activity(&self) -> Vec<(String, Option<String>)> {
         self.calls
             .iter()
-            .map(|c| (c.name.to_string(), c.input.handle()))
+            .map(|c| (c.name.to_string(), c.target().key()))
             .collect()
     }
     pub(crate) fn alias(&self) -> Option<&'static str> {
@@ -83,7 +84,7 @@ impl Execution {
         &self.diagnostics
     }
 
-    pub(crate) fn inputs(&self) -> impl Iterator<Item = (&str, Document<'_>, bool)> {
+    pub(crate) fn inputs(&self) -> impl Iterator<Item = (&str, Document<'_>, bool, Target)> {
         self.calls.iter().map(|call| {
             let value = if call.input.hidden() || call.input.nullish() {
                 call.input_source
@@ -93,7 +94,7 @@ impl Execution {
             } else {
                 call.input.document()
             };
-            (call.name.as_ref(), value, call.from_store)
+            (call.name.as_ref(), value, call.from_store, call.target())
         })
     }
 

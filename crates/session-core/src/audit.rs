@@ -5,6 +5,7 @@ pub(crate) mod document;
 pub mod exec;
 pub mod files;
 mod fragments;
+pub(crate) mod handles;
 pub mod pricing;
 pub(crate) mod results;
 pub mod rows;

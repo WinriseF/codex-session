@@ -1656,3 +1656,272 @@ test('reused exec IDs preserve the preview, helper input and trace parent of eac
   }
   assert.ok(result.diagnostics.some((d) => d.code === 'DUPLICATE_TOOL_CALL'))
 })
+
+test('explicit continuation IDs agree for JSON, nested literals, helpers and dynamic expressions', async () => {
+  const db = await createTimeline()
+  const exec = (call_id, input) => item('custom_tool_call', { call_id, name: 'exec', input })
+  const session = (id, output) => [call('exec_command', id, { cmd: 'echo ' + id }), result(id, output)]
+  const first = session('a', { session_id: 0, cell_id: 'tab:1' })
+  const second = session('b', { sessionId: '00', cellId: 'tab:2' })
+  try {
+    for (const [name, args, target] of [
+      ['write_stdin', { session_id: 0 }, 'a'],
+      ['write_stdin', { sessionId: '00' }, 'b'],
+      ['write_stdin', { session_id: null, sessionId: '00' }, 'b'],
+      ['write_stdin', { session_id: 0, sessionId: '00' }, undefined],
+      ['write_stdin', { session_id: false, sessionId: '00' }, undefined],
+      ['write_stdin', { session_id: 'other', cell_id: 'tab:1' }, undefined],
+      ['write_stdin', { session_id: 0, cellId: 'tab:2' }, 'a'],
+      ['wait', { session_id: 0, cellId: 'tab:2' }, 'b'],
+      ['poll', { session_id: 0, cellId: 'tab:2' }, undefined],
+      ['wait', { cell_id: 'tab:1' }, 'a'],
+      ['wait', { cell_id: 'tab' }, undefined]
+    ]) {
+      const json = JSON.stringify(args)
+      for (const row of [
+        call(name, 'again', args),
+        exec('again', 'tools.' + name + '(' + json + ')'),
+        exec('again', 'tools.' + name + '(' + JSON.stringify(json) + ')'),
+        exec('again', 'let input=' + json + ';tools.' + name + '(input)'),
+        exec('again', "eval(load('fn'))(" + json + ')')
+      ]) {
+        const data = bytes(
+          context,
+          ...first,
+          ...second,
+          exec('init', "store('fn','x=>tools." + name + "(x)')"),
+          row,
+          step
+        )
+        const a = await db.analyze(data)
+        const { result: r, coverage } = await analyzeDetail(data, { shell: false })
+        const t = r.activity.tools.find((t) => t.normalizedName === name)
+        assert.ok(t)
+        assert.equal(a.unlinkedContinuations, target ? 0 : 1)
+        assert.equal(coverage.unlinkedContinuations, a.unlinkedContinuations)
+        assert.equal(t.continuationTargetId, target && 'tool-' + target)
+        assert.deepEqual(
+          r.processes.filter((p) => p.continuationCallIds.length).map((p) => p.callId),
+          target ? [target] : []
+        )
+        assert.deepEqual(
+          a.executions.filter((e) => e.sourceRefs.some((r) => r.line === 7)).map((e) => e.sourceRefs[0].line),
+          target ? [target === 'a' ? 2 : 4] : []
+        )
+      }
+    }
+  } finally {
+    db.dispose()
+  }
+})
+
+test('invalid, unresolved and rounded IDs cannot fall back to the only running command', async () => {
+  const db = await createTimeline()
+  const exec = (input) => item('custom_tool_call', { name: 'exec', call_id: 'more', input })
+  try {
+    for (const [output, row, linked] of [
+      [{ session_id: 9 }, call('write_stdin', 'more', {}), true],
+      [{ session_id: 9 }, call('write_stdin', 'more', { session_id: '' }), false],
+      [{ session_id: 9 }, call('write_stdin', 'more', { session_id: false }), false],
+      [{ session_id: 9 }, call('write_stdin', 'more', { session_id: null }), false],
+      [{ session_id: 9 }, exec("tools.write_stdin({session_id:load('unknown')})"), false],
+      [
+        { session_id: 9 },
+        item('function_call', { name: 'write_stdin', call_id: 'more', arguments: '{bad}' }),
+        false
+      ],
+      [
+        { session_id: 9 },
+        item('function_call', {
+          name: 'write_stdin',
+          call_id: 'more',
+          arguments: JSON.stringify({ chars: 'x'.repeat(300000), session_id: 10 })
+        }),
+        false
+      ],
+      [
+        { session_id: 9007199254740992 },
+        item('function_call', {
+          name: 'write_stdin',
+          call_id: 'more',
+          arguments: '{"session_id":9007199254740993}'
+        }),
+        false
+      ],
+      [
+        { session_id: '9007199254740993' },
+        call('write_stdin', 'more', { session_id: '9007199254740993' }),
+        true
+      ],
+      [{ session_id: 4.25 }, call('write_stdin', 'more', { session_id: 4.25 }), false]
+    ]) {
+      const data = bytes(context, call('exec_command', 'p', { cmd: 'demo' }), result('p', output), row, step)
+      const a = await db.analyze(data)
+      const { result: r, coverage } = await analyzeDetail(data, { shell: false })
+      assert.equal(a.unlinkedContinuations, linked ? 0 : 1)
+      assert.equal(coverage.unlinkedContinuations, a.unlinkedContinuations)
+      assert.equal(r.activity.tools.at(-1).continuationTargetId, linked ? 'tool-p' : undefined)
+      assert.equal(r.processes[0].continuationCallIds.length, linked ? 1 : 0)
+    }
+  } finally {
+    db.dispose()
+  }
+})
+
+test('a saved runtime session is evidence only for its own active single command', async () => {
+  const db = await createTimeline()
+  const exec = (call_id, input) => item('custom_tool_call', { call_id, name: 'exec', input })
+  const saved = "const r=await tools.exec_command({cmd:'first'});store('job',r.session_id)"
+  const poll = exec('again', "tools.write_stdin({session_id:load('job')})")
+  const second = [call('exec_command', 'b', { cmd: 'second' }), result('b', { session_id: 202 })]
+  try {
+    for (const [code, output, extra, linked] of [
+      [saved, { session_id: 101 }, [], true],
+      [saved, { exit_code: 0 }, [], false],
+      [saved, { session_id: 101 }, [exec('change', "store('job',unknown)")], false],
+      [saved, { session_id: 101 }, [exec('change', "if(unknown)store('job',202)")], false],
+      [saved.replace('await ', ''), { session_id: 101 }, [], false],
+      [saved.replace('r.session_id', 'r.exit_code'), { session_id: 101 }, [], false],
+      [saved + ";tools.exec_command({cmd:'third'})", { session_id: 101 }, [], false],
+      [
+        saved,
+        { session_id: 101 },
+        [call('write_stdin', 'end', { session_id: 101 }), result('end', { exit_code: 0 })],
+        false
+      ]
+    ]) {
+      const data = bytes(context, exec('a', code), result('a', output), ...second, ...extra, poll, step)
+      const a = await db.analyze(data)
+      const { result: r, coverage } = await analyzeDetail(data, { shell: false })
+      const t = r.activity.tools.find((t) => t.callId === 'again:0')
+      assert.equal(a.unlinkedContinuations, linked ? 0 : 1)
+      assert.equal(coverage.unlinkedContinuations, a.unlinkedContinuations)
+      assert.equal(t.continuationTargetId, linked ? 'tool-a:0' : undefined)
+      assert.deepEqual(
+        r.processes.filter((p) => p.continuationCallIds.includes('again:0')).map((p) => p.callId),
+        linked ? ['a:0'] : []
+      )
+    }
+    const next = await db.analyze(bytes(context, ...second, poll, step))
+    assert.equal(next.unlinkedContinuations, 1)
+  } finally {
+    db.dispose()
+  }
+})
+
+test('terminal outcomes and turn aborts clear implicit poll targets in both views', async () => {
+  const db = await createTimeline()
+  try {
+    for (const [fields, extra, expected] of [
+      [{ output: { session_id: 12, is_error: true } }, [], 'failed'],
+      [{ output: { sessionId: 12, success: false } }, [], 'failed'],
+      [{ output: { session_id: 12, status: 'ERROR' } }, [], 'failed'],
+      [{ output: { sessionId: 12, status: 'cancelled' } }, [], 'interrupted'],
+      [{ output: { session_id: 12, status: 'completed' } }, [], 'completed'],
+      [{ output: { session_id: 12 }, exit_code: 0 }, [], 'completed'],
+      [{ result: { session_id: 12 }, isError: true }, [], 'failed'],
+      [{ output: { session_id: 12 } }, [event('turn_aborted', { turn_id: 't' })], 'interrupted']
+    ]) {
+      const input = bytes(
+        context,
+        call('exec_command', 'p', { cmd: 'demo' }),
+        item('function_call_output', { call_id: 'p', ...fields }),
+        ...extra,
+        call('write_stdin', 'next', {}),
+        step
+      )
+      const a = await db.analyze(input)
+      const { result: r, coverage } = await analyzeDetail(input, { shell: false })
+      assert.equal(a.unlinkedContinuations, 1)
+      assert.equal(coverage.unlinkedContinuations, 1)
+      assert.equal(r.activity.tools.at(-1).continuationTargetId, undefined)
+      assert.equal(r.processes[0].status, expected)
+      assert.deepEqual(r.processes[0].continuationCallIds, [])
+    }
+  } finally {
+    db.dispose()
+  }
+})
+
+test('uncertain writes invalidate saved IDs before the next read, including inside a helper', async () => {
+  const db = await createTimeline()
+  const exec = (call_id, input) => item('custom_tool_call', { call_id, name: 'exec', input })
+  const poll = "tools.write_stdin({session_id:load('job')})"
+  try {
+    for (const [script, linked] of [
+      ["if(ext)store('job',77);" + poll, false],
+      ["ext&&store('job',77);" + poll, false],
+      ["ext?store('job',77):null;" + poll, false],
+      ["store('fn',\"()=>{if(ext)store('job',77)}\");eval(load('fn'))();" + poll, false],
+      ["if(ext)store('job',77);store('job',7);" + poll, true],
+      ["tools.write_stdin({...options,chars:''})", false],
+      ['tools.write_stdin({session_id:7,...options})', false],
+      ['tools.write_stdin({...options,session_id:7})', true]
+    ]) {
+      const data = bytes(
+        context,
+        exec('a', "const r=await tools.exec_command({cmd:'demo'});store('job',r.session_id)"),
+        result('a', { session_id: 7 }),
+        exec('again', script),
+        step
+      )
+      const a = await db.analyze(data)
+      const { result: r } = await analyzeDetail(data, { shell: false })
+      assert.equal(a.unlinkedContinuations, linked ? 0 : 1)
+      assert.equal(r.activity.tools.at(-1).continuationTargetId, linked ? 'tool-a:0' : undefined)
+    }
+  } finally {
+    db.dispose()
+  }
+})
+
+test('saved workdirs survive unrelated possible writes and regroup reads without losing any', async () => {
+  const exec = (call_id, input) => item('custom_tool_call', { call_id, name: 'exec', input })
+  for (const [key, preserved] of [
+    ["'job:'+index", true],
+    ["'ba'+index", false],
+    ['key', false]
+  ]) {
+    const data = bytes(
+      context,
+      call('exec_command', 'first', { cmd: 'cat demo.txt', workdir: '/other' }),
+      result('first', { exit_code: 0 }),
+      exec('state', "const dir='/other';store('base',dir);if(external)store(" + key + ',unknown)'),
+      exec('second', "const dir=load('base');tools.exec_command({cmd:'cat demo.txt',workdir:dir})"),
+      result('second', { exit_code: 0 }),
+      step
+    )
+    const { result: r } = await analyzeDetail(data)
+    const { result: unfiltered } = await analyzeDetail(data, { shell: false })
+    assert.equal(unfiltered.processes[1].cwd, preserved ? '/other' : '/repo')
+    assert.deepEqual(
+      r.fileAudit.reads.map((read) => [read.path, read.occurrences.map((o) => o.sourceRef.line)]),
+      preserved
+        ? [['/other/demo.txt', [2, 5]]]
+        : [
+            ['/other/demo.txt', [2]],
+            ['/repo/demo.txt', [5]]
+          ]
+    )
+  }
+})
+
+test('an abort in another turn does not label an earlier command or its file read interrupted', async () => {
+  for (const [turn_id, status] of [
+    ['t', 'interrupted'],
+    ['other', 'unknown']
+  ]) {
+    const data = bytes(
+      context,
+      call('exec_command', 'p', { cmd: 'cat demo.txt' }),
+      result('p', { session_id: 7 }),
+      line('turn_context', { turn_id: 'other' }),
+      event('turn_aborted', { turn_id }),
+      step
+    )
+    const { result: r } = await analyzeDetail(data)
+    const { result: unfiltered } = await analyzeDetail(data, { shell: false })
+    assert.equal(unfiltered.processes[0].status, status)
+    assert.equal(r.fileAudit.reads[0].occurrences[0].status, status)
+  }
+})

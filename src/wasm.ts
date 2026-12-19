@@ -339,7 +339,8 @@ export function bind(
     readResult(wasm.begin_trace(bytes.length, limit(max, 100000)))
   }
   function stepPage<T>(previous: T[] | undefined, stamp: (value: T) => string | null): T[] | undefined {
-    if (mode === 'events' && !legacy && wasm.next_activity_steps_v1) {
+    if (mode === 'events' && !legacy) {
+      if (!wasm.next_activity_steps_v1) throw new SessionError('WASM_INIT')
       if (previous) {
         if (previous.length * 8 > capacity) throw new SessionError('RESOURCE_LIMIT')
         const data = new DataView(wasm.memory.buffer, ptr, previous.length * 8)

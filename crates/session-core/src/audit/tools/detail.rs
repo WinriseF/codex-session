@@ -16,7 +16,8 @@ use crate::{
         document::Value,
         exec::Decoded,
         files::evidence::Collector,
-        results::{self, Identifiers, ResultData},
+        handles::Target,
+        results::{self, ResultData},
         trajectory::Kind,
     },
     text::units,
@@ -61,7 +62,7 @@ struct Descriptor {
     preview: String,
     command: Option<Command>,
     paths: Option<Vec<String>>,
-    handles: Identifiers,
+    target: Target,
     children: Vec<Descriptor>,
     synthetic: bool,
     stored: Option<Text>,
@@ -327,6 +328,7 @@ impl Journal {
                     Origin::Direct,
                     input,
                     input.or(&p["action"]),
+                    Target::document(name, input),
                 );
                 desc.synthetic = synthetic;
                 let exec = sub == "custom_tool_call" && name.eq_ignore_ascii_case("exec");
@@ -350,6 +352,7 @@ impl Journal {
                                 Origin::ExecNested,
                                 &value,
                                 &value,
+                                call.target(),
                             ));
                             native.push(entry);
                         }
@@ -389,14 +392,9 @@ impl Journal {
             ) => {
                 let id = project::call_id(p, seq);
                 let alias = self.aliases.remove(&id);
-                let value = if p["output"].missing() {
-                    p["result"].or(p)
-                } else {
-                    p
-                };
                 let synthetic = sub == "tool_search_output";
                 let keep = synthetic || !self.omit.get(&id).copied().unwrap_or(false);
-                let parsed = results::parse(value, alias.as_deref(), keep);
+                let parsed = results::parse(p, alias.as_deref(), keep);
                 if parsed.ids.session_id.is_some() {
                     hint = Some(Hint {
                         session_id: parsed.ids.session_id.clone(),
@@ -413,6 +411,7 @@ impl Journal {
                     Origin::Direct,
                     &Value::Missing,
                     &p["action"],
+                    Target::Implicit,
                 );
                 Body::Web(Box::new(d), results::parse(p, None, false).status)
             }
@@ -439,6 +438,7 @@ impl Journal {
                     Origin::Event,
                     &Value::Missing,
                     &p["action"],
+                    Target::Implicit,
                 );
                 Body::End(Box::new(d), results::event_status(p))
             }
@@ -474,7 +474,7 @@ impl Journal {
             self.notices
                 .push((seq, "EXEC_STATIC_ANALYSIS", msg.clone()))
         }
-        for (ordinal, (name, input, stored)) in data.inputs().enumerate() {
+        for (ordinal, (name, input, stored, target)) in data.inputs().enumerate() {
             let child_id = format!("{id}:{ordinal}");
             let mut d = project::describe(
                 name,
@@ -483,6 +483,7 @@ impl Journal {
                 Origin::ExecNested,
                 &input,
                 &input,
+                target,
             );
             if stored {
                 // Call IDs in a log need not be unique. Keep the original

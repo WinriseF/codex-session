@@ -107,3 +107,29 @@ fn recovered_and_repeated_scripts_preserve_physical_evidence() {
             .starts_with("有 1 条 exec")
     );
 }
+
+#[test]
+fn saved_runtime_handles_link_by_source_without_exposing_a_runtime_value() {
+    use codex_session_native::detail::DetailReader;
+    let data = br#"{"type":"response_item","payload":{"type":"custom_tool_call","call_id":"first","name":"exec","input":"const r=await tools.exec_command({cmd:'first'});store('task',r.session_id)"}}
+{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"first","output":{"session_id":1}}}
+{"type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"second","arguments":"{\"cmd\":\"second\"}"}}
+{"type":"response_item","payload":{"type":"function_call_output","call_id":"second","output":{"sessionId":2}}}
+{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"follow","input":"tools.write_stdin({session_id:load('task')})"}}
+{"type":"response_item","payload":{"type":"function_call","name":"write_stdin","call_id":"bad","arguments":"{\"session_id\":9007199254740993}"}}"#;
+    let report = ActivityReader::default()
+        .analyze(&data[..], Compression::Plain)
+        .unwrap();
+    let timeline = serde_json::to_value(report).unwrap();
+    assert_eq!(timeline["unlinkedContinuations"], 1);
+    assert_eq!(timeline["executions"][0]["sourceRefs"][2]["line"], 5);
+    let mut detail = DetailReader::default()
+        .analyze(&data[..], Compression::Plain)
+        .unwrap();
+    let page = serde_json::to_value(detail.page().unwrap()).unwrap();
+    let tools = page["tools"].as_array().unwrap();
+    let follow = tools.iter().find(|t| t["callId"] == "follow:0").unwrap();
+    assert_eq!(follow["continuationTargetId"], "tool-first:0");
+    assert!(tools.last().unwrap()["continuationTargetId"].is_null());
+    assert!(detail.resolved.is_empty());
+}

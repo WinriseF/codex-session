@@ -1,31 +1,20 @@
 //! Convert validated reader fields directly into activity evidence. Only
 //! host date parsing and exec syntax projection need JS.
 use super::{Event, Kind};
-use crate::audit::exec::Decoded;
+use crate::audit::{
+    exec::Decoded,
+    handles::{Id, Target},
+};
 use crate::{Location, Record, reader::FieldValue};
 use serde::{Deserialize, Serialize};
 
-fn handle(input: &serde_json::Value) -> Option<String> {
-    if let Some(raw) = input.as_str() {
-        return crate::audit::results::argument_handle(raw);
+fn handle(name: &str, input: &serde_json::Value) -> Option<String> {
+    match input {
+        serde_json::Value::String(raw) => Target::raw(name, raw),
+        serde_json::Value::Object(map) => Target::fields(name, |k| Id::json(map.get(k))),
+        _ => Target::Unresolved,
     }
-    for (prefix, key, alias) in [
-        ("session", "session_id", "sessionId"),
-        ("cell", "cell_id", "cellId"),
-    ] {
-        let id = if input[key].is_null() {
-            &input[alias]
-        } else {
-            &input[key]
-        };
-        if let Some(s) = id.as_str().filter(|s| !s.is_empty()) {
-            return Some(format!("{prefix}:{s}"));
-        }
-        if let Some(n) = id.as_f64() {
-            return Some(format!("{prefix}:{}", crate::audit::document::number(n)));
-        }
-    }
-    None
+    .key()
 }
 
 fn off(v: &bool) -> bool {
@@ -69,11 +58,7 @@ pub struct Host {
 }
 
 pub(super) fn positive(v: &FieldValue) -> Option<f64> {
-    let FieldValue::Scalar(value) = v else {
-        return None;
-    };
-    value
-        .as_f64()
+    v.as_number()
         .filter(|n| (0.0..=crate::MAX_SAFE as f64).contains(n))
 }
 fn text(v: &FieldValue) -> Option<String> {
@@ -109,7 +94,8 @@ impl Event {
                 "user_message" => UserMessage,
                 "agent_message" => Assistant,
                 "task_started" => Start,
-                "task_complete" | "turn_aborted" => End,
+                "task_complete" => End,
+                "turn_aborted" => Abort,
                 "web_search_end" | "mcp_tool_call_end" | "exec_command_end" | "patch_apply_end" => {
                     ToolEnd
                 }
@@ -165,7 +151,7 @@ impl Event {
                 e.model = text(&p["model"]);
             }
             Start => host.start = text(&p["started_at"]),
-            End => {
+            End | Abort => {
                 e.first = positive(&p["time_to_first_token_ms"]);
                 e.duration = positive(&p["duration_ms"]);
             }
@@ -223,7 +209,10 @@ impl Event {
                     {
                         host.memo = true;
                     }
-                    e.calls.push((name.to_owned(), None));
+                    // An oversized argument can hide an explicit target. Never
+                    // turn a truncated poll into an implicit continuation.
+                    let missing = host.truncated && input.is_none();
+                    e.calls.push((name.to_owned(), missing.then(String::new)));
                 }
             }
             _ => {}
@@ -261,7 +250,7 @@ impl Event {
             && (host.exec.is_none() || !value.is_string())
         {
             if let Some(target) = self.calls.first_mut() {
-                target.1 = handle(value);
+                target.1 = handle(&target.0, value);
             }
             host.input = None;
         }

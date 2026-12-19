@@ -3,7 +3,7 @@
 use super::{Command, Descriptor, Message, Origin};
 use crate::audit::{
     document::{Value, attachments, join},
-    results::Identifiers,
+    handles::Target,
     tools::{command, leaf},
 };
 use crate::text::space;
@@ -181,6 +181,7 @@ pub(super) fn describe(
     origin: Origin,
     value: &Value<'_>,
     display: &Value<'_>,
+    target: Target,
 ) -> Descriptor {
     let lower = name.trim_matches(space).to_lowercase();
     let normalized = leaf(&lower);
@@ -205,7 +206,7 @@ pub(super) fn describe(
             None
         },
         paths,
-        handles: Identifiers::structured(value),
+        target,
         children: vec![],
         synthetic: false,
         stored: None,

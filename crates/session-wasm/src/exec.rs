@@ -23,7 +23,7 @@ pub extern "C" fn exec_v1(len: usize, first: bool, last: bool, seq: u32) -> i32 
                 last,
                 Request::decode,
             )? {
-                let reply = state.decoder.request(request)?;
+                let reply = state.decoder.request_at(request, seq)?;
                 if seq != 0
                     && let Reply::Done(batch) = &reply
                 {

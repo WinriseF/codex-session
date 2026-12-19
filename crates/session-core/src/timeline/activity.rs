@@ -60,6 +60,7 @@ enum Kind {
     UserMessage,
     Assistant,
     End,
+    Abort,
     Call,
     Result,
     ToolEnd,
@@ -145,7 +146,7 @@ impl Turn {
                 self.first = self.first.into_iter().chain(e.at).min();
                 return;
             }
-            End => {
+            End | Abort => {
                 self.end = e.at.or(self.end);
                 if let Some(ms) = e.first {
                     self.first_response_latency_ms = Some(ms);
@@ -424,6 +425,14 @@ impl<'a> Tools<'a> {
             }
             resumes += 1;
             let target = match link.as_deref() {
+                Some(key) if key.starts_with("source:") => {
+                    let source = key[7..].parse::<u64>().ok();
+                    self.running.get(&turn).and_then(|active| {
+                        active
+                            .iter()
+                            .find(|&&i| Some(self.owners[i].1.sequence()) == source)
+                    })
+                }
                 Some(key) => self.handles.get(key),
                 None => self
                     .running
@@ -540,7 +549,7 @@ pub fn analyze_mode(
         {
             coverage.truncated_fields += usize::from(e.binding.truncated);
             coverage.observe_exec(e.binding.decoded);
-            if matches!(e.kind, Context | Start | End)
+            if matches!(e.kind, Context | Start | End | Abort)
                 && let Some(id) = e.turn.as_deref()
             {
                 if current != Some(id)
@@ -551,6 +560,15 @@ pub fn analyze_mode(
                 current = Some(id);
             }
             let key = e.turn.as_deref().or(current);
+            if e.kind == Abort {
+                // Preserve explicit handles for recorded follow-ups, but
+                // never infer an owner from an interrupted command.
+                if let Some(id) = key {
+                    tools.running.remove(&Some(id));
+                } else {
+                    tools.running.clear();
+                }
+            }
             if matches!(e.kind, Call | Result | ToolEnd) {
                 id_bytes += key.map_or(0, str::len);
                 if id_bytes > 16 * 1024 * 1024 {

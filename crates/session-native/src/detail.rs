@@ -98,7 +98,9 @@ impl Task<'_> {
             .stream
             .push(&mut self.log, bytes, history, &mut headers)?;
         while let Some(script) = pending {
-            let execution = self.decoder.native(&script.source, true, false)?;
+            let execution = self
+                .decoder
+                .native_at(&script.source, true, false, script.sequence)?;
             self.log
                 .attach(script.sequence, |event| event.execution(&execution))?;
             let keys = self.stream.journal().decoded(&execution)?;

@@ -25,9 +25,14 @@ pub(super) enum Value {
     Number(f64),
     Text(Rc<str>),
     Array(Rc<[Value]>),
-    Object(Rc<Fields>),
+    // Fields after the last opaque spread are known. Earlier properties
+    // may have been overwritten, so absence is no longer proof of undefined.
+    Object(Rc<Fields>, bool),
     Function(Rc<Function>),
-    Tool(usize),
+    Tool(usize, bool), // ordinal, awaited
+    // A data dependency, never a guessed runtime value. Zero denotes
+    // the current script until its single command has been validated.
+    SessionRef(u32),
 }
 
 pub(super) fn blocked(key: &str) -> bool {
@@ -110,11 +115,11 @@ impl Value {
             Self::text(s)
         }
     }
-    pub fn object(mut fields: Fields) -> Self {
+    pub fn object(mut fields: Fields, open: bool) -> Self {
         if fields.keys().any(|k| index_key(k) != u32::MAX) {
             fields.sort_by(|a, _, b, _| index_key(a).cmp(&index_key(b)));
         }
-        Self::Object(Rc::new(fields))
+        Self::Object(Rc::new(fields), open)
     }
     pub fn key(&self) -> Option<&str> {
         match self {
@@ -129,7 +134,7 @@ impl Value {
         }
     }
     pub fn unknown(&self) -> bool {
-        matches!(self, Self::Unknown | Self::Pattern(_))
+        matches!(self, Self::Unknown | Self::Pattern(_) | Self::SessionRef(_))
     }
     pub fn nullish(&self) -> bool {
         matches!(self, Self::Null | Self::Undefined)
@@ -158,8 +163,8 @@ impl Value {
             (Self::Number(a), Self::Number(b)) => a == b,
             (Self::Text(a), Self::Text(b)) => a == b,
             (Self::Bool(a), Self::Bool(b)) => a == b,
-            (Self::Tool(a), Self::Tool(b)) => a == b,
-            (Self::Object(a), Self::Object(b)) => Rc::ptr_eq(a, b),
+            (Self::Tool(a, x), Self::Tool(b, y)) => a == b && x == y,
+            (Self::Object(a, _), Self::Object(b, _)) => Rc::ptr_eq(a, b),
             (Self::Array(a), Self::Array(b)) => Rc::ptr_eq(a, b),
             (Self::Function(a), Self::Function(b)) => Rc::ptr_eq(a, b),
             _ => false,
@@ -190,13 +195,18 @@ impl Value {
     }
     pub fn own(&self, key: &str) -> Self {
         match self {
-            Self::Object(m)
+            Self::Object(m, _)
                 if m.get("kind").and_then(Value::key) == Some("tool-result") && is_runtime(key) =>
             {
                 Self::Unknown
             }
-            Self::Object(m) => m.get(key).cloned().unwrap_or(Self::Undefined),
-            Self::Tool(i) => match key {
+            Self::Object(m, open) => m.get(key).cloned().unwrap_or(if *open {
+                Self::Unknown
+            } else {
+                Self::Undefined
+            }),
+            Self::Tool(i, awaited) => match key {
+                "session_id" if *i == 0 && *awaited => Self::SessionRef(0),
                 "kind" => Self::text("tool-result"),
                 "ordinal" => Self::Number(*i as f64),
                 v if is_runtime(v) => Self::Unknown,
@@ -210,9 +220,10 @@ impl Value {
             Self::Unknown
             | Self::Pattern(_)
             | Self::Function(_)
-            | Self::Tool(_)
+            | Self::Tool(..)
+            | Self::SessionRef(_)
             | Self::Undefined => true,
-            Self::Object(m) => matches!(
+            Self::Object(m, _) => matches!(
                 m.get("kind").and_then(Value::key),
                 Some("tool-result" | "function")
             ),
@@ -239,7 +250,7 @@ impl Serialize for Value {
             Self::Number(v) => s.serialize_f64(*v),
             Self::Bool(b) => s.serialize_bool(*b),
             Self::Array(values) => values.serialize(s),
-            Self::Object(map) => {
+            Self::Object(map, _) => {
                 let mut entries = s.serialize_map(Some(map.len()))?;
                 for (key, value) in map.iter() {
                     entries.serialize_entry(key, value)?

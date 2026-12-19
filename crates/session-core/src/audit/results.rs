@@ -1,6 +1,6 @@
 //! Process evidence from structured fields and narrowly scoped output
 //! headers. A command's own output is never traversed as a batch of tools.
-use super::{document::Value, tools::Status};
+use super::{document::Value, handles::Id, tools::Status};
 use crate::{
     MAX_SAFE,
     text::{space, units},
@@ -8,26 +8,6 @@ use crate::{
 };
 use indexmap::IndexSet;
 use std::borrow::Cow;
-
-pub(crate) fn argument_handle(raw: &str) -> Option<String> {
-    if !raw.trim_start_matches(space).starts_with('{') {
-        return None;
-    }
-    let value = Value::parse(raw)?;
-    for (prefix, primary, alias) in [
-        ("session", "session_id", "sessionId"),
-        ("cell", "cell_id", "cellId"),
-    ] {
-        if let Some(id) = value[primary]
-            .or(&value[alias])
-            .identifier()
-            .filter(|s| !s.is_empty())
-        {
-            return Some(format!("{prefix}:{id}"));
-        }
-    }
-    None
-}
 
 fn valid(id: &str) -> bool {
     !id.is_empty() && !matches!(id, "null" | "undefined") && units(id) <= 256
@@ -136,12 +116,12 @@ pub(crate) struct Identifiers {
 impl Identifiers {
     pub fn structured(p: &Value<'_>) -> Self {
         Self {
-            session_id: p["session_id"]
-                .identifier()
-                .or_else(|| p["sessionId"].identifier()),
-            cell_id: p["cell_id"]
-                .identifier()
-                .or_else(|| p["cellId"].identifier()),
+            session_id: Id::document(&p["session_id"])
+                .aliases(Id::document(&p["sessionId"]))
+                .known(),
+            cell_id: Id::document(&p["cell_id"])
+                .aliases(Id::document(&p["cellId"]))
+                .known(),
             sessions: Vec::new(),
         }
     }
@@ -285,9 +265,47 @@ pub(crate) struct ResultData {
     pub ids: Identifiers,
 }
 
-pub(crate) fn parse(value: &Value<'_>, alias: Option<&str>, keep: bool) -> ResultData {
+// Structured failures and exits take precedence over retained handles
+// and phrases copied from a previous command in the output.
+pub(crate) fn explicit_status(
+    error: Option<bool>,
+    success: Option<bool>,
+    exit_code: Option<f64>,
+    status: Option<&str>,
+) -> Option<Status> {
+    if error == Some(true) || success == Some(false) {
+        return Some(Status::Failed);
+    }
+    if let Some(code) = exit_code {
+        return Some(if code == 0. {
+            Status::Completed
+        } else {
+            Status::Failed
+        });
+    }
+    match status?.to_ascii_lowercase().as_str() {
+        "failed" | "error" => Some(Status::Failed),
+        "interrupted" | "cancelled" | "canceled" => Some(Status::Interrupted),
+        "running" | "pending" => Some(Status::Running),
+        "completed" | "success" => Some(Status::Completed),
+        _ => None,
+    }
+}
+
+pub(crate) fn parse(payload: &Value<'_>, alias: Option<&str>, keep: bool) -> ResultData {
+    let value = if payload["output"].missing() {
+        payload["result"].or(payload)
+    } else {
+        payload
+    };
     let text = strip_ansi(value.extract());
-    let items = [value, &value["output"], &value["result"], &value["data"]];
+    let items = [
+        payload,
+        value,
+        &value["output"],
+        &value["result"],
+        &value["data"],
+    ];
     let error = items
         .iter()
         .find_map(|item| item["is_error"].bool().or_else(|| item["isError"].bool()));
@@ -325,27 +343,15 @@ pub(crate) fn parse(value: &Value<'_>, alias: Option<&str>, keep: bool) -> Resul
     }
     ids.session_id = session.or(ids.session_id);
     ids.cell_id = cell.or(ids.cell_id);
-    let status = if error == Some(true) || success == Some(false) {
-        Status::Failed
-    } else if let Some(code) = exit_code {
-        if code == 0. {
+    let status = explicit_status(error, success, exit_code, explicit).unwrap_or_else(|| {
+        if ids.session_id.is_some() || ids.cell_id.is_some() || running(&text) {
+            Status::Running
+        } else if success == Some(true) {
             Status::Completed
         } else {
-            Status::Failed
+            text_status(&text)
         }
-    } else {
-        match explicit.unwrap_or_default().to_ascii_lowercase().as_str() {
-            "failed" | "error" => Status::Failed,
-            "interrupted" | "cancelled" => Status::Interrupted,
-            "running" | "pending" => Status::Running,
-            _ if ids.session_id.is_some() || ids.cell_id.is_some() || running(&text) => {
-                Status::Running
-            }
-            "completed" | "success" => Status::Completed,
-            _ if success == Some(true) => Status::Completed,
-            _ => text_status(&text),
-        }
-    };
+    });
     let output = if !keep {
         String::new()
     } else if let Some(end) = prefix(&text) {

@@ -33,6 +33,10 @@ impl Status {
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Handle {
+    #[serde(skip)]
+    unresolved: bool,
+    #[serde(skip)]
+    source: Option<Row>,
     session: Option<Id>,
     cell: Option<Id>,
     sessions: Vec<Id>,
@@ -210,7 +214,15 @@ struct Links {
     by_turn: HashMap<Id, HashSet<usize>>,
 }
 impl Links {
-    fn resolve(&self, h: &Handle, turn: Option<Id>) -> Option<usize> {
+    fn resolve(
+        &self,
+        h: &Handle,
+        turn: Option<Id>,
+        source: impl Fn(usize) -> Row,
+    ) -> Option<usize> {
+        if h.unresolved {
+            return None;
+        }
         if h.session.is_some() || h.cell.is_some() {
             return h
                 .session
@@ -223,6 +235,9 @@ impl Links {
         } else {
             &self.running
         };
+        if let Some(seq) = h.source {
+            return active.iter().copied().find(|&i| source(i) == seq);
+        }
         if active.len() == 1 {
             active.iter().next().copied()
         } else {
@@ -321,7 +336,8 @@ impl State {
         let leaf = leaf(&lower);
         let wait = continuation(leaf);
         let target = if wait {
-            self.links.resolve(&c.handle, e.turn)
+            self.links
+                .resolve(&c.handle, e.turn, |i| self.graph.tools[i].seq)
         } else {
             None
         };
@@ -381,7 +397,11 @@ impl State {
                     };
                     p.push(e.seq);
                     self.graph.processes.push(p);
-                } else if wait && let Some(p) = self.runs.resolve(&c.handle, e.turn) {
+                } else if wait
+                    && let Some(p) = self.runs.resolve(&c.handle, e.turn, |i| {
+                        self.graph.tools[self.graph.processes[i].tool].seq
+                    })
+                {
                     let run = &mut self.graph.processes[p];
                     run.continuations.push(i);
                     run.push(e.seq);
@@ -640,14 +660,21 @@ pub fn analyze_pages(pages: &[Vec<Fact>], markers: Vec<Marker>) -> Result<Graph,
             }
             Kind::Abort => {
                 for (i, p) in state.graph.processes.iter_mut().enumerate() {
-                    if p.status.active() {
+                    let turn = state.graph.tools[p.tool].turn;
+                    if p.status.active() && (e.turn.is_none() || turn == e.turn) {
                         p.status = Status::Interrupted;
-                        state
-                            .runs
-                            .update(i, state.graph.tools[p.tool].turn, p.status);
+                        state.runs.update(i, turn, p.status);
                     }
                 }
-                for t in &mut state.graph.tools {
+                for (i, t) in state.graph.tools.iter_mut().enumerate() {
+                    if e.turn.is_some() && t.turn != e.turn {
+                        continue;
+                    }
+                    // An interrupted turn ends implicit ownership. It does
+                    // not prove how an outstanding tool itself terminated.
+                    if t.status == Status::Running {
+                        state.links.update(i, t.turn, Status::Interrupted);
+                    }
                     if t.evidence.active() {
                         t.evidence = Status::Interrupted
                     }

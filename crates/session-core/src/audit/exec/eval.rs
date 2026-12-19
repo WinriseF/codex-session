@@ -106,12 +106,7 @@ impl<'a> Evaluation<'a> {
                     unresolved += 1;
                 }
                 if n.child(0).named("store") && !self.writes.contains(&n.index) {
-                    let key = if n.child(1).op() == Op::Literal {
-                        n.child(1).literal()
-                    } else {
-                        Value::Unknown
-                    };
-                    self.store.write(&key, &Value::Unknown);
+                    self.invalidate_write(n, None);
                 }
             }
             if unresolved != 0 {
@@ -121,6 +116,56 @@ impl<'a> Evaluation<'a> {
             }
         }
         Ok(self.result)
+    }
+    fn invalidate_write(&mut self, n: Expr<'_>, env: Option<&Scope>) {
+        // Reading a known local is safe. Never evaluate a key expression in
+        // a branch that may not have run: it may contain calls or assignments.
+        let scalar = |expr: Expr<'_>| match expr.op() {
+            Op::Literal => expr.literal(),
+            Op::Identifier => env
+                .and_then(|scope| scope.get(expr.word()))
+                .cloned()
+                .unwrap_or(Value::Unknown),
+            _ => Value::Unknown,
+        };
+        let key = n.child(1);
+        let value = if key.op() == Op::BinaryExpression
+            && key.word() == "+"
+            && let Value::Text(prefix) = scalar(key.child(0))
+        {
+            let suffix = match scalar(key.child(1)) {
+                Value::Text(text) => text,
+                Value::Number(n) => number_text(n).into(),
+                Value::Bool(b) => b.to_string().into(),
+                Value::Null => "null".into(),
+                Value::Undefined => "undefined".into(),
+                _ => {
+                    self.store.invalidate_prefix(&prefix);
+                    return;
+                }
+            };
+            Value::text(format!("{prefix}{suffix}"))
+        } else {
+            scalar(key)
+        };
+        self.store.write(&value, &Value::Unknown);
+    }
+
+    // Do this at the branch, before a later load can consume a stale
+    // value. The end-of-script check cannot see inside a stored helper.
+    pub(super) fn uncertain_writes(&mut self, branch: Expr<'_>, env: &Scope) -> Result<()> {
+        let mut pending = vec![branch];
+        while let Some(n) = pending.pop() {
+            self.charge(1)?;
+            if n.op() == Op::CallExpression && n.child(0).named("store") {
+                self.invalidate_write(n, Some(env));
+                if Rc::ptr_eq(self.main, n.program) {
+                    self.writes.insert(n.index);
+                }
+            }
+            pending.extend(n.children());
+        }
+        Ok(())
     }
     pub fn charge(&mut self, n: usize) -> Result<()> {
         self.remaining = self.remaining.checked_sub(n).ok_or(Stop::Limit)?;
@@ -149,8 +194,8 @@ impl<'a> Evaluation<'a> {
         use Value::*;
         let s = match v {
             Array(list) => return self.join(list, ","),
-            Object(_) | Function(_) | Tool(_) => "[object Object]".to_owned(),
-            Unknown | Pattern(_) => return Err(Stop::Limit),
+            Object(..) | Function(_) | Tool(..) => "[object Object]".to_owned(),
+            Unknown | Pattern(_) | SessionRef(_) => return Err(Stop::Limit),
             Null => "null".to_owned(),
             Undefined => "undefined".to_owned(),
             Text(t) => t.to_string(),
@@ -242,6 +287,7 @@ impl<'a> Evaluation<'a> {
             LogicalExpression => {
                 let left = self.eval(n.child(0), env)?;
                 if left.unknown() {
+                    self.uncertain_writes(n.child(1), env)?;
                     return Ok(Unknown);
                 }
                 let next = match n.word() {
@@ -279,6 +325,8 @@ impl<'a> Evaluation<'a> {
             ConditionalExpression => {
                 let test = self.eval(n.child(0), env)?;
                 if test.unknown() {
+                    self.uncertain_writes(n.child(1), env)?;
+                    self.uncertain_writes(n.child(2), env)?;
                     Unknown
                 } else {
                     self.eval(n.child(if test.truthy() { 1 } else { 2 }), env)?
@@ -287,9 +335,11 @@ impl<'a> Evaluation<'a> {
             MemberExpression => self.member(n, env)?,
             ArrowFunctionExpression | FunctionExpression => self.function(n, env)?,
             CallExpression => self.call(n, env)?,
-            AwaitExpression | ChainExpression | ParenthesizedExpression => {
-                self.eval(n.child(0), env)?
-            }
+            AwaitExpression => match self.eval(n.child(0), env)? {
+                Tool(i, _) => Tool(i, true),
+                other => other,
+            },
+            ChainExpression | ParenthesizedExpression => self.eval(n.child(0), env)?,
             SequenceExpression => {
                 let mut last = Undefined;
                 for item in n.children() {
@@ -310,15 +360,17 @@ impl<'a> Evaluation<'a> {
 
     fn object(&mut self, n: Expr<'_>, env: &mut Scope) -> Result<Value> {
         let mut fields = Fields::new();
+        let mut open = false;
         for p in n.children() {
             if p.op() == Op::SpreadElement {
-                if let Value::Object(spread) = self.eval(p.child(0), env)? {
-                    self.charge(spread.len())?;
-                    for (k, v) in spread.iter() {
-                        if !blocked(k) {
-                            fields.insert(k.clone(), v.clone());
-                        }
-                    }
+                let spread = self.eval(p.child(0), env)?;
+                if spread.unknown() || matches!(spread, Value::Tool(..) | Value::Object(_, true)) {
+                    fields.clear();
+                    open = true;
+                }
+                if let Value::Object(entries, _) = spread {
+                    self.charge(entries.len())?;
+                    fields.extend(entries.iter().map(|(k, v)| (k.clone(), v.clone())));
                 }
                 continue;
             }
@@ -340,13 +392,17 @@ impl<'a> Evaluation<'a> {
             let key = match key {
                 Value::Text(k) => k,
                 Value::Number(n) => Rc::from(number_text(n)),
-                _ => continue,
+                _ => {
+                    fields.clear();
+                    open = true;
+                    continue;
+                }
             };
             if !blocked(&key) {
                 fields.insert(key, self.eval(p.child(1), env)?);
             }
         }
-        Ok(Value::object(fields))
+        Ok(Value::object(fields, open))
     }
 
     fn template(&mut self, n: Expr<'_>, env: &mut Scope) -> Result<Value> {
@@ -377,7 +433,7 @@ impl<'a> Evaluation<'a> {
                         self.charge(units(&p))?;
                         s.push_str(&p)
                     }
-                    Value::Unknown => s.push('\0'),
+                    Value::Unknown | Value::SessionRef(_) => s.push('\0'),
                     v => s.push_str(&self.print(&v)?),
                 }
             }
@@ -448,7 +504,7 @@ impl Evaluation<'_> {
                 }
                 out.push(']');
             }
-            Value::Object(m) => {
+            Value::Object(m, _) => {
                 out.push('{');
                 let mut first = true;
                 for (k, v) in m.iter() {
@@ -519,7 +575,7 @@ impl Evaluation<'_> {
                         path.pop();
                     }
                 }
-                Value::Object(m) => {
+                Value::Object(m, _) => {
                     for (k, c) in m.iter() {
                         self.charge(units(k))?;
                         path.push(Json::from(k.as_ref()));

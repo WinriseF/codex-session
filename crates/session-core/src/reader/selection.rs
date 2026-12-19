@@ -85,6 +85,9 @@ impl Scope {
                     | "wallTimeSeconds"
                     | "exit_code"
                     | "exitCode"
+                    | "success"
+                    | "is_error"
+                    | "isError"
                     | "status"
                     | "text"
                     | "output"
@@ -120,6 +123,14 @@ impl Scope {
                         | "wall_time_seconds"
                         | "wallTimeSeconds"
                         | "cell_id"
+                        | "cellId"
+                        | "sessionId"
+                        | "is_error"
+                        | "isError"
+                        | "success"
+                        | "exit_code"
+                        | "exitCode"
+                        | "status"
                 )
                 .or_else(|| self.select(key, Selection::Combined)),
                 _ => keys!(
@@ -293,12 +304,23 @@ impl FieldValue {
             _ => None,
         }
     }
+    pub fn as_bool(&self) -> Option<bool> {
+        if let Self::Scalar(v) = self {
+            v.as_bool()
+        } else {
+            None
+        }
+    }
+    pub fn as_number(&self) -> Option<f64> {
+        if let Self::Scalar(v) = self {
+            v.as_f64()
+        } else {
+            None
+        }
+    }
     // Match nonnegative JS safe integers, including JSON forms like 1.0 and 1e2.
     pub fn as_counter(&self) -> Option<u64> {
-        let Self::Scalar(value) = self else {
-            return None;
-        };
-        let n = value.as_f64()?;
+        let n = self.as_number()?;
         ((0.0..=crate::MAX_SAFE as f64).contains(&n) && n.fract() == 0.0).then_some(n as u64)
     }
     pub fn is_object(&self) -> bool {

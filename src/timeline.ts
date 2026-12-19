@@ -67,25 +67,50 @@ export interface TimelineImport {
 export interface TimelineMetrics extends Omit<Native.TimelineMetrics, 'daily'> {
   daily: Omit<Native.TimelineBucket, 'lastUsedAt'>[]
 }
-const object = (v: unknown): Record<string, unknown> =>
-  v && typeof v === 'object' ? (v as Record<string, unknown>) : {}
 function instant(s?: string) {
   const n = s ? Date.parse(s) : NaN
   return Number.isFinite(n) ? n : undefined
 }
+// Custom decoders may supply cyclic objects. Inspect only ID fields and
+// keep the same distinction between absent and unusable IDs as Rust.
 function identifier(obj: Record<string, unknown>, key: 'session' | 'cell') {
-  const id = obj[key + '_id'] ?? obj[key + 'Id']
-  if ((typeof id === 'string' && id) || typeof id === 'number') return key + ':' + id
-}
-function handle(value: unknown) {
-  let v = value
-  if (typeof value === 'string' && value.trimStart().startsWith('{')) {
-    try {
-      v = JSON.parse(value)
-    } catch {}
+  const first = obj[key + '_id'],
+    other = obj[key + 'Id']
+  if (first === undefined && other === undefined) return
+  function valid(value: unknown) {
+    if (typeof value === 'string') return value.trim() && value !== 'null' && value !== 'undefined'
+    return Number.isSafeInteger(value)
   }
-  const obj = object(v)
-  return identifier(obj, 'session') ?? identifier(obj, 'cell')
+  const id = first ?? other
+  if (id == null) return null
+  if (!valid(id) || (first != null && other != null && (!valid(other) || String(first) !== String(other))))
+    return ''
+  return key + ':' + id
+}
+function handle(name: string, value: unknown) {
+  if (value === undefined) return
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(value)
+    } catch {
+      return ''
+    }
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return ''
+  const obj = value as Record<string, unknown>
+  const session = identifier(obj, 'session'),
+    cell = identifier(obj, 'cell')
+  if (session == null && cell == null) return session === undefined && cell === undefined ? undefined : ''
+  if (session == null) return cell
+  if (cell == null) return session
+  if (!session || !cell) return ''
+  const leaf = name
+    .trim()
+    .toLowerCase()
+    .split(/[.:/]|__/)
+    .filter(Boolean)
+    .at(-1)
+  return leaf === 'wait' ? cell : leaf === 'write_stdin' ? session : ''
 }
 type HostRow = {
   timestamp?: string
@@ -193,9 +218,19 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
       .filter((e) => e.kind === 'function')
       .map((e) => e.name)
   )
-  if ((!exports.has('timeline_v1') && !exports.has('timeline_v2')) || !exports.has('begin_events'))
+  // A partial upgrade must not silently drain plain steps without attaching
+  // them to the activity log. Older readers use the complete legacy path.
+  const native = exports.has('configure_activity_v2')
+  const required = native
+    ? ['begin_activity_v1', 'next_activity_steps_v1', 'timeline_v2']
+    : ['begin_events', 'begin_v2']
+  if (native && (Decoder || detail)) required.push('exec_v1')
+  if (
+    (!exports.has('timeline_v1') && !exports.has('timeline_v2')) ||
+    required.some((name) => !exports.has(name))
+  )
     throw new SessionError('WASM_INIT')
-  const legacyModule = !exports.has('configure_activity_v2') ? await loadModule({}) : undefined
+  const legacyModule = native ? undefined : await loadModule({})
   let store: ReturnType<typeof bind> | undefined = bind(module, {}, 'database')
   const life = new AbortController()
   function command<T>(message: unknown): T {
@@ -250,7 +285,7 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
         if (decoder) decoder.project(input, exec)
         else if (options.decodeExec) {
           const batch = options.decodeExec(input, call ?? String(exec))
-          if (batch.length) calls = batch.map((c) => [c.name, handle(c.input)])
+          if (batch.length) calls = batch.map((c) => [c.name, handle(c.name, c.input)])
         }
       }
       patches.push(calls ? [at, calls] : [at])

@@ -73,8 +73,8 @@ impl ActivityReader<'_> {
                 if self.tools == Tools::Static
                     && let (Some(seq), Some(source)) = (row["exec"].as_u64(), row["input"].as_str())
                 {
-                    let execution = decoder.native(source, false, false)?;
                     let seq = u32::try_from(seq).map_err(|_| codex_session_core::Error::Limit)?;
+                    let execution = decoder.native_at(source, false, false, seq)?;
                     log.attach(seq, |e| e.execution(&execution))?;
                 }
                 let at = row["start"]

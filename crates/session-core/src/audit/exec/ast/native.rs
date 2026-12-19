@@ -301,6 +301,16 @@ impl Decoder {
         diagnostics: bool,
         provisional: bool,
     ) -> Result<Execution, Error> {
+        self.native_at(source, diagnostics, provisional, 0)
+    }
+
+    pub fn native_at(
+        &mut self,
+        source: &str,
+        diagnostics: bool,
+        provisional: bool,
+        sequence: u32,
+    ) -> Result<Execution, Error> {
         let mut request = match syntax(source, false) {
             Ok(tree) => Request::Begin(source.to_owned(), tree, diagnostics, provisional),
             Err(code) => {
@@ -311,7 +321,7 @@ impl Decoder {
             }
         };
         loop {
-            match self.request(request)? {
+            match self.request_at(request, sequence)? {
                 Reply::Done(exec) => return Ok(exec),
                 Reply::Parse { parse } => {
                     request = Request::Helper(syntax(&format!("({parse}\n)"), true).ok())

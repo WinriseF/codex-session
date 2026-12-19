@@ -255,24 +255,22 @@ impl Bridge {
                 analyzer.push(bytes)?;
                 if last {
                     let mut summary = analyzer.finish()?;
-                    if let Some(task) = &mut self.detail {
-                        task.headers(&mut summary.events)?;
-                        task.journal()?.overview(&summary);
-                    }
                     self.log
                         .append(std::mem::take(&mut summary.activity_events), false)?;
+                    if let Some(task) = &mut self.detail {
+                        task.process(&mut self.log, bytes, false, &mut summary.events)?;
+                        task.journal()?.overview(&summary);
+                    }
                     self.write_summary(summary);
                     None
                 } else {
                     let mut events = analyzer.take_events();
-                    if let Some(task) = &mut self.detail
-                        && !events.is_empty()
-                    {
-                        task.headers(&mut events)?;
-                    }
                     let activity = analyzer.take_activity();
                     if !activity.is_empty() {
                         self.log.append(activity, false)?;
+                    }
+                    if let Some(task) = &mut self.detail {
+                        task.process(&mut self.log, bytes, analyzer.history_page(), &mut events)?;
                     }
                     if !events.is_empty() {
                         write_json(&mut self.output, &events);
@@ -288,11 +286,6 @@ impl Bridge {
 #[unsafe(no_mangle)]
 pub extern "C" fn feed(len: usize, last: bool) -> i32 {
     respond(|b| b.process(len, last))
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn history_page_v1() -> bool {
-    BRIDGE.with_borrow(|b| matches!(&b.task,Some(Mode::Summary(a)) if a.history_page()))
 }
 
 // Unlike a final feed, this keeps the live analyzer and partial line intact.

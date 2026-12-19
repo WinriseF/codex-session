@@ -1556,3 +1556,33 @@ test('native exec evidence distinguishes missing leaves, stored inputs and faili
     ['/repo/src/a.ts']
   )
 })
+
+test('detail resumes nonliteral scripts in order and preserves source key order across split CRLF', async () => {
+  const batch = (call_id, input) => item('custom_tool_call', { name: 'exec', call_id, input })
+  const stamps = ['Thu, 01 Jan 2026 00:00:01 GMT', 'Thu, 01 Jan 2026 00:00:03 GMT']
+  const records = [
+    context,
+    batch('a', "store('f', 's=>tools.exec_command({cmd:s})')"),
+    result('a', 'done'),
+    { ...batch('b', "const r=await eval(load('f'))('echo x'); text(r.session_id)"), timestamp: stamps[0] },
+    {
+      ...item('custom_tool_call_output', { call_id: 'b', output: 'Script completed\n42' }),
+      timestamp: stamps[1]
+    },
+    batch('c', 'const id=40+2; await tools.write_stdin({session_id:id})'),
+    result('c', { exit_code: 0 }),
+    step
+  ]
+  const data = Buffer.from('\uFEFF' + records.map((r) => JSON.stringify(r)).join('\r\n\n'))
+  const detail = (input) => analyzeDetail(input, { shell: false })
+  const expected = await detail(data)
+  assert.equal(expected.coverage.unlinkedContinuations, 0)
+  assert.equal(expected.result.processes[0].command, 'echo x')
+  assert.deepEqual(Object.keys(expected.result.processes[0].sourceRefs[0]), ['line', 'byteStart', 'byteEnd'])
+  for (const width of [1, 13, 59, 255]) {
+    async function* parts() {
+      for (let p = 0; p < data.length; p += width) yield data.subarray(p, p + width)
+    }
+    assert.deepEqual(await detail(parts()), expected)
+  }
+})

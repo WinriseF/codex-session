@@ -5,7 +5,9 @@ pub(crate) mod project;
 mod render;
 mod steps;
 use steps::Sample;
+mod stream;
 mod trace;
+pub use stream::{Script, Stream};
 
 use super::{Row, Status, command, continuation};
 use crate::{
@@ -152,7 +154,7 @@ impl Journal {
     }
     // Consume the very same location and event projection used by the
     // timeline before releasing the WASM input page.
-    pub fn headers(&mut self, headers: &mut [Header]) -> Result<(), Error> {
+    fn headers(&mut self, headers: &mut [Header]) -> Result<(), Error> {
         if !self.bodies.is_empty() || self.pending.is_some() {
             return Err(Error::Limit);
         }
@@ -216,7 +218,13 @@ impl Journal {
             self.rows.push(Entry {
                 line,
                 timestamp: text(&h["timestamp"]),
-                at: None,
+                at: if body {
+                    h["timestamp"]
+                        .as_str()
+                        .and_then(crate::timeline::calendar::instant)
+                } else {
+                    None
+                },
                 duration: h["duration"].as_f64(),
                 turn: text(&fields["turn_id"]),
                 scope: None,
@@ -236,16 +244,15 @@ impl Journal {
         Ok(())
     }
 
-    pub fn body(&mut self, seq: Row, source: &str, at: f64) -> Result<Option<Hint>, Error> {
+    fn body(&mut self, seq: Row, source: &str, omit_images: bool) -> Result<Option<Hint>, Error> {
         if self.pending.is_some()
             || self.bodies.pop_front() != Some(seq)
             || source.len() > self.limit
         {
             return Err(Error::Limit);
         }
-        let doc = Value::parse(source).ok_or(Error::Limit)?;
+        let doc = Value::project(source, omit_images).ok_or(Error::Limit)?;
         let row = &mut self.rows[seq as usize - 1];
-        row.at = at.is_finite().then_some(at as i64);
         let p = &doc["payload"];
         let sub = p["type"].text().unwrap_or_default();
         // A metadata field over the timeline budget leaves an intact,

@@ -3,7 +3,6 @@ import {
   SessionError,
   type ErrorCode,
   type IndexRecord,
-  type Location,
   type Options,
   type Step,
   type Inspection,
@@ -25,7 +24,6 @@ interface Binding {
   media_page_v1?(len: number, first: number): number
   media_v1?(len: number, first: number, last: number, images: number): number
   directory_page_v1?(token: number, len: number): number
-  detail_body_v1?(len: number, first: number, last: number, seq: number, at: number): number
   audit_v1?: PageWriter
   exec_v1?(len: number, first: number, last: number, seq: number): number
   record_v1?(len: number, first: number, last: number, mode: number, seq: number, size: number): number
@@ -35,7 +33,6 @@ interface Binding {
   begin_trace?(len: number, max: number): number
   fingerprint_v1?(len: number): bigint
   begin_headers_v3?(compaction: number): number
-  history_page_v1?(): number
   legacy_page_v1?(len: number, first: number, last: number, flags: number): number
   literal_calls_v1?(len: number): number
   configure_activity_v2?(literals: number): void
@@ -200,14 +197,11 @@ export function limits({ maxSamples, maxDiagnostics }: Pick<Options, 'maxSamples
 }
 
 type DetailRow = {
-  source: Location
-  kind: string | null
-  timestamp?: string | null
-  diagnostic?: IndexRecord['diagnostic']
+  source: [number, number, number]
   activity?: boolean
-  body?: boolean
-  payload?: { type?: string }
-  sub?: string | null
+  missing?: boolean
+  timestamp?: string
+  script?: { id: string; sequence: number; source: string }
 }
 
 export type DetailJob = {
@@ -215,7 +209,7 @@ export type DetailJob = {
   connect(engine: ReturnType<typeof bind>): void
   completed?: ReturnType<typeof bind>
 }
-export type DetailPage = (data: Uint8Array | undefined, rows: DetailRow[], historyPage?: boolean) => void
+export type DetailPage = (data: Uint8Array | undefined, rows: DetailRow[]) => void
 export function bind(
   module: WebAssembly.Module,
   options: Options,
@@ -304,8 +298,8 @@ export function bind(
     if (mode === 'events' && length >= 0) {
       function emit(rows: DetailRow[]) {
         // Register physical rows before the event adapter attaches timing by sequence.
-        detail?.(data, rows, !!data && !length && !!wasm.history_page_v1?.())
-        for (const row of rows) if (row.activity || !detail || Object.hasOwn(row, 'payload')) onEvent!(row)
+        detail?.(data, rows)
+        for (const row of rows) if (!detail || row.activity) onEvent!(row)
       }
       if (data) {
         if (legacy) {
@@ -405,11 +399,6 @@ export function bind(
       start += page.length
     }
   }
-  function detailBody<T>(data: Uint8Array, sequence: number, at = NaN) {
-    const entry = wasm.detail_body_v1
-    if (!entry) throw new SessionError('WASM_INIT')
-    return binary<T>(data, (len, first, last) => entry(len, first, last, sequence, at))
-  }
   const records = {
     scan: 1,
     process: 2,
@@ -488,7 +477,6 @@ export function bind(
     command,
     timeline,
     audit,
-    detailBody,
     directoryPage,
     legacyPage<T>(data: Uint8Array, flags: number) {
       const entry = wasm.legacy_page_v1

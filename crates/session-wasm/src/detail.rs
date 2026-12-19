@@ -1,11 +1,12 @@
 //! Stateful detail task on the same instance as the timeline reader.
 //! Headers are registered before any selected bodies for the current page.
-use super::{respond, write_json};
+use super::write_json;
+use codex_session_core::timeline::activity::Log;
 use codex_session_core::{
     Error,
     audit::{
         files::evidence::{Collector, Shell},
-        tools::detail::{Journal, Report},
+        tools::detail::{Journal, Report, Stream},
     },
 };
 use serde::Deserialize;
@@ -15,6 +16,8 @@ use serde_json::Value;
 #[serde(rename_all = "camelCase")]
 pub(super) enum Command {
     Start(usize),
+    Next,
+    Times(Vec<(u32, i64)>),
     Finish(u32),
     Page,
     Shell(Vec<Shell>),
@@ -22,33 +25,41 @@ pub(super) enum Command {
 }
 
 pub(super) struct Task {
-    journal: Option<Journal>,
+    stream: Option<Stream>,
     report: Option<Report>,
     files: Option<Collector>,
-    pending: Vec<u8>,
-    max: usize,
 }
 
 pub(super) fn command(
     task: &mut Option<Box<Task>>,
+    log: &mut Log,
     cmd: Command,
     out: &mut Vec<u8>,
 ) -> Result<(), Error> {
     if let Command::Start(max) = cmd {
         *task = Some(Box::new(Task {
-            journal: Some(Journal::new(max)?),
+            stream: Some(Stream::new(max)?),
             report: None,
             files: None,
-            pending: Vec::new(),
-            max,
         }));
         return Ok(());
     }
     let t = task.as_mut().ok_or(Error::Limit)?;
     match cmd {
         Command::Start(_) => unreachable!(),
+        Command::Next => {
+            if let Some(script) = t.stream()?.resume(log)? {
+                write_json(out, &script);
+            }
+        }
+        Command::Times(times) => {
+            let journal = t.journal()?;
+            for (seq, at) in times {
+                journal.fallback_time(seq, at)?;
+            }
+        }
         Command::Finish(count) => {
-            let journal = t.journal.take().ok_or(Error::Limit)?;
+            let journal = t.stream.take().ok_or(Error::Limit)?.finish()?;
             let (report, summary, files) = journal.finish(count)?;
             t.report = Some(report);
             t.files = Some(files);
@@ -70,55 +81,44 @@ pub(super) fn command(
     Ok(())
 }
 impl Task {
+    fn stream(&mut self) -> Result<&mut Stream, Error> {
+        self.stream.as_mut().ok_or(Error::Limit)
+    }
     pub fn journal(&mut self) -> Result<&mut Journal, Error> {
-        self.journal.as_mut().ok_or(Error::Limit)
+        Ok(self.stream()?.journal())
     }
 
-    pub fn headers(&mut self, rows: &mut [Value]) -> Result<(), Error> {
-        self.journal()?.headers(rows)
-    }
-}
-
-// Source bodies use their original one-based ID. Process evidence stays
-// on this instance; only non-literal scripts require syntax from the host.
-#[unsafe(no_mangle)]
-pub extern "C" fn detail_body_v1(len: usize, first: bool, last: bool, seq: u32, at: f64) -> i32 {
-    respond(|b| {
-        let t = b.detail.as_deref_mut().ok_or(Error::Limit)?;
-        let part = b.input.get(..len).ok_or(Error::Limit)?;
-        let assembled;
-        let bytes = if first && last {
-            part
-        } else {
-            if first {
-                t.pending.clear()
-            }
-            if t.pending.len() + part.len() > t.max {
-                return Err(Error::Limit);
-            }
-            t.pending.extend_from_slice(part);
-            if !last {
-                return Ok(());
-            }
-            assembled = std::mem::take(&mut t.pending);
-            &assembled
-        };
-        let source = std::str::from_utf8(bytes).map_err(|_| Error::Limit)?;
-        let journal = t.journal()?;
-        if let Some(hint) = journal.body(seq, source, at)? {
-            if let Some(script) = hint.exec {
-                write_json(&mut b.output, &script);
-            } else {
-                b.log.attach(seq, |event| {
-                    if let Some(id) = hint.session_id {
-                        event.process_id(id)
-                    }
-                    if !hint.native.is_empty() {
-                        event.literal(hint.native)
-                    }
-                })?;
-            }
+    pub fn process(
+        &mut self,
+        log: &mut Log,
+        bytes: &[u8],
+        history: bool,
+        rows: &mut [Value],
+    ) -> Result<(), Error> {
+        let script = self.stream()?.push(log, bytes, history, rows)?;
+        // Drop reader-only fields. The JS object referenced by the result
+        // has just the physical line and its two original byte offsets.
+        for row in rows.iter_mut() {
+            let fields = row.as_object_mut().ok_or(Error::Limit)?;
+            let source = fields.get_mut("source").ok_or(Error::Limit)?;
+            *source = Value::Array(vec![
+                source["line"].take(),
+                source["byteStart"].take(),
+                source["byteEnd"].take(),
+            ]);
+            let activity = fields.contains_key("activity");
+            let stamp = activity || fields.contains_key("missing");
+            fields.retain(|key, _| match key.as_str() {
+                "source" | "activity" | "missing" => true,
+                "timestamp" => stamp,
+                "start" => activity,
+                _ => false,
+            });
+        }
+        if let Some(script) = script {
+            rows.first_mut().ok_or(Error::Limit)?["script"] =
+                serde_json::to_value(script).map_err(|_| Error::Limit)?;
         }
         Ok(())
-    })
+    }
 }

@@ -4,6 +4,7 @@ pub mod command;
 pub(crate) mod document;
 pub mod exec;
 pub mod files;
+mod fragments;
 pub mod pricing;
 pub(crate) mod results;
 pub mod search;

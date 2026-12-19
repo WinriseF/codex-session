@@ -73,8 +73,12 @@ pub(crate) fn array_index(key: &str) -> u32 {
 
 impl<'s> Value<'s> {
     pub fn parse(s: &'s str) -> Option<Self> {
+        Self::project(s, false)
+    }
+    pub(crate) fn project(s: &'s str, omit_images: bool) -> Option<Self> {
         let mut parser = Parser {
             rest: s,
+            omit_images,
             remaining: 2_000_000,
         };
         let value = parser.value(0)?;
@@ -316,6 +320,7 @@ pub(crate) fn attachments(p: &Value<'_>) -> usize {
 struct Parser<'s> {
     rest: &'s str,
     remaining: usize,
+    omit_images: bool,
 }
 
 impl<'s> Parser<'s> {
@@ -424,7 +429,19 @@ impl<'s> Parser<'s> {
                         if !self.take(":") {
                             return None;
                         }
-                        fields.insert(key, self.value(depth + 1)?);
+                        let mut value = self.value(depth + 1)?;
+                        // Display-only projection. Only drop an unescaped
+                        // data URL in an unescaped image_url field. Edits
+                        // and source inspections always parse the full value.
+                        if self.omit_images
+                            && matches!(key, Cow::Borrowed("image_url"))
+                            && let Value::Text(Cow::Borrowed(s)) = &value
+                            && s.len() >= 4096
+                            && s.starts_with("data:image/")
+                        {
+                            value = Value::Text(Cow::Borrowed(""));
+                        }
+                        fields.insert(key, value);
                         self.ws();
                         if self.take("}") {
                             break;

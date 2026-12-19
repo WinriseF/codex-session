@@ -166,7 +166,9 @@ pub extern "C" fn audit_v1(len: usize, first: bool, last: bool) -> i32 {
                     }
                 }
                 Command::Breakdown(size, rows) => write_json(out, &archive::breakdown(size, rows)?),
-                Command::Detail(cmd) => super::detail::command(&mut bridge.detail, cmd, out)?,
+                Command::Detail(cmd) => {
+                    super::detail::command(&mut bridge.detail, &mut bridge.log, cmd, out)?
+                }
                 Command::Shell(request) => write_json(out, &state.shell.request(request)?),
                 Command::Dialects(rows) => state.dialects.extend(rows)?,
                 Command::ShellPlan => {

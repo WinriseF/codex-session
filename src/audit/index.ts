@@ -89,14 +89,11 @@ async function readDetail(input: Input, options: StreamOptions, parts?: Blob[]) 
     limit(options.maxDecodedBytes ?? Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER),
     limit(source.maxDecodedBytes ?? Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER)
   )
-  const { refs, restored, job, release } = detailCollector(options.maxRecordBytes, parts)
+  const { refs, restored, job } = detailCollector(options.maxRecordBytes, parts)
   const db = await openTimeline({}, job)
   const analysis = await db
     .analyze({ ...source, maxDecodedBytes }, { signal, onProgress, maxDiagnostics: 1024 })
-    .finally(() => {
-      release()
-      db.dispose()
-    })
+    .finally(() => db.dispose())
   const size = analysis.sizeBytes
   const file = source.input instanceof File ? source.input : undefined
   if (!job.completed) throw new SessionError('WASM_RUNTIME')

@@ -8,7 +8,7 @@
 - Stream compressed trace searches through one reader and derive collection message indexes from the same validated fields as search. Deploy the matching JavaScript and WASM together.
 - Build timeline events directly from validated Rust fields, retain committed pages across appends and roll back provisional evidence. Read command arguments for file evidence in Rust.
 - Move static exec expansion, lexical bindings, stored helpers and process alias detection into Rust. Acorn supplies syntax for scripts outside the literal subset. Keep custom decoding policies and UTF-16 ranges.
-- Project selected detail rows, interpret tool output, link trace events and assemble file evidence in Rust. Reuse the timeline instance and return linked objects in pages.
+- Project selected detail rows, interpret tool output, link trace events and assemble file evidence in Rust. Read bodies directly on the timeline instance, join split rows in Rust and return linked objects in pages.
 - Select shell dialects, resolve nested command context, generate labels and recover incomplete scripts in Rust. Keep Tree-sitter language loading optional.
 - Scan and rewrite archive records in Rust using original numeric tokens and stable attachment indices. End bounded previews on complete Unicode characters.
 - Run conversation paging, trace field projection and directory matching in Rust. Preserve independent cancellation and the existing optional search budget. Conversation pages load the bundled WASM on first iteration.

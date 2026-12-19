@@ -43,6 +43,10 @@ struct Pair {
 
 #[derive(Default)]
 struct State {
+    // A collection search can consume normalized fields page by page.
+    // No source or partial index is retained by the reader.
+    messages_only: bool,
+    projected: Vec<(u64, String)>,
     query: String,
     max_matches: usize,
     report: Report,
@@ -113,13 +117,24 @@ impl State {
         if let Some((role, v)) = message {
             if let Some(text) = v.as_str().or_else(|| v["text"].as_str())
                 && !text.is_empty()
-                && (self.query.is_empty() || text.to_lowercase().contains(&self.query))
             {
+                if self.messages_only || !self.query.is_empty() {
+                    let lower = text.to_lowercase();
+                    let matched = lower.contains(&self.query);
+                    if self.messages_only {
+                        self.projected.push((loc.line, lower));
+                    }
+                    if !matched {
+                        return Ok(());
+                    }
+                }
                 self.report.matching_messages += 1;
                 if self.report.messages.len() < self.max_matches {
                     self.report.messages.push(Message { source: loc, role })
                 }
             }
+        } else if self.messages_only {
+            return Ok(());
         } else if kind == (Some("event_msg"), Some("patch_apply_end")) && outcome(p) == Some(true) {
             if let Some(paths) = p["changes"]["changes"].as_object() {
                 for (path, op) in paths {
@@ -208,6 +223,14 @@ impl Trace {
             },
         })
     }
+    pub fn project_messages(&mut self) {
+        self.state.messages_only = true;
+    }
+
+    pub fn take_messages(&mut self) -> Vec<(u64, String)> {
+        std::mem::take(&mut self.state.projected)
+    }
+
     pub fn push(&mut self, bytes: &[u8]) -> Result<(), Error> {
         if self.reader.bytes_read() + bytes.len() as u64 > MAX_SAFE {
             return Err(Error::Overflow);
@@ -220,11 +243,19 @@ impl Trace {
         });
         status
     }
-    pub fn finish(mut self) -> Result<Report, Error> {
+    pub fn finish(self) -> Result<Report, Error> {
+        self.finish_with_messages(|_| {})
+    }
+
+    pub fn finish_with_messages(
+        mut self,
+        emit: impl FnOnce(Vec<(u64, String)>),
+    ) -> Result<Report, Error> {
         let mut status = Ok(());
         self.state.report.bytes_read = self.reader.bytes_read();
         self.reader.finish(|r| status = self.state.observe(r));
         status?;
+        emit(self.state.projected);
         let mut report = self.state.report;
         for pair in self.state.calls.into_values() {
             if !pair.ambiguous

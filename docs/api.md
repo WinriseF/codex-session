@@ -314,6 +314,8 @@ console.log(report.messages[0].source.line)
 
 从 `@winrisef/codex-session/audit` 导入。该 ESM 入口使用顶层 await 编译本地 session.wasm，适用于 Node 24 和桌面浏览器模块 Worker。主入口不会主动导入详情模块。静态部署使用 `./sdk/audit/index.js`。大文件优先在 Worker 中调用流式入口。
 
+若主线程在创建 Worker 后立即发送文件，请先在 Worker 中同步注册 `onmessage`，再在处理函数中动态导入 `/audit`。静态导入该模块时，主线程应等待 Worker 完成初始化并发出就绪消息。这样可避免首次消息在顶层 await 期间到达而丢失。
+
 ```js
 import { createReadStream } from 'node:fs'
 import { analyzeDetail } from '@winrisef/codex-session/audit'
@@ -332,7 +334,7 @@ console.log(result.tokenUsage.total.total, result.trajectory.length, coverage)
 
 ### 详情搜索
 
-使用 `/audit` 的 `searchTrace(snapshot, query, signal?)` 做一次搜索，返回命中行号。需要反复输入关键词时，调用 `await createTraceIndex(snapshot, { signal, maxBytes })`。两者按可展示字段分别做 Unicode 小写字面匹配，跳过推理和替换历史。同一行只命中一次，关键词可以跨输入页，不能跨字段。
+使用 `/audit` 的 `searchTrace(input, query, signal?)` 做一次搜索，返回命中行号。输入接受快照、带压缩扩展名的 File 或显式标明压缩方式的流。已有解压字节流可继续调用 `searchCompressed(chunks, query, signal?, batchBytes?)`，保留第四个参数以兼容既有调用，读取器自行分页。需要反复输入关键词时，调用 `await createTraceIndex(snapshot, { signal, maxBytes })`。两者按可展示字段分别做 Unicode 小写字面匹配，跳过推理和替换历史。同一行只命中一次，关键词可以跨输入页，不能跨字段。
 
 ```ts
 import { createTraceIndex } from '@winrisef/codex-session/audit'

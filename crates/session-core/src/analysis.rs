@@ -293,6 +293,12 @@ impl Analyzer {
         analyzer
     }
 
+    /// True only when the complete last input page was plain ASCII in
+    /// replacement history. Original offsets and syntax checks still apply.
+    pub fn history_page(&self) -> bool {
+        self.reader.history_page()
+    }
+
     pub fn take_events(&mut self) -> Vec<serde_json::Value> {
         self.state
             .analysis

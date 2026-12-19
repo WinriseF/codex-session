@@ -478,6 +478,7 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
     const events: string[] = []
     // One-shot readers own the staging instance. Live tails must still be
     // able to undo the last provisional record and replay earlier evidence.
+    const nativeSteps = exports.has('next_activity_steps_v1')
     const stage = !live && exports.has('timeline_v2')
     let staged = 0
     let decoder = Decoder && new Decoder(false)
@@ -570,7 +571,7 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
             throw new SessionError('WASM_RUNTIME')
           if (opts.sourceId !== undefined) summary.sourceId = opts.sourceId
           const steps = summary.tokenUsage.steps
-          for (let page = reader.nextSteps(); page; page = reader.nextSteps()) {
+          for (let page = reader.nextSteps(); page; page = reader.nextSteps(page)) {
             steps.push(...page)
             if (scheduler.due()) {
               await scheduler.pause()
@@ -579,17 +580,19 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
           }
           callbacks.onProgress?.(summary.bytesRead)
           check(signal)
-          const samples = steps.map((s) => ({
-            sequence: s.sourceRef.sequence,
-            turn: s.turnId,
-            at: instant(s.timestamp ?? undefined),
-            cwd: s.cwd,
-            model: s.model,
-            reasoning: s.usage.reasoningOutput,
-            output: s.usage.output
-          }))
+          const samples = nativeSteps
+            ? undefined
+            : steps.map((s) => ({
+                sequence: s.sourceRef.sequence,
+                turn: s.turnId,
+                at: instant(s.timestamp ?? undefined),
+                cwd: s.cwd,
+                model: s.model,
+                reasoning: s.usage.reasoningOutput,
+                output: s.usage.output
+              }))
           if (!store) throw new SessionError('DISPOSED')
-          const analysis = (stage ? reader : store).analyzeEvents<
+          const analysis = (stage || nativeSteps ? reader : store).analyzeEvents<
             Omit<
               TimelineAnalysis,
               'summary' | 'sizeBytes' | 'truncatedFields' | 'execCount' | 'opaqueExecs' | 'partialExecs'

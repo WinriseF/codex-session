@@ -48,13 +48,33 @@ enum Kind {
 #[serde(rename_all = "camelCase")]
 pub struct Sample {
     sequence: u64,
-    turn: Option<String>,
+    turn: Option<std::sync::Arc<str>>,
     at: Option<i64>,
-    cwd: Option<String>,
-    model: Option<String>,
+    cwd: Option<std::sync::Arc<str>>,
+    model: Option<std::sync::Arc<str>>,
     output: u64,
     #[serde(default)]
     reasoning: u64,
+}
+
+impl From<crate::Step> for Sample {
+    fn from(step: crate::Step) -> Self {
+        Self {
+            sequence: step.source_ref.sequence,
+            turn: step.turn_id,
+            cwd: step.cwd,
+            model: step.model,
+            output: step.usage.output,
+            reasoning: step.usage.reasoning_output,
+            at: None,
+        }
+    }
+}
+
+impl Sample {
+    pub fn set_timestamp(&mut self, milliseconds: Option<i64>) {
+        self.at = milliseconds;
+    }
 }
 
 #[derive(Default, Serialize)]
@@ -419,6 +439,16 @@ pub fn analyze(events: Vec<Event>, samples: Vec<Sample>) -> Result<Analysis, Err
 /// Pages are already ordered by source sequence. Keep references stable for
 /// pending out-of-order results without flattening the event storage.
 pub fn analyze_pages(pages: &[Vec<Event>], samples: Vec<Sample>) -> Result<Analysis, Error> {
+    analyze_mode(pages, samples, false)
+}
+
+/// Detail historically falls back to the elapsed interval on recorded
+/// zero-duration turns. Preserve the recorded value in the underlying turn.
+pub fn analyze_mode(
+    pages: &[Vec<Event>],
+    samples: Vec<Sample>,
+    detail: bool,
+) -> Result<Analysis, Error> {
     use Kind::*;
     if pages.iter().map(Vec::len).sum::<usize>() > 250_000 || samples.len() > 100_000 {
         return Err(Error::Limit);
@@ -498,11 +528,15 @@ pub fn analyze_pages(pages: &[Vec<Event>], samples: Vec<Sample>) -> Result<Analy
         let t = &mut turns[i];
         t.request_count += 1;
         t.output_tokens = checked_sum(t.output_tokens, s.output)?;
-        if s.cwd.is_some() {
-            t.cwd = s.cwd.clone()
+        if let Some(value) = s.cwd.as_deref()
+            && t.cwd.as_deref() != Some(value)
+        {
+            t.cwd = Some(value.to_owned())
         }
-        if s.model.is_some() {
-            t.model = s.model.clone()
+        if let Some(value) = s.model.as_deref()
+            && t.model.as_deref() != Some(value)
+        {
+            t.model = Some(value.to_owned())
         }
     }
     for (id, pending) in tools.pending {
@@ -614,7 +648,11 @@ pub fn analyze_pages(pages: &[Vec<Event>], samples: Vec<Sample>) -> Result<Analy
     for t in &turns {
         performance.observe(
             t.first_response_latency_ms,
-            t.duration_ms,
+            if detail && t.duration_ms == Some(0.) {
+                delta(t.start, t.end)
+            } else {
+                t.duration_ms
+            },
             t.output_tokens,
             t.request_count as u64,
         )?;

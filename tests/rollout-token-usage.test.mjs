@@ -66,6 +66,14 @@ describe('上下文压缩用量的模型归属', () => {
       assert.equal(estimateApiCost(result.tokenUsage, 'gpt-5.4'), undefined)
     }
   })
+  it('物理空行和缺少显式回合的响应不作为压缩证据', async () => {
+    const ctx = context('gpt-5.4')
+    const raw = [ctx, response, compact].map((r) => JSON.stringify(r))
+    const data = Buffer.from(raw[0] + '\n' + raw[1] + '\n\n' + raw[2])
+    assert.equal((await analyzeDetail(data)).inferredModels.size, 0)
+    const missing = { ...response, payload: { ...response.payload, turn_id: undefined } }
+    assert.equal((await read([ctx, missing, compact])).inferredModels.size, 0)
+  })
   it('保留明确型号，排除跨回合、冲突、缺失和非相邻证据', async () => {
     const ctx = context('gpt-5.4')
     const recorded = { ...response, payload: { ...response.payload, model: 'gpt-5.4' } }

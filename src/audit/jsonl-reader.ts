@@ -1,4 +1,4 @@
-import { SessionError } from '../types.js'
+import { SessionError, type Input } from '../types.js'
 import { bind, loadModule } from '../wasm.js'
 import { createScheduler, pump } from '../input.js'
 import type { RecordEnvelope } from './record-utils.js'
@@ -36,7 +36,7 @@ export async function assertSource(file: File, expected: string, signal?: AbortS
 
 // Preserve the physical record index for joins even when the body is skipped.
 export async function visitJsonlFile(
-  file: File,
+  file: Input,
   visit: (record: RecordEnvelope) => void,
   progress?: Progress,
   signal?: AbortSignal,
@@ -62,7 +62,7 @@ export async function visitJsonlFile(
   }
   try {
     for await (const _ of pump(
-      { input: file, compression: 'none' },
+      body || !(file instanceof File) ? file : { input: file, compression: 'none' },
       signal ?? new AbortController().signal,
       { feed, capacity: headers.capacity },
       scheduler,
@@ -71,7 +71,10 @@ export async function visitJsonlFile(
       throw new SessionError('WASM_RUNTIME')
     feed()
     notify(scheduler.bytesRead)
-    return { diagnosticCount, sourceFingerprint: body ? undefined : remember(file, headers) }
+    return {
+      diagnosticCount,
+      sourceFingerprint: body || !(file instanceof File) ? undefined : remember(file, headers)
+    }
   } finally {
     sink.release()
   }

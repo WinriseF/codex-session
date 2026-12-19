@@ -28,6 +28,7 @@ enum Command {
     IndexSearch,
     FinishSearch,
     Pricing(pricing::Pricing),
+    Grouping(pricing::Grouping),
     Compaction(u64, Vec<archive::Record>),
     RuleStats,
     Catalog,
@@ -36,6 +37,8 @@ enum Command {
     Breakdown(u64, Vec<archive::Size>),
     ToolPage(Vec<tools::Fact>, Vec<tools::Marker>),
     Tools(Vec<tools::Fact>, Vec<tools::Marker>),
+    Script(command::shell::Script),
+    Recover(String, String),
     Classify(String),
     Subcommand(command::Invocation),
     Tokenize(String, String),
@@ -53,6 +56,7 @@ struct State {
     markers: Vec<tools::Marker>,
     tool_bytes: usize,
     trace: trajectory::Planner,
+    models: trajectory::ModelEvidence,
     trace_bytes: usize,
 }
 thread_local! {static STATE:RefCell<State>=RefCell::new(State::default());}
@@ -87,6 +91,7 @@ pub extern "C" fn audit_v1(len: usize, first: bool, last: bool) -> i32 {
                 Command::FinishSearch => {
                     write_json(out, &state.search.take().ok_or(Error::Limit)?.finish())
                 }
+                Command::Grouping(g) => write_json(out, &g.group()?),
                 Command::Pricing(p) => write_json(out, &p.estimate()),
                 Command::RuleStats => write_json(out, state.scan.stats()),
                 Command::Catalog => write_json(out, &archive::catalog()),
@@ -127,6 +132,8 @@ pub extern "C" fn audit_v1(len: usize, first: bool, last: bool) -> i32 {
                     drop(pages);
                     write_json(out, &graph)
                 }
+                Command::Script(s) => write_json(out, &s.analyze()),
+                Command::Recover(s, d) => write_json(out, &command::shell::recover(&s, &d)),
                 Command::Classify(name) => write_json(out, &command::classify(&name)),
                 Command::Subcommand(inv) => write_json(out, &inv.subcommand()),
                 Command::Tokenize(s, d) => {
@@ -168,28 +175,42 @@ pub extern "C" fn media_text_v1(len: usize) -> bool {
     super::BRIDGE.with_borrow(|b| b.input.get(..len).is_some_and(archive::media_text))
 }
 
-// Private little-endian ABI shared with audit/trajectory.ts. Eight u32
-// words per row, six per output node. All optional indices use MAX for None.
+// Private little-endian ABI shared with audit/trajectory.ts. Twelve u32
+// words per row. Output starts with the hint count and (seq, model)
+// pairs followed by six words per node. All optional indices use MAX for None.
 #[unsafe(no_mangle)]
-pub extern "C" fn trajectory_v1(len: usize, last: bool) -> i32 {
+pub extern "C" fn trajectory_v2(len: usize, last: bool) -> i32 {
     use trajectory::Kind;
     respond(|b| {
         STATE.with_borrow_mut(|s| {
             let input = b.input.get(..len).ok_or(Error::Limit)?;
-            let (rows, extra) = input.as_chunks::<32>();
-            if !extra.is_empty() || s.trace_bytes + len > 64 << 20 {
+            let (rows, extra) = input.as_chunks::<48>();
+            if !extra.is_empty() || s.trace_bytes + len > 96 << 20 {
                 return Err(Error::Limit);
             }
             s.trace_bytes += len;
             let optional = |x| (x != u32::MAX).then_some(x);
             for row in rows {
-                let [seq, tag, id, key, start, count, step, turn] = row
+                let [
+                    seq,
+                    tag,
+                    id,
+                    key,
+                    start,
+                    count,
+                    step,
+                    turn,
+                    lo,
+                    hi,
+                    sample_turn,
+                    model,
+                ] = row
                     .as_chunks::<4>()
                     .0
-                    .first_chunk::<8>()
+                    .first_chunk::<12>()
                     .unwrap()
                     .map(u32::from_le_bytes);
-                let kind = match tag & !0x80 {
+                let kind = match tag & !0x180 {
                     0 => Kind::Other,
                     1 => Kind::Start,
                     2 => Kind::Context,
@@ -202,7 +223,7 @@ pub extern "C" fn trajectory_v1(len: usize, last: bool) -> i32 {
                     9 => Kind::End,
                     _ => return Err(Error::Limit),
                 };
-                s.trace.push(trajectory::Row {
+                let row = trajectory::Row {
                     seq,
                     kind,
                     id: optional(id),
@@ -210,12 +231,29 @@ pub extern "C" fn trajectory_v1(len: usize, last: bool) -> i32 {
                     mirror: tag & 0x80 != 0,
                     tools: (count != 0).then_some((start, count)),
                     step: optional(step).map(|n| (n, optional(turn))),
-                })?;
+                };
+                s.trace.push(row)?;
+                s.models.observe(
+                    &s.trace,
+                    &row,
+                    (hi as u64) << 32 | lo as u64,
+                    optional(sample_turn),
+                    optional(model),
+                    tag & 0x100 != 0,
+                );
             }
             if last {
                 s.trace_bytes = 0;
+                b.output.extend_from_slice(&0u32.to_le_bytes());
+                for (seq, model) in std::mem::take(&mut s.models).finish() {
+                    b.output.extend_from_slice(&seq.to_le_bytes());
+                    b.output.extend_from_slice(&model.to_le_bytes());
+                }
+                let count = ((b.output.len() - 4) / 8) as u32;
+                b.output[..4].copy_from_slice(&count.to_le_bytes());
+                let node_start = b.output.len();
                 for node in std::mem::take(&mut s.trace).finish() {
-                    if b.output.len() >= 24_000_000 {
+                    if b.output.len() - node_start >= 24_000_000 {
                         return Err(Error::Limit);
                     }
                     let fields = [

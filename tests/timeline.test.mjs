@@ -969,3 +969,26 @@ test('disk-backed Node Blob slices are read in the originating isolate', async (
   )
   db.dispose()
 })
+
+test('native step pages keep host dates and provisional snapshots isolated', async () => {
+  const db = await createTimeline()
+  const live = db.follow('paged')
+  try {
+    const rows = Array.from({ length: 1800 }, (_, i) => step(i + 1))
+    rows[4] = rows[4].replace(stamp(5), 'not-a-date')
+    rows[7] = rows[7].replace(stamp(8), '2026-01-01T08:00:00.008+08:00')
+    const data = bytes(context(), ...rows)
+    const first = await live.append(0, data.subarray(0, data.length - 15))
+    assert.equal(first.requests.length, 1799)
+    const result = await live.append(live.bytesRead, data.subarray(-15))
+    assert.deepEqual(result, await db.analyze(data, { sourceId: 'paged' }))
+    assert.equal(result.requests.length, 1800)
+    assert.equal(result.requests[4].spanMs, null)
+    assert.equal(result.requests[7].spanMs, 1)
+    assert.equal(result.requests.at(-1).spanMs, 1)
+    assert.equal(result.performance.outputTokens, 36000)
+  } finally {
+    live.dispose()
+    db.dispose()
+  }
+})

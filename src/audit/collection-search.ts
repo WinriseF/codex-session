@@ -1,6 +1,8 @@
-import { visibleMessage } from './conversation.js'
+import { auditEngine } from './core.js'
+import { createScheduler, pump, decodedViews } from '../input.js'
+import { SessionError } from '../types.js'
 import type { FileAudit } from './types.js'
-import { decodeInput, inspectTrace } from '../index.js'
+import { inspectTrace } from '../index.js'
 import { analyzeDetail } from './index.js'
 import { versionOf } from './collection.js'
 export type SearchMode = 'messages' | 'tools' | 'files' | 'identity'
@@ -115,12 +117,12 @@ function contains(text: Uint8Array, needle: Uint8Array) {
 function collector(budget: number) {
   let index: Index | undefined = { bytes: 128, rows: [], skipped: 0 }
   return {
-    push(line: number, lower: string) {
+    push(line: number, lower: string | Uint8Array) {
       if (!index) return
-      const text = encoder.encode(lower)
+      const text = typeof lower === 'string' ? encoder.encode(lower) : lower
       index.bytes += text.byteLength + 160
       if (index.bytes > budget) index = undefined
-      else index.rows.push({ line, text })
+      else index.rows.push({ line, text: typeof lower === 'string' ? text : text.slice() })
     },
     finish(skipped: number) {
       if (index) index.skipped = skipped
@@ -129,62 +131,8 @@ function collector(budget: number) {
   }
 }
 
-// Pass the very same stream to the SDK. A compacted history can be hundreds
-// of MiB. Keep only bounded candidates, and never retain a decoder page.
-async function* visitLines(
-  chunks: AsyncIterable<Uint8Array>,
-  messages: boolean,
-  visit: (line: number, body: string | undefined) => void
-) {
-  const decoder = new TextDecoder()
-  let line = 0,
-    bytes = 0,
-    text = '',
-    discard = false,
-    checked = false
-  function finish() {
-    visit(++line, discard ? undefined : text)
-    text = ''
-    bytes = 0
-    discard = false
-    checked = false
-  }
-  for await (const chunk of chunks) {
-    let start = 0
-    while (start < chunk.length) {
-      const end = chunk.indexOf(10, start)
-      const part = chunk.subarray(start, end < 0 ? chunk.length : end)
-      bytes += part.length
-      if (!discard) {
-        if (bytes > (messages ? 24 : 1) * MiB) discard = true
-        else if (messages && !checked && bytes > MiB) {
-          // Inspect the prefix once: repeatedly slicing the growing string
-          // would flatten every multi-MiB history at every decoder page.
-          checked = true
-          const prefix = text.slice(0, 8192)
-          const kind = /"type"\s*:\s*"([^"]+)"/.exec(prefix)?.[1]
-          discard =
-            kind === 'compacted' ||
-            kind === 'world_state' ||
-            (prefix.length >= 8192 && !prefix.includes('message'))
-        }
-        if (discard) {
-          decoder.decode()
-          text = ''
-        } else text += decoder.decode(part, { stream: end < 0 })
-      }
-      if (end < 0) break
-      finish()
-      start = end + 1
-    }
-    yield chunk
-  }
-  if (bytes) {
-    text += decoder.decode()
-    finish()
-  }
-}
-
+// Only tool search needs verbatim JSON fields. The message path below
+// consumes Rust's validated, normalized projection directly.
 async function searchToolRows(
   chunks: AsyncIterable<Uint8Array>,
   query: string,
@@ -214,9 +162,26 @@ async function searchToolRows(
       result.skipped++
     }
   }
-  for await (const _ of visitLines(chunks, false, visit)) {
-    /* consume */
+  const decoder = new TextDecoder()
+  let line = 0,
+    bytes = 0,
+    body = ''
+  for await (const chunk of chunks) {
+    let start = 0
+    while (start < chunk.length) {
+      const end = chunk.indexOf(10, start)
+      const part = chunk.subarray(start, end < 0 ? chunk.length : end)
+      bytes += part.length
+      if (bytes <= MiB) body += decoder.decode(part, { stream: end < 0 })
+      if (end < 0) break
+      visit(++line, bytes > MiB ? undefined : body)
+      if (bytes > MiB) decoder.decode()
+      body = ''
+      bytes = 0
+      start = end + 1
+    }
   }
+  if (bytes) visit(++line, bytes > MiB ? undefined : body + decoder.decode())
   return result
 }
 
@@ -240,37 +205,16 @@ export async function searchFile(
   }
   const store = cache && collector(cache.budget)
   if (mode === 'tools') {
-    const result = await searchToolRows(decodeInput(file, { signal }), query, store)
+    const result = await searchToolRows(decodedViews(file, { signal }), query, store)
     const index = store?.finish(result.skipped)
     if (index) cache?.put(id, index)
     return result
   }
-  if (store) {
-    const stream = visitLines(decodeInput(file, { signal }), true, (line, text) => {
-      if (!text?.includes('message')) return
-      try {
-        const body = visibleMessage(text)?.text
-        if (body) store.push(line, body.toLowerCase())
-      } catch {
-        /* The SDK reports invalid records. */
-      }
-    })
-    // Validate physical lines against the authoritative reader, including
-    // messages with inline media. Fall back on truncation or any missing row.
-    const report = await inspectTrace(stream, { query: '', maxMatches: 100000, signal })
-    const index = store.finish(report.invalidRecords + report.truncatedRecords)
-    if (
-      index &&
-      !report.truncatedRecords &&
-      report.matchingMessages === report.messages.length &&
-      index.rows.length === report.matchingMessages &&
-      report.messages.every(({ source }, i) => source.line === index.rows[i].line)
-    ) {
-      cache?.put(id, index)
-      return lookup(index, query)
-    }
-  }
-  const result = await inspectTrace(file, { query, maxMatches: 20, signal })
+  const result = store
+    ? await searchMessages(file, query, store, signal ?? new AbortController().signal)
+    : await inspectTrace(file, { query, maxMatches: 20, signal })
+  const index = store?.finish(result.invalidRecords + result.truncatedRecords)
+  if (index && !result.truncatedRecords) cache?.put(id, index)
   return {
     lines: result.messages.map((m) => m.source.line),
     count: result.matchingMessages,
@@ -280,4 +224,22 @@ export async function searchFile(
 
 export function searchTools(chunks: AsyncIterable<Uint8Array>, query: string) {
   return searchToolRows(chunks, query)
+}
+
+async function searchMessages(
+  file: File,
+  query: string,
+  store: ReturnType<typeof collector>,
+  signal: AbortSignal
+) {
+  const reader = auditEngine()
+  reader.startTrace(query, 20)
+  function feed(page?: Uint8Array): undefined {
+    reader.messagePage(page, store.push)
+  }
+  for await (const _ of pump(file, signal, { capacity: reader.capacity, feed }, createScheduler()))
+    throw new SessionError('WASM_RUNTIME')
+  const result = reader.messagePage(undefined, store.push)
+  if (!result) throw new SessionError('WASM_RUNTIME')
+  return result
 }

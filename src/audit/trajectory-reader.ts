@@ -1,6 +1,6 @@
 // Adapted from the MIT reference. See vendor/README.md.
 import { auditEngine } from './core.js'
-import { SessionError } from '../types.js'
+import { SessionError, type Input } from '../types.js'
 import { limit } from '../wasm.js'
 import { decodeExecSource } from '../exec.js'
 import { visitJsonlFile } from './jsonl-reader.js'
@@ -42,7 +42,7 @@ function fields(record: CodexRecord) {
 }
 
 // Search only displayable fields. Exclude reasoning and replacement histories.
-async function loadFields(file: File, signal: AbortSignal | undefined, maxBytes: number, query?: string) {
+async function loadFields(file: Input, signal: AbortSignal | undefined, maxBytes: number, query?: string) {
   const task = auditEngine()
   task.audit({ search: { limit: maxBytes, query } })
   await visitJsonlFile(
@@ -62,7 +62,7 @@ async function loadFields(file: File, signal: AbortSignal | undefined, maxBytes:
   )
   return task
 }
-export async function searchTrace(file: File, query: string, signal?: AbortSignal) {
+export async function searchTrace(file: Input, query: string, signal?: AbortSignal) {
   const task = await loadFields(file, signal, 512 * 1024 ** 2, query)
   return task.audit<number[]>('finishSearch')
 }

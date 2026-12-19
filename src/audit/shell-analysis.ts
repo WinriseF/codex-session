@@ -1,14 +1,8 @@
 // Adapted from the MIT reference. See vendor/README.md.
 import { assetBytes } from '../wasm.js'
 import { Language, Parser, type Node as SyntaxNode } from './runtime.js'
-import {
-  commandCategory,
-  commandSubcommand,
-  commandSummary,
-  normalizeCommandName,
-  tokenizeCommand,
-  type CommandToken
-} from './command-semantics.js'
+import { commandSummary } from './command-semantics.js'
+import { auditTask, smallCommand } from './core.js'
 import type { ParsedCommand, ProcessRun, ShellAnalysis, ShellDialect } from './types.js'
 
 type ParserDialect = Exclude<ShellDialect, 'generic'>
@@ -148,19 +142,21 @@ function dialectScores(source: string) {
   }
 }
 
-function strongestDialect(source: string) {
-  const scores = dialectScores(source)
+function strongestDialect(scores: ReturnType<typeof dialectScores>) {
   const entries = Object.entries(scores) as Array<[ParserDialect, number]>
   const [dialect, score] = entries.sort((left, right) => right[1] - left[1])[0]
   return score > 0 ? { dialect, score } : undefined
 }
 
-function sessionDialect(processes: ProcessRun[]): ParserDialect {
+function sessionDialect(
+  processes: ProcessRun[],
+  scoresByProcess: ReturnType<typeof dialectScores>[]
+): ParserDialect {
   const totals = { powershell: 0, bash: 0, cmd: 0 }
-  for (const process of processes) {
+  for (const [index, process] of processes.entries()) {
     const hint = explicitDialect(process.shellHint)
     if (hint) totals[hint] += 20
-    const scores = dialectScores(process.command)
+    const scores = scoresByProcess[index]
     for (const dialect of Object.keys(totals) as ParserDialect[]) totals[dialect] += scores[dialect]
   }
   return (
@@ -172,11 +168,12 @@ function sessionDialect(processes: ProcessRun[]): ParserDialect {
 
 function processDialect(
   process: ProcessRun,
-  preferred: ParserDialect
+  preferred: ParserDialect,
+  scores: ReturnType<typeof dialectScores>
 ): { label: ShellDialect; parser: ParserDialect } {
   const hinted = explicitDialect(process.shellHint)
   if (hinted) return { label: hinted, parser: hinted }
-  const detected = strongestDialect(process.command)
+  const detected = strongestDialect(scores)
   if (detected && detected.score >= 3) return { label: detected.dialect, parser: detected.dialect }
   return { label: 'generic', parser: preferred }
 }
@@ -221,9 +218,44 @@ function nameNode(node: SyntaxNode, dialect: ParserDialect) {
   return node.namedChildren.find((child) => child.type === 'command_name') ?? null
 }
 
-function commandIndex(tokens: CommandToken[], normalizedName: string) {
-  const index = tokens.findIndex((token) => normalizeCommandName(token.value) === normalizedName)
-  return index >= 0 ? index : 0
+type StaticCommand = {
+  name: string
+  normalizedName: string
+  subcommand: string | null
+  category: ParsedCommand['category']
+  dynamic: boolean
+  nested: { source: string; dialect: ParserDialect } | null
+}
+type Recovery = {
+  issue: string | null
+  fragments: { start: number; end: number; pipeline: boolean; command: StaticCommand }[]
+}
+
+function script(
+  source: string,
+  dialect: ParserDialect,
+  nested: boolean,
+  name?: string,
+  direct = false,
+  argv?: string[]
+) {
+  const run =
+    source.length > 16384 || (argv && argv.reduce((n, s) => n + s.length, 0) > 16384)
+      ? auditTask()
+      : smallCommand
+  return run<StaticCommand | null>({
+    script: { source: argv?.length ? '' : source, dialect, nested, name, direct, argv }
+  })
+}
+
+function label({ name, normalizedName, subcommand, category, dynamic }: StaticCommand) {
+  return {
+    name,
+    normalizedName,
+    subcommand: subcommand ?? undefined,
+    category,
+    summary: dynamic ? '运行动态命令' : commandSummary(normalizedName, subcommand ?? undefined)
+  }
 }
 
 function parsedCommand(
@@ -236,299 +268,21 @@ function parsedCommand(
   inherited?: NodeContext
 ) {
   const raw = node.text.trim()
-  const tokens = tokenizeCommand(raw, dialect)
-  const rawName = nameNode(node, dialect)?.text ?? tokens[0]?.value
-  if (!rawName) return
-  const normalizedName = normalizeCommandName(rawName)
-  const index = commandIndex(tokens, normalizedName)
-  const dynamic = tokens[index]?.dynamic || /\$|%[^%]+%|![^!]+!/.test(rawName)
-  const subcommand = dynamic ? undefined : commandSubcommand(normalizedName, tokens, index)
+  const parsed = script(raw, dialect, depth < 3, nameNode(node, dialect)?.text)
+  if (!parsed) return
   const context = nodeContext(node, dialect, inherited)
   const command: ParsedCommand = {
     id: `${processId}:command:${counter.value++}`,
-    name: rawName.replace(/^['"]|['"]$/g, ''),
-    normalizedName,
-    subcommand,
-    category: commandCategory(normalizedName),
-    summary: dynamic ? '运行动态命令' : commandSummary(normalizedName, subcommand),
+    ...label(parsed),
     raw,
     start: node.startIndex,
     end: node.endIndex,
     depth,
     parentId,
-    confidence: dynamic ? 'partial' : 'confirmed',
+    confidence: parsed.dynamic ? 'partial' : 'confirmed',
     ...context
   }
-  const nested = depth >= 3 ? undefined : nestedShell(tokens, normalizedName, index, subcommand)
-  return { command, nested }
-}
-
-type CommandFragment = { source: string; start: number; inPipeline: boolean }
-
-function commandFragments(source: string, dialect: ParserDialect) {
-  const fragments: CommandFragment[] = []
-  let start = 0
-  let quote = ''
-  let escaped = false
-  let nextPipeline = false
-  const push = (end: number, pipeline = false) => {
-    const raw = source.slice(start, end)
-    const leading = raw.search(/\S/)
-    if (leading >= 0)
-      fragments.push({ source: raw.trim(), start: start + leading, inPipeline: nextPipeline || pipeline })
-    nextPipeline = pipeline
-  }
-  for (let index = 0; index < source.length; index++) {
-    const char = source[index]
-    if (escaped) {
-      escaped = false
-      continue
-    }
-    if (quote) {
-      if (char === quote) quote = ''
-      else if (
-        (dialect === 'powershell' && char === '`') ||
-        (dialect === 'bash' && char === '\\') ||
-        (dialect === 'cmd' && char === '^')
-      )
-        escaped = true
-      continue
-    }
-    if (char === '"' || char === "'") {
-      quote = char
-      continue
-    }
-    if (char === '#' && dialect !== 'cmd') {
-      push(index)
-      const newline = source.indexOf('\n', index)
-      if (newline < 0) return fragments
-      start = newline + 1
-      index = newline
-      continue
-    }
-    const pair = source.slice(index, index + 2)
-    const pipeline = char === '|' && pair !== '||'
-    // Bash brace lists belong to a single argument, even in the fallback parser.
-    const block =
-      (char === '{' || char === '}') &&
-      (dialect !== 'bash' ||
-        (/[\s;|&]/.test(source[index - 1] ?? ' ') && /[\s;|&]/.test(source[index + 1] ?? ' ')))
-    const separator =
-      char === ';' ||
-      char === '\n' ||
-      char === '\r' ||
-      block ||
-      pipeline ||
-      pair === '&&' ||
-      pair === '||' ||
-      (char === '&' && dialect !== 'powershell')
-    if (!separator) continue
-    push(index, pipeline)
-    if (pair === '&&' || pair === '||') index++
-    start = index + 1
-  }
-  push(source.length)
-  return fragments
-}
-
-function structuralIssue(source: string, dialect: ParserDialect) {
-  const stack: string[] = []
-  let quote = ''
-  let escaped = false
-  let previous = ''
-  const pairs: Record<string, string> = { ')': '(', ']': '[', '}': '{' }
-  for (let index = 0; index < source.length; index++) {
-    const char = source[index]
-    if (escaped) {
-      escaped = false
-      continue
-    }
-    if (quote) {
-      if (char === quote) quote = ''
-      else if (
-        (dialect === 'powershell' && char === '`') ||
-        (dialect === 'bash' && char === '\\') ||
-        (dialect === 'cmd' && char === '^')
-      )
-        escaped = true
-      continue
-    }
-    if (char === '"' || char === "'") {
-      quote = char
-      continue
-    }
-    if (char === '#' && dialect !== 'cmd') {
-      const newline = source.indexOf('\n', index)
-      if (newline < 0) break
-      index = newline
-      continue
-    }
-    if ('([{'.includes(char)) stack.push(char)
-    else if (pairs[char] && stack.pop() !== pairs[char]) return '括号或脚本块不完整'
-    if (source.slice(index, index + 2) === '||') {
-      previous = '|'
-      index++
-      continue
-    }
-    if (char === '|' && source[index + 1] !== '|' && (!previous || ';|{}'.includes(previous)))
-      return '管道缺少输入命令'
-    if (!/\s/.test(char)) previous = char
-  }
-  if (quote) return '字符串引号未闭合'
-  if (stack.length) return '括号或脚本块未闭合'
-}
-
-function fallbackKnownCommands(
-  source: string,
-  dialect: ParserDialect,
-  processId: string,
-  depth: number,
-  parentId: string | undefined,
-  counter: Counter,
-  confidence: ParsedCommand['confidence'],
-  inherited?: NodeContext
-) {
-  const commands: ParsedCommand[] = []
-  for (const fragment of commandFragments(source, dialect)) {
-    const tokens = tokenizeCommand(fragment.source, dialect)
-    const candidate = (index: number, value = tokens[index]?.value, offset = 0) => {
-      const token = tokens[index]
-      if (!token || !value) return
-      const category = commandCategory(normalizeCommandName(value))
-      return category === 'other'
-        ? undefined
-        : {
-            token,
-            index,
-            value,
-            offset,
-            category,
-            dynamic: offset ? /\$|%[^%]+%|![^!]+!/.test(value) : token.dynamic
-          }
-    }
-    let recognized = candidate(0)
-    const assignment =
-      dialect === 'powershell' ? tokens[0]?.value.match(/^\$[A-Za-z_][\w:]*=(.+)$/)?.[1] : undefined
-    if (!recognized && assignment) recognized = candidate(0, assignment, tokens[0].raw.lastIndexOf('=') + 1)
-    if (
-      !recognized &&
-      dialect === 'powershell' &&
-      /^\$[A-Za-z_][\w:]*$/.test(tokens[0]?.value ?? '') &&
-      tokens[1]?.value === '='
-    )
-      recognized = candidate(2)
-    if (!recognized && dialect === 'bash') {
-      let index = 0
-      while (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[index]?.value ?? '')) index++
-      if (index) recognized = candidate(index)
-    }
-    if (!recognized && ['&', '.'].includes(tokens[0]?.value ?? '')) recognized = candidate(1)
-    if (
-      !recognized &&
-      ['command', 'exec', 'nohup', 'time'].includes(normalizeCommandName(tokens[0]?.value ?? ''))
-    ) {
-      let index = 1
-      while (tokens[index]?.value.startsWith('-')) index++
-      recognized = candidate(index)
-    }
-    if (!recognized && normalizeCommandName(tokens[0]?.value ?? '') === 'env') {
-      let index = 1
-      while (
-        tokens[index] &&
-        (tokens[index].value.startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[index].value))
-      )
-        index++
-      recognized = candidate(index)
-    }
-    if (!recognized) continue
-    const { token, value } = recognized
-    const normalizedName = normalizeCommandName(value)
-    const rawOffset = fragment.source.indexOf(token.raw) + recognized.offset
-    const raw = fragment.source.slice(Math.max(rawOffset, 0)).trim()
-    const commandTokens = raw === fragment.source ? tokens : tokenizeCommand(raw, dialect)
-    const subcommand = recognized.dynamic ? undefined : commandSubcommand(normalizedName, commandTokens, 0)
-    commands.push({
-      id: `${processId}:command:${counter.value++}`,
-      name: value,
-      normalizedName,
-      subcommand,
-      category: commandCategory(normalizedName),
-      summary: recognized.dynamic ? '运行动态命令' : commandSummary(normalizedName, subcommand),
-      raw,
-      start: fragment.start + Math.max(rawOffset, 0),
-      end: fragment.start + fragment.source.length,
-      depth,
-      parentId,
-      confidence,
-      inLoop: inherited?.inLoop ?? false,
-      conditional: inherited?.conditional ?? false,
-      inPipeline: inherited?.inPipeline || fragment.inPipeline
-    })
-  }
-  return commands
-}
-
-function shellFlag(name: string, tokens: CommandToken[], start: number) {
-  if (name === 'cmd')
-    return tokens.findIndex((token, index) => index > start && /^\/(?:c|k)$/i.test(token.value))
-  if (name === 'powershell' || name === 'pwsh')
-    return tokens.findIndex(
-      (token, index) => index > start && /^-(?:c|command|encodedcommand|enc)$/i.test(token.value)
-    )
-  return tokens.findIndex((token, index) => index > start && /^-[a-z]*c[a-z]*$/i.test(token.value))
-}
-
-function decodePowerShell(value: string) {
-  try {
-    const binary = atob(value)
-    let decoded = ''
-    for (let index = 0; index + 1 < binary.length; index += 2)
-      decoded += String.fromCharCode(binary.charCodeAt(index) | (binary.charCodeAt(index + 1) << 8))
-    return decoded
-  } catch {
-    return undefined
-  }
-}
-
-function nestedShell(
-  tokens: CommandToken[],
-  commandName: string,
-  commandIndexValue: number,
-  subcommand?: string
-) {
-  let shellIndex = commandIndexValue
-  let shellName = commandName
-  if (commandName === 'docker' && /^(?:compose )?(?:exec|run)$/.test(subcommand ?? '')) {
-    shellIndex = tokens.findIndex(
-      (token, index) =>
-        index > commandIndexValue &&
-        ['bash', 'sh', 'zsh', 'pwsh', 'powershell', 'cmd'].includes(normalizeCommandName(token.value))
-    )
-    if (shellIndex < 0) return
-    shellName = normalizeCommandName(tokens[shellIndex].value)
-  }
-  if (commandName === 'wsl') {
-    shellIndex = tokens.findIndex(
-      (token, index) =>
-        index > commandIndexValue && ['bash', 'sh', 'zsh'].includes(normalizeCommandName(token.value))
-    )
-    if (shellIndex < 0) return
-    shellName = normalizeCommandName(tokens[shellIndex].value)
-  }
-  if (!['bash', 'sh', 'zsh', 'pwsh', 'powershell', 'cmd'].includes(shellName)) return
-  const flagIndex = shellFlag(shellName, tokens, shellIndex)
-  if (flagIndex < 0 || !tokens[flagIndex + 1] || tokens[flagIndex + 1].dynamic) return
-  const encoded = /^-(?:encodedcommand|enc)$/i.test(tokens[flagIndex].value)
-  const source = encoded
-    ? decodePowerShell(tokens[flagIndex + 1].value)
-    : tokens
-        .slice(flagIndex + 1)
-        .map((token) => token.value)
-        .join(' ')
-  if (!source?.trim()) return
-  const dialect: ParserDialect =
-    shellName === 'cmd' ? 'cmd' : shellName === 'pwsh' || shellName === 'powershell' ? 'powershell' : 'bash'
-  return { source, dialect }
+  return { command, nested: parsed.nested }
 }
 
 async function extractScript(options: {
@@ -556,27 +310,31 @@ async function extractScript(options: {
     const root = tree.rootNode
     let errorCount = countErrors(root)
     const partial = root.hasError || errorCount > 0
-    const issue = partial ? structuralIssue(options.source, options.dialect) : undefined
-    const label = options.displayDialect === 'generic' ? options.dialect : options.displayDialect
+    const run = options.source.length > 16384 ? auditTask() : smallCommand
+    const recovery = partial ? run<Recovery>({ recover: [options.source, options.dialect] }) : undefined
+    const issue = recovery?.issue ?? undefined
+    const dialectName = options.displayDialect === 'generic' ? options.dialect : options.displayDialect
     const notes = partial
       ? [
           issue
-            ? `${label} 脚本结构异常：${issue}`
-            : `${label} 语法包未覆盖部分写法，已用安全分词补充已知命令`
+            ? `${dialectName} 脚本结构异常：${issue}`
+            : `${dialectName} 语法包未覆盖部分写法，已用安全分词补充已知命令`
         ]
       : []
-    const commands: ParsedCommand[] = partial
-      ? fallbackKnownCommands(
-          options.source,
-          options.dialect,
-          options.processId,
-          options.depth,
-          options.parentId,
-          options.counter,
-          issue ? 'partial' : 'confirmed',
-          options.inherited
-        )
-      : []
+    const commands: ParsedCommand[] =
+      recovery?.fragments.map(({ start, end, pipeline, command }) => ({
+        id: options.processId + ':command:' + options.counter.value++,
+        ...label(command),
+        raw: options.source.slice(start, end).trim(),
+        start,
+        end,
+        depth: options.depth,
+        parentId: options.parentId,
+        confidence: issue ? 'partial' : 'confirmed',
+        inLoop: options.inherited?.inLoop ?? false,
+        conditional: options.inherited?.conditional ?? false,
+        inPipeline: options.inherited?.inPipeline || pipeline
+      })) ?? []
     if (partial) return { commands, errorCount: Math.max(errorCount, 1), notes, structuralIssue: issue }
     let nestedStructuralIssue: string | undefined
     for (const node of root
@@ -619,30 +377,17 @@ async function extractScript(options: {
   }
 }
 
-function directTokens(process: ProcessRun): CommandToken[] {
-  if (process.argv?.length)
-    return process.argv.map((value) => ({ value, raw: value, quoted: /\s/.test(value), dynamic: false }))
-  return tokenizeCommand(process.command, 'bash').map((token) => ({ ...token, dynamic: false }))
-}
-
 async function analyzeDirectProcess(
   process: ProcessRun,
   baseUrl: string,
   parsers: Map<ParserDialect, Parser>
 ): Promise<ShellAnalysis> {
-  const tokens = directTokens(process)
-  const rawName = tokens[0]?.value
-  if (!rawName)
+  const parsed = script(process.command, 'bash', true, undefined, true, process.argv)
+  if (!parsed)
     return { dialect: 'generic', status: 'opaque', commands: [], errorCount: 1, notes: ['直接执行参数为空'] }
-  const normalizedName = normalizeCommandName(rawName)
-  const subcommand = commandSubcommand(normalizedName, tokens, 0)
   const root: ParsedCommand = {
     id: `${process.id}:command:0`,
-    name: rawName,
-    normalizedName,
-    subcommand,
-    category: commandCategory(normalizedName),
-    summary: commandSummary(normalizedName, subcommand),
+    ...label(parsed),
     raw: process.command,
     start: 0,
     end: process.command.length,
@@ -652,7 +397,7 @@ async function analyzeDirectProcess(
     conditional: false,
     inPipeline: false
   }
-  const nested = nestedShell(tokens, normalizedName, 0, subcommand)
+  const nested = parsed.nested
   if (!nested) return { dialect: 'generic', status: 'complete', commands: [root], errorCount: 0, notes: [] }
   try {
     const children = await extractScript({
@@ -688,12 +433,10 @@ async function analyzeDirectProcess(
 
 function fallbackAnalysis(process: ProcessRun, dialect: ShellDialect, message: string): ShellAnalysis {
   const parserDialect: ParserDialect = dialect === 'generic' ? 'bash' : dialect
-  const tokens = tokenizeCommand(process.command, parserDialect)
-  const complex = /[\r\n;|&{}()]/.test(process.command)
-  const rawName = tokens[0]?.value
-  if (!rawName || complex) return { dialect, status: 'opaque', commands: [], errorCount: 1, notes: [message] }
-  const normalizedName = normalizeCommandName(rawName)
-  const subcommand = commandSubcommand(normalizedName, tokens, 0)
+  const parsed = /[\r\n;|&{}()]/.test(process.command)
+    ? null
+    : script(process.command, parserDialect, false, undefined, true)
+  if (!parsed) return { dialect, status: 'opaque', commands: [], errorCount: 1, notes: [message] }
   return {
     dialect,
     status: 'partial',
@@ -702,11 +445,7 @@ function fallbackAnalysis(process: ProcessRun, dialect: ShellDialect, message: s
     commands: [
       {
         id: `${process.id}:command:0`,
-        name: rawName,
-        normalizedName,
-        subcommand,
-        category: commandCategory(normalizedName),
-        summary: commandSummary(normalizedName, subcommand),
+        ...label(parsed),
         raw: process.command,
         start: 0,
         end: process.command.length,
@@ -725,18 +464,19 @@ export async function analyzeShellProcesses(
   baseUrl = SHELL_WASM_PATH,
   signal?: AbortSignal
 ) {
-  const preferred = sessionDialect(processes)
+  const scores = processes.map((p) => dialectScores(p.command))
+  const preferred = sessionDialect(processes, scores)
   // Only successful, short shell scripts are reusable within this one job.
   const cache = new Map<string, { id: string; analysis: ShellAnalysis }>()
   const parsers = new Map<ParserDialect, Parser>()
   try {
-    for (const process of processes) {
+    for (const [index, process] of processes.entries()) {
       if (signal?.aborted) throw new DOMException('Session 解析已取消', 'AbortError')
       if (process.executionMode === 'argv') {
         process.analysis = await analyzeDirectProcess(process, baseUrl, parsers)
         continue
       }
-      const dialect = processDialect(process, preferred)
+      const dialect = processDialect(process, preferred, scores[index])
       const key =
         process.command.length <= 4096
           ? dialect.parser + ':' + dialect.label + ':' + process.command

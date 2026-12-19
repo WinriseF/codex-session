@@ -54,45 +54,15 @@ export async function extractEvent(chunks: AsyncIterable<Uint8Array<ArrayBuffer>
   return { file: new File(parts, 'inspection.jsonl'), event: { ...event, refs } }
 }
 
-// Preserve the SDK's display-field search semantics without a whole decoded
-// log. Split only after LF, and translate batch-relative physical lines back.
+// Rust tracks physical lines across all chunks. Keep the fourth argument
+// for callers of the previous batched API, without creating temporary Files.
 export async function searchCompressed(
   chunks: AsyncIterable<Uint8Array<ArrayBuffer>>,
   query: string,
   signal: AbortSignal = new AbortController().signal,
-  batchBytes = 4 * 1024 ** 2
+  _batchBytes = 4 * 1024 ** 2
 ) {
-  const matches: number[] = []
-  let parts: BlobPart[] = [],
-    bytes = 0,
-    offset = 0,
-    lines = 0
-  async function flush() {
-    const file = new File(parts, 'search.jsonl')
-    for (const n of await searchTrace(file, query, signal)) matches.push(offset + n)
-    offset += lines
-    parts = []
-    bytes = lines = 0
-  }
-  for await (const chunk of chunks) {
-    signal.throwIfAborted()
-    let start = 0
-    for (let i = chunk.indexOf(10); i >= 0; i = chunk.indexOf(10, i + 1)) {
-      lines++
-      if (bytes + i + 1 - start >= batchBytes) {
-        parts.push(chunk.subarray(start, i + 1))
-        await flush()
-        start = i + 1
-      }
-    }
-    if (start < chunk.length) {
-      parts.push(chunk.subarray(start))
-      bytes += chunk.length - start
-      if (bytes > 512 * 1024 ** 2) throw new SessionError('RESOURCE_LIMIT')
-    }
-  }
-  if (bytes) await flush()
-  return matches
+  return searchTrace(chunks, query, signal)
 }
 
 export async function inspectEvent(file: File, event: TraceEvent, signal?: AbortSignal) {
@@ -125,8 +95,7 @@ export function createTraceReader(file: File, options: { maxBytes?: number } = {
     async search(query: string, cancel?: AbortSignal) {
       const signal = cancel ? AbortSignal.any([life.signal, cancel]) : life.signal
       signal.throwIfAborted()
-      if (describe(file).compression !== 'none')
-        return searchCompressed(decodeInput(file, { signal }), query, signal)
+      if (describe(file).compression !== 'none') return searchTrace(file, query, signal)
       index ??= createTraceIndex(file, { ...options, signal: life.signal }).catch((error) => {
         if (error.code !== 'RESOURCE_LIMIT') {
           index = undefined

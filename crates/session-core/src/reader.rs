@@ -74,6 +74,7 @@ pub struct Reader {
     cr: bool,
     projection: Projection,
     invalid: Option<Invalid>,
+    history_page: bool,
 }
 
 impl Reader {
@@ -107,6 +108,10 @@ impl Reader {
         self.records
     }
 
+    pub(crate) fn history_page(&self) -> bool {
+        self.history_page
+    }
+
     pub fn push(&mut self, mut bytes: &[u8], mut emit: impl FnMut(Record)) {
         const BOM: &[u8] = b"\xef\xbb\xbf";
         if self.offset == 0 {
@@ -131,6 +136,7 @@ impl Reader {
         } else {
             0
         };
+        self.history_page = skip != 0 && skip == bytes.len() && self.projection.in_history_text();
         if skip != 0 {
             self.offset += skip as u64;
             self.cr = false;
@@ -255,6 +261,50 @@ mod tests {
         let mut reader = Reader::compaction_headers();
         reader.push(data, |r| assert_eq!(r.history, None));
         assert_eq!(reader.record_count(), 3);
+    }
+
+    #[test]
+    fn only_validated_history_text_pages_are_omittable() {
+        for (prefix, expected) in [
+            (
+                r#"{"type":"compacted","payload":{"replacement_history":[{"text":""#,
+                true,
+            ),
+            (
+                r#"{"type":"compacted","payload":{"replacement_\u0068istory":[""#,
+                true,
+            ),
+            (
+                r#"{"type":"compacted","payload":{"replacement_history":[{""#,
+                false,
+            ),
+            (
+                r#"{"type":"compacted","payload":{"replacement_history":""#,
+                false,
+            ),
+            (
+                r#"{"type":"compacted","payload":{"other":{"replacement_history":[""#,
+                false,
+            ),
+            (
+                r#"{"type":"response_item","payload":{"replacement_history":[""#,
+                false,
+            ),
+            (
+                r#"{"type":"compacted","payload":{"replacement_history":["x\"#,
+                false,
+            ),
+        ] {
+            let mut reader = Reader::with_selection(Selection::Timeline);
+            reader.preserve_headers();
+            for part in prefix.as_bytes().chunks(3) {
+                reader.push(part, |_| panic!("unexpected line break"));
+            }
+            reader.push(b"abc", |_| unreachable!());
+            assert_eq!(reader.history_page(), expected, "{prefix}");
+            reader.push(b"abc\"", |_| unreachable!());
+            assert!(!reader.history_page());
+        }
     }
 
     #[test]

@@ -16,13 +16,13 @@
 | 04 响应性能 | timeline/activity 和 timeline 关联回合、首响应、分位数、端到端速率 | 日期解析和显示 | timeline、inspection |
 | 05 步骤活动 | timeline/activity 裁剪并行区间，audit/tools 分配消息、推理条目和步骤工具 | 提交轻量标记并还原时间字符串 | timeline、audit |
 | 06 工具与进程 | audit/tools 和 timeline/activity 判断命令与续接，关联乱序结果、执行批次、进程状态 | Acorn 静态展开，提取结果头、句柄和预览 | audit、timeline |
-| 07 Shell | Tree-sitter WASM 生成语法树，audit/command 分词、判断类别与子命令 | 遍历树、选择方言、生成摘要 | audit、check-grammars.mjs |
+| 07 Shell | Tree-sitter WASM 生成语法树，audit/command 分词、判断类别与子命令、识别嵌套包装器、处理不完整脚本 | 遍历树、选择方言、生成摘要 | audit、check-grammars.mjs |
 | 08 文件证据 | audit/files 与 patch 展开路径、归并读写和移动、统计增删 | 还原 diff 原文、来源和显示顺序 | audit、trace |
-| 09 轨迹 | audit/trajectory 按回合配对镜像、排序和建立父子关系 | 组装预览、附件和跳转目标 | audit |
+| 09 轨迹 | audit/trajectory 按回合配对镜像、排序、建立父子关系和核对压缩响应的模型证据 | 组装预览、附件和跳转目标 | audit |
 | 10 搜索与下钻 | trace 和 audit/search 按字段匹配、行号去重、三字节片段索引与常驻分页 | 选择可见字段、按字节切片和展示原文 | trace、audit |
 | 11 多会话 | database 与 timeline 常驻索引、模型日期筛选、项目主归属、分组和增量替换 | 输入版本、时区与项目键，验证追加保证 | database、timeline、tail、refresh |
 | 12 文件存储 | database 与 timeline 分桶、P50/P95、大文件、前五/前十占用及七种排序 | 提供物理大小、选择筛选条件 | database、timeline |
-| 13 费用 | audit/pricing 匹配别名与上下文分档、核算单步与累计费用 | 使用方传入价格，SDK 验证输入 | audit |
+| 13 费用 | audit/pricing 匹配别名与上下文分档，按项目、日期与模型汇总步骤及费用 | 使用方传入价格，SDK 验证输入 | audit |
 | 14 媒体与原件归档 | media 和 media/archive 校验 Base64、提供可移植哈希、计算重复距离、跨文件复用、清单与还原校验。独立的 session-images 计算图片特征并校验 WebP 副本 | Node 默认以原生 SHA-256 增量计算摘要，按范围组装 Blob 并校对整文件摘要 | archive、images |
 | 15 精简副本 | session-wasm 计算输入指纹，audit/archive 配对、判断规则、累计候选字节、生成预设、核对工具拓扑与空间分布 | 核对源版本、保留选择和数字原文、改写、对照正文、导出 JSONL 或 Markdown | audit |
 

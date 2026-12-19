@@ -68,7 +68,8 @@ export function parseCodexSession(
   rows: RecordEnvelope[],
   analysis: TimelineAnalysis,
   memo: Map<number, ExecDecodeResult>,
-  engine: ReturnType<typeof bind>
+  engine: ReturnType<typeof bind>,
+  inferred: Map<number, string>
 ): SessionParseResult {
   const { meta, tokenUsage, performance, warnings } = adapt(analysis, rows)
   // The private detail path owns this analysis. The public result contains
@@ -394,7 +395,7 @@ export function parseCodexSession(
     performance,
     activity,
     processes,
-    trajectory: buildTrajectory(rows, activity, decoded, engine.trajectoryPage),
+    trajectory: buildTrajectory(rows, activity, decoded, engine.trajectoryPage, tokenUsage.samples, inferred),
     fileAudit: files.result(),
     diagnostics: diagnostics.concat(warnings)
   }

@@ -25,19 +25,22 @@ interface Binding {
   media_page_v1?(len: number, first: number): number
   media_v1?(len: number, first: number, last: number, images: number): number
   search_field_v1?(len: number, line: number, last: number): number
-  trajectory_v1?(len: number, last: number): number
+  trajectory_v2?(len: number, last: number): number
   audit_v1?: PageWriter
   timeline_v1?: PageWriter
   timeline_v2?: PageWriter
+  message_page_v1?(len: number, last: number): number
   begin_trace?(len: number, max: number): number
   fingerprint_v1?(len: number): bigint
   begin_headers_v3?(compaction: number): number
+  history_page_v1?(): number
   begin_detail?(samples: number, diagnostics: number): number
   begin_events?(samples: number, diagnostics: number): number
   begin_combined?(samples: number, diagnostics: number): number
   begin_inspect?(diagnostics: number): number
   begin_v2?(index: number, samples: number, diagnostics: number): number
   next_steps?(): number
+  next_activity_steps_v1?(previous: number): number
   snapshot?(): number
   database_v1?(len: number): number
   feed(len: number, last: number): number
@@ -207,7 +210,7 @@ export type DetailJob = {
   recordTiming(sequence: number, milliseconds: number): void
   completed?: ReturnType<typeof bind>
 }
-export type DetailPage = (data: Uint8Array | undefined, rows: DetailRow[]) => void
+export type DetailPage = (data: Uint8Array | undefined, rows: DetailRow[], historyPage?: boolean) => void
 export function bind(
   module: WebAssembly.Module,
   options: Options,
@@ -285,7 +288,7 @@ export function bind(
     if (mode === 'events' && length >= 0) {
       function emit(rows: DetailRow[]) {
         // Register physical rows before the event adapter attaches timing by sequence.
-        detail?.(data, rows)
+        detail?.(data, rows, !!data && !length && !!wasm.history_page_v1?.())
         for (const row of rows) if (!detail || Object.hasOwn(row, 'payload')) onEvent!(row)
       }
       if (data) {
@@ -301,6 +304,24 @@ export function bind(
     return readResult<Summary | Inspection | IndexRecord[]>(length)
   }
 
+  function messagePage(data: Uint8Array | undefined, visit: (line: number, bytes: Uint8Array) => void) {
+    if (!wasm.message_page_v1) throw new SessionError('WASM_INIT')
+    if (data) new Uint8Array(wasm.memory.buffer, ptr, data.length).set(data)
+    const length = wasm.message_page_v1(data?.length ?? 0, +!data)
+    if (length < 0) readResult(length)
+    if (!length) return
+    const view = new DataView(wasm.memory.buffer, wasm.output(), length)
+    for (let pos = 0; pos < length;) {
+      const line = view.getFloat64(pos, true)
+      if (!line)
+        return JSON.parse(
+          decoder.decode(new Uint8Array(view.buffer, view.byteOffset + pos + 8, length - pos - 8))
+        ) as TraceReport
+      const size = view.getUint32(pos + 8, true)
+      visit(line, new Uint8Array(view.buffer, view.byteOffset + pos + 12, size))
+      pos += 12 + size
+    }
+  }
   function finishTrace() {
     return readResult<TraceReport>(wasm.feed(0, 1))
   }
@@ -313,7 +334,18 @@ export function bind(
     new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes)
     readResult(wasm.begin_trace(bytes.length, limit(max, 100000)))
   }
-  function nextSteps(): Step[] | undefined {
+  function nextSteps(previous?: Step[]): Step[] | undefined {
+    if (mode === 'events' && wasm.next_activity_steps_v1) {
+      if (previous) {
+        if (previous.length * 8 > capacity) throw new SessionError('RESOURCE_LIMIT')
+        const data = new DataView(wasm.memory.buffer, ptr, previous.length * 8)
+        for (let i = 0; i < previous.length; i++) {
+          const t = previous[i].timestamp
+          data.setFloat64(i * 8, t ? Date.parse(t) : NaN, true)
+        }
+      }
+      return readResult<Step[]>(wasm.next_activity_steps_v1(previous?.length ?? 0))
+    }
     if (wasm.begin_v2) return readResult<Step[]>(wasm.next_steps!())
   }
   function command<T>(value: unknown): T {
@@ -344,9 +376,9 @@ export function bind(
   }
   // A trajectory owns its instance. Each call may detach the input view.
   function trajectoryPage(length = 0, last = false) {
-    if (!wasm.trajectory_v1) throw new SessionError('WASM_INIT')
+    if (!wasm.trajectory_v2) throw new SessionError('WASM_INIT')
     if (!last && !length) return new DataView(wasm.memory.buffer, ptr, capacity)
-    const size = wasm.trajectory_v1(length, Number(last))
+    const size = wasm.trajectory_v2(length, Number(last))
     if (size < 0) readResult(size)
     return last
       ? new DataView(wasm.memory.buffer, wasm.output(), size)
@@ -385,12 +417,13 @@ export function bind(
   const audit = <T>(message: unknown) => send<T>(wasm.audit_v1, JSON.stringify(message))
   // Send complete JSON tokens so mixed Unicode doesn't widen a whole session
   // into one UTF-16 string. Only the final page may commit the command.
-  function analyzeEvents<T>(events: string[], samples: unknown[], detail = false) {
+  function analyzeEvents<T>(events: string[], samples: unknown[] | undefined, detail = false) {
     const entry = timelineEntry
     if (!entry) throw new SessionError('WASM_INIT')
     const prefix = '{"analyze":{"detail":' + detail + ',"events":['
     const batch = 1024
-    if (events.length <= batch && samples.length <= batch)
+    if (!samples && events.length <= batch) return send<T>(entry, prefix + events.join(',') + ']}}')
+    if (events.length <= batch && samples && samples.length <= batch)
       return send<T>(entry, prefix + events.join(',') + '],"samples":' + JSON.stringify(samples) + '}}')
     const fragment = (text: string, first = false) => {
       const result = writePages(text, entry, first, false)
@@ -399,9 +432,11 @@ export function bind(
     fragment(prefix, true)
     for (let i = 0; i < events.length; i += batch)
       fragment((i ? ',' : '') + events.slice(i, i + batch).join(','))
-    fragment('],"samples":[')
-    for (let i = 0; i < samples.length; i += batch)
-      fragment((i ? ',' : '') + JSON.stringify(samples.slice(i, i + batch)).slice(1, -1))
+    if (samples) {
+      fragment('],"samples":[')
+      for (let i = 0; i < samples.length; i += batch)
+        fragment((i ? ',' : '') + JSON.stringify(samples.slice(i, i + batch)).slice(1, -1))
+    }
     return readResult<T>(writePages(']}}', entry, false, true)) as T
   }
   return {
@@ -412,6 +447,7 @@ export function bind(
     startFile,
     startTrace,
     finishTrace,
+    messagePage,
     command,
     timeline,
     audit,

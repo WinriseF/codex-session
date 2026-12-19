@@ -3,7 +3,7 @@ use codex_session_core::{
     Error,
     timeline::{
         File, Filter, Order, Timeline,
-        activity::{Event, Sample, analyze_pages},
+        activity::{Event, Sample, analyze_mode},
     },
 };
 use serde::Deserialize;
@@ -15,7 +15,7 @@ enum Command {
     EventPage(Vec<Event>),
     Analyze {
         events: Vec<Event>,
-        samples: Vec<Sample>,
+        samples: Option<Vec<Sample>>,
         #[serde(default)]
         detail: bool,
     },
@@ -73,13 +73,22 @@ pub extern "C" fn timeline_v2(len: usize, first: bool, last: bool) -> i32 {
                     samples,
                     detail,
                 } => {
+                    let samples = if let Some(samples) = samples {
+                        samples
+                    } else {
+                        if bridge.timed != bridge.activity.len() || bridge.steps.len() != 0 {
+                            return Err(Error::Limit);
+                        }
+                        bridge.timed = 0;
+                        std::mem::take(&mut bridge.activity)
+                    };
                     let mut pages = std::mem::take(&mut state.pages);
                     state.event_count = 0;
                     if std::mem::take(&mut state.staged_bytes) + size > 64 << 20 {
                         return Err(Error::Limit);
                     }
                     pages.push(events);
-                    let mut result = analyze_pages(&pages, samples)?;
+                    let mut result = analyze_mode(&pages, samples, detail)?;
                     drop(pages);
                     if detail {
                         result.omit_executions();

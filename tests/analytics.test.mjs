@@ -296,3 +296,93 @@ test('never infer across an absent response turn, a blank line, or conflicting e
     assert.equal(audit.result.tokenUsage.total.total, 4)
   }
 })
+
+test('bounded message projection handles escaped names, end of input and budget exhaustion in a single pass', async () => {
+  const body = JSON.stringify({
+    type: 'event_msg',
+    payload: { type: 'user_message', message: '🦀示例'.repeat(500) }
+  }).replaceAll('message', 'mess\\u0061ge')
+  for (const budget of [128, 65536]) {
+    const input = file('\ufeff' + body + '\r\n\n' + body)
+    let reads = 0
+    const stream = input.stream.bind(input)
+    input.stream = () => {
+      reads++
+      return stream()
+    }
+    const cache = new SearchCache(budget)
+    for (const query of ['示例', '🦀']) {
+      const result = await searchFile({ file: input, query, mode: 'messages' }, { cache })
+      assert.deepEqual(result, { lines: [1, 3], count: 2, skipped: 0 })
+    }
+    assert.equal(reads, budget === 128 ? 2 : 1)
+  }
+})
+
+test('stream search does not join fields across chunks and releases blocked input on cancellation', async () => {
+  const controller = new AbortController()
+  let release, started
+  const ready = new Promise((resolve) => {
+    started = resolve
+  })
+  const pending = new Promise((resolve) => {
+    release = resolve
+  })
+  async function* chunks() {
+    yield Buffer.from(raw)
+    started()
+    await pending
+  }
+  const task = searchCompressed(chunks(), 'hello', controller.signal)
+  await ready
+  controller.abort()
+  try {
+    await assert.rejects(task, { code: 'ABORTED' })
+  } finally {
+    release()
+  }
+})
+
+test('usage groups preserve order, aliases and long rates while invalidating a whole model', () => {
+  const price = {
+    unitTokens: 1,
+    models: {
+      a: {
+        aliases: ['alias'],
+        rates: { input: 1, cachedInput: 0, cacheWriteInput: 0, output: 2 },
+        longContext: {
+          minInputTokens: 10,
+          rates: { input: 2, cachedInput: 0, cacheWriteInput: 0, output: 3 }
+        }
+      }
+    }
+  }
+  const sample = {
+    input: 10,
+    cachedInput: 2,
+    cacheWriteInput: 1,
+    output: 1,
+    total: 11,
+    model: 'alias',
+    cwd: 'a'
+  }
+  const entry = {
+    samples: [
+      sample,
+      { ...sample, model: 'a' },
+      { ...sample, cwd: 'b', cachedInput: 10 },
+      { ...sample, model: 'a', cwd: 'b' }
+    ]
+  }
+  const card = { scope: 'session', tokens: 44, recordedTokens: 44, complete: true }
+  const rows = usageBuckets(entry, card, price)
+  assert.deepEqual(
+    rows.map((b) => [b.project, b.model, b.steps, b.priced, b.cost]),
+    [
+      ['a', 'alias', 1, 0, 0],
+      ['a', 'a', 1, 1, 17],
+      ['b', 'alias', 1, 0, 0],
+      ['b', 'a', 1, 1, 17]
+    ]
+  )
+})

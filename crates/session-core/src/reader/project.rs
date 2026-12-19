@@ -103,6 +103,26 @@ pub struct Projection {
 }
 
 impl Projection {
+    // Only a skipped string *inside* a direct replacement_history array
+    // qualifies. A key, a nested namesake or an ordinary message cannot.
+    pub(super) fn in_history_text(&self) -> bool {
+        self.preserve_headers
+            && self.selection == Selection::Timeline
+            && self.kind.as_str() == Some("compacted")
+            && self
+                .stack
+                .get(1)
+                .is_some_and(|p| p.scope == Scope::Payload && p.key == Some("replacement_history"))
+            && self.stack.get(2).is_some_and(|f| f.array)
+            && matches!(
+                self.token,
+                Token::String {
+                    key: false,
+                    keep: false
+                }
+            )
+    }
+
     fn at_char_boundary(&self) -> bool {
         !self.escape && self.hex == 0 && self.utf8.is_empty()
     }
@@ -169,6 +189,7 @@ impl Projection {
                     (Scope::Root, "type") => self.kind = value,
                     (Scope::Root, "timestamp") => self.timestamp = Some(value),
                     (Scope::Root, "payload") => self.payload = value,
+                    (Scope::Payload, "replacement_history") => {}
                     _ if self.selection == Selection::Index => {}
                     _ => {
                         parent.fields.insert(key, value);
@@ -437,7 +458,7 @@ impl Projection {
             let phase = frame.as_ref().map_or(Value, |f| f.phase);
             // Remember only the interior of a validated payload history array.
             // A duplicate payload or history key supersedes the previous range.
-            if self.selection == Selection::Compaction
+            if matches!(self.selection, Selection::Compaction | Selection::Timeline)
                 && phase == Value
                 && let Some(f) = &mut frame
             {
@@ -445,7 +466,8 @@ impl Projection {
                     Some("payload") => self.history = None,
                     Some("replacement_history") => {
                         let start = end - input.len() as u64;
-                        self.history = (ch == b'[').then_some((start, start));
+                        self.history = (self.selection == Selection::Compaction && ch == b'[')
+                            .then_some((start, start));
                         if ch != b'[' {
                             f.key = None;
                         }

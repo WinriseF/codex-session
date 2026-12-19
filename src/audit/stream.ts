@@ -37,7 +37,8 @@ export function recordSink(
   const max = limit(maxRecordBytes, 512 * 1024 ** 2)
   const decoder = new TextDecoder('utf-8', { fatal: true })
   let offset = 0,
-    used = 0
+    used = 0,
+    omitted = 0
   // One growable allocation across row boundaries. Release its committed
   // pages before constructing the tool graph, even if the GC is not due.
   const scratch = new ArrayBuffer(0, { maxByteLength: max + 4 })
@@ -67,7 +68,14 @@ export function recordSink(
     }
     used = size
   }
-  function consume(chunk: Uint8Array | undefined, rows?: Header[]) {
+  function consume(chunk: Uint8Array | undefined, rows?: Header[], historyPage = false) {
+    // Rust has validated this whole page inside an ignored history string.
+    // Keep offsets physical, even when later duplicate keys supersede it.
+    if (chunk && historyPage) {
+      offset += chunk.length
+      omitted += chunk.length
+      return
+    }
     const part = chunk ?? new Uint8Array()
     for (const row of rows ?? []) {
       const { sequence, line, byteStart, byteEnd, lineEnd, type, payloadType, timestamp } = row
@@ -81,10 +89,10 @@ export function recordSink(
         let bytes
         if (byteStart >= offset) bytes = part.subarray(byteStart - offset, byteEnd - offset)
         else {
-          const start = byteStart - offset + used
+          const start = byteStart - offset + used + omitted
           if (start < 0 || used > max + 4) throw new SessionError('RESOURCE_LIMIT')
           if (byteEnd > offset) add(part.subarray(0, byteEnd - offset))
-          bytes = tail.subarray(start, start + byteEnd - byteStart)
+          bytes = tail.subarray(start, start + byteEnd - byteStart - omitted)
         }
         const view = direct ? (bytes as Uint8Array<ArrayBuffer>) : fixed(bytes)
         e.record =
@@ -99,11 +107,11 @@ export function recordSink(
     const end = rows?.at(-1)?.lineEnd
     let start = 0
     if (end !== undefined) {
-      used = 0
+      used = omitted = 0
       start = end - offset
     }
     // A line with more than a CR and an optional BOM cannot be blank.
-    if (used <= 4 && start < part.length && part.indexOf(10, start) !== -1) {
+    if (!omitted && used <= 4 && start < part.length && part.indexOf(10, start) !== -1) {
       used = 0
       start = part.lastIndexOf(10) + 1
     }
@@ -125,9 +133,9 @@ export function detailSink(
   snapshot?: Blob[]
 ) {
   const sink = recordSink(visit, maxRecordBytes, needsBody, 'search')
-  const consume: DetailPage = (page, rows) => {
+  const consume: DetailPage = (page, rows, historyPage) => {
     if (snapshot && page) snapshot.push(new Blob([fixed(page)]))
-    if (!rows.length) sink.consume(page)
+    if (!rows.length) sink.consume(page, undefined, historyPage)
     else
       sink.consume(
         page,

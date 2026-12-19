@@ -56,7 +56,7 @@ impl Turns {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone, Copy)]
 pub struct Row {
     pub seq: u32,
     pub kind: Kind,
@@ -80,6 +80,67 @@ pub struct Node {
 struct Segment {
     assistant: Option<usize>,
     first: Option<usize>,
+}
+
+/// Interned evidence for model-less compaction responses. The model may
+/// arrive later, and any disagreement must invalidate earlier candidates.
+/// No hint ever changes the ledger or the inputs to pricing.
+#[derive(Default)]
+pub struct ModelEvidence {
+    turns: HashMap<u32, Model>,
+    pending: Option<(u32, u64, u32)>,
+    candidates: Vec<(u32, u32)>,
+}
+
+#[derive(Default)]
+struct Model {
+    value: Option<u32>,
+    context: bool,
+    conflict: bool,
+}
+
+impl ModelEvidence {
+    pub fn observe(
+        &mut self,
+        planner: &Planner,
+        row: &Row,
+        line: u64,
+        sample_turn: Option<u32>,
+        model: Option<u32>,
+        response: bool,
+    ) {
+        if let Some((seq, previous, turn)) = self.pending.take()
+            && row.kind == Kind::Compact
+            && planner.turn.id == Some(turn)
+            && previous.checked_add(1) == Some(line)
+            && seq.checked_add(1) == Some(row.seq)
+        {
+            self.candidates.push((seq, turn));
+        }
+        let context = row.kind == Kind::Context;
+        let Some(turn) = (if context { row.id } else { sample_turn }) else {
+            return;
+        };
+        if let Some(model) = model {
+            let evidence = self.turns.entry(turn).or_default();
+            evidence.context |= context;
+            evidence.conflict |= evidence.value.is_some_and(|prior| prior != model);
+            evidence.value = Some(model);
+        } else if response && row.id == Some(turn) && row.step.is_some() {
+            self.pending = Some((row.seq, line, turn));
+        }
+    }
+
+    pub fn finish(self) -> impl Iterator<Item = (u32, u32)> {
+        self.candidates.into_iter().filter_map(move |(seq, turn)| {
+            let model = self.turns.get(&turn)?;
+            if model.context && !model.conflict {
+                Some((seq, model.value?))
+            } else {
+                None
+            }
+        })
+    }
 }
 
 #[derive(Default)]

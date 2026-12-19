@@ -5,47 +5,7 @@ import type {
   TurnPerformance,
   SessionParseResult
 } from './types.js'
-import type { RecordEnvelope } from './record-utils.js'
-import { asObject, asString } from './record-utils.js'
 
-/** @internal Use structured source fields, never UI previews or the last session model. */
-export function compactionModels(result: SessionParseResult, records: RecordEnvelope[]) {
-  const hints = new Map<number, string>()
-  const { samples } = result.tokenUsage
-  if (!samples.some((s) => s.responseOnly && !s.model && s.turnId)) return hints
-  const models = new Map<string, string>()
-  const ambiguous = new Set<string>()
-  const compactions = new Map<number, string>()
-  for (const event of result.trajectory)
-    if (event.kind === 'compact' && event.turnId) compactions.set(event.refs[0].line, event.turnId)
-  for (const { record } of records) {
-    if (record?.type !== 'turn_context') continue
-    const p = asObject(record.payload),
-      id = asString(p?.turn_id),
-      model = asString(p?.model)
-    if (!id || !model) continue
-    if (models.has(id) && models.get(id) !== model) ambiguous.add(id)
-    models.set(id, model)
-  }
-  for (const { model, turnId } of samples) {
-    if (model && turnId && models.get(turnId) !== model) ambiguous.add(turnId)
-  }
-  for (const s of samples) {
-    if (!s.responseOnly || s.model || !s.turnId || ambiguous.has(s.turnId)) continue
-    const model = models.get(s.turnId)
-    const response = records[s.sequence - 1]?.record,
-      next = records[s.sequence]
-    if (!model || response?.type !== 'token_usage_record' || asObject(response.payload)?.turn_id !== s.turnId)
-      continue
-    if (
-      next?.record?.type === 'compacted' &&
-      next.sourceRef.line === s.sourceRef.line + 1 &&
-      compactions.get(next.sourceRef.line) === s.turnId
-    )
-      hints.set(s.sequence, model)
-  }
-  return hints
-}
 export function commandStats(processes: SessionParseResult['processes']) {
   const stats = { count: 0, successful: 0, failed: 0 }
   for (const p of processes) {

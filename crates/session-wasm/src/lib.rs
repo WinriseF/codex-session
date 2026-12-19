@@ -27,6 +27,8 @@ struct Bridge {
     database: codex_session_core::database::Database,
     v2: bool,
     steps: std::vec::IntoIter<Step>,
+    activity: Vec<codex_session_core::timeline::activity::Sample>,
+    timed: usize,
 }
 
 thread_local! {
@@ -38,6 +40,8 @@ thread_local! {
         database: Default::default(),
         v2: false,
         steps: Default::default(),
+        activity:Vec::new(),
+        timed:0,
     });
 }
 
@@ -45,6 +49,8 @@ fn start(task: Mode, v2: bool) -> *const u8 {
     BRIDGE.with_borrow_mut(|b| {
         b.v2 = v2;
         b.steps = Default::default();
+        b.activity = Vec::new();
+        b.timed = 0;
         b.task = Some(task);
         b.input.as_ptr()
     })
@@ -86,6 +92,37 @@ pub extern "C" fn begin_trace(len: usize, max: usize) -> i32 {
         b.task = Some(Mode::Trace(Box::new(
             codex_session_core::trace::Trace::new(query, max)?,
         )));
+        Ok(())
+    })
+}
+
+// Reuse the trace projection for directory searches. Each field is a
+// physical line (f64), byte length (u32) and normalized UTF-8. The final
+// page ends with a zero line followed by the ordinary JSON report.
+#[unsafe(no_mangle)]
+pub extern "C" fn message_page_v1(len: usize, last: bool) -> i32 {
+    respond(|b| {
+        let Some(Mode::Trace(mut trace)) = b.task.take() else {
+            return Err(Error::Limit);
+        };
+        trace.project_messages();
+        trace.push(b.input.get(..len).ok_or(Error::Limit)?)?;
+        let out = &mut b.output;
+        let mut emit = |fields: Vec<(u64, String)>| {
+            for (line, text) in fields {
+                out.extend_from_slice(&(line as f64).to_le_bytes());
+                out.extend_from_slice(&(text.len() as u32).to_le_bytes());
+                out.extend_from_slice(text.as_bytes());
+            }
+        };
+        if last {
+            let report = trace.finish_with_messages(emit)?;
+            out.extend_from_slice(&0f64.to_le_bytes());
+            write_json(out, &report);
+        } else {
+            emit(trace.take_messages());
+            b.task = Some(Mode::Trace(trace));
+        }
         Ok(())
     })
 }
@@ -146,6 +183,8 @@ pub extern "C" fn capacity() -> usize {
 impl Bridge {
     fn write_summary(&mut self, mut summary: Summary) {
         if self.v2 {
+            self.activity = Vec::new();
+            self.timed = 0;
             self.steps = std::mem::take(&mut summary.token_usage.steps).into_iter();
         }
         write_json(&mut self.output, &summary);
@@ -213,6 +252,11 @@ pub extern "C" fn feed(len: usize, last: bool) -> i32 {
     respond(|b| b.process(len, last))
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn history_page_v1() -> bool {
+    BRIDGE.with_borrow(|b| matches!(&b.task,Some(Mode::Summary(a)) if a.history_page()))
+}
+
 // Unlike a final feed, this keeps the live analyzer and partial line intact.
 #[unsafe(no_mangle)]
 pub extern "C" fn snapshot() -> i32 {
@@ -275,22 +319,53 @@ pub extern "C" fn output() -> *const u8 {
     BRIDGE.with_borrow(|b| b.output.as_ptr())
 }
 
-// Bound temporary JSON by the page budget plus at most one oversized step.
-// Consuming the iterator releases each step's strings after serialization.
-#[unsafe(no_mangle)]
-pub extern "C" fn next_steps() -> usize {
-    BRIDGE.with_borrow_mut(|b| {
-        b.output.clear();
-        for step in b.steps.by_ref() {
-            b.output.push(if b.output.is_empty() { b'[' } else { b',' });
-            write_json(&mut b.output, &step);
-            if b.output.len() >= CAPACITY {
+// Serialize public steps once. Only timeline readers retain the compact
+// projection, moving shared strings out of each step as its page drains.
+impl Bridge {
+    fn step_page(&mut self, activity: bool) {
+        for step in self.steps.by_ref() {
+            self.output
+                .push(if self.output.is_empty() { b'[' } else { b',' });
+            write_json(&mut self.output, &step);
+            if activity {
+                self.activity.push(step.into());
+            }
+            if self.output.len() >= CAPACITY {
                 break;
             }
         }
-        if !b.output.is_empty() {
-            b.output.push(b']');
+        if !self.output.is_empty() {
+            self.output.push(b']');
         }
-        b.output.len()
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn next_steps() -> i32 {
+    respond(|b| {
+        b.step_page(false);
+        Ok(())
+    })
+}
+
+// One little-endian f64 per previous step, NaN for unknown. The host owns
+// Date.parse semantics. It never has to reconstruct or send the samples.
+#[unsafe(no_mangle)]
+pub extern "C" fn next_activity_steps_v1(previous: usize) -> i32 {
+    respond(|b| {
+        let page = &mut b.activity[b.timed..];
+        if previous != page.len() || previous > CAPACITY / 8 {
+            return Err(Error::Limit);
+        }
+        for (sample, bytes) in page.iter_mut().zip(b.input.as_chunks::<8>().0) {
+            let ms = f64::from_le_bytes(*bytes);
+            if !ms.is_nan() && (ms.abs() > 8.64e15 || ms.fract() != 0.) {
+                return Err(Error::Limit);
+            }
+            sample.set_timestamp(ms.is_finite().then_some(ms as i64));
+        }
+        b.timed = b.activity.len();
+        b.step_page(true);
+        Ok(())
     })
 }

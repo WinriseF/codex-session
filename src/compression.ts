@@ -50,7 +50,10 @@ async function* nodeZstd(chunks: AsyncIterable<Uint8Array>, signal: AbortSignal)
   // Keep two output pages ahead of the synchronous WASM reader without queuing
   // several MiB of compressed input on the writable side.
   const settings = {
-    readableHighWaterMark: 4 * 1024 * 1024,
+    // Preserve the decoder's Buffer boundaries. A byte-mode async
+    // iterator otherwise concatenates queued pages into a fresh allocation.
+    readableObjectMode: true,
+    readableHighWaterMark: 2,
     chunkSize: 2 * 1024 * 1024,
     params: { [constants.ZSTD_d_windowLogMax]: 23 } // Same 8 MiB window as WASM.
   }

@@ -1246,3 +1246,47 @@ test('printing output before a process ID requires an independent final text blo
   }
   db.dispose()
 })
+
+test('skipped history pages preserve byte positions, duplicate keys and invalid tails', async () => {
+  const text = 'a'.repeat(320 * 1024)
+  const history = JSON.stringify({ replacement_history: [{ text }] })
+  const prefix = JSON.stringify(context) + '\r\n\n'
+  const compact = '{"type":"compacted","payload":' + history + '}'
+  const last =
+    '{"type":"compacted","payload":' +
+    history +
+    ',"type":"response_item","payload":' +
+    JSON.stringify(msg('尾部🦀').payload) +
+    '}'
+  const invalid = compact.slice(0, -1) + ',bad}'
+  const before = prefix + compact + '\r\n' + invalid + '\n'
+  const data = Buffer.from(before + last)
+  async function* chunks() {
+    for (let i = 0; i < data.length; i += 7343) yield data.subarray(i, i + 7343)
+  }
+  const { result } = await analyzeDetail(chunks(), { shell: false })
+  assert.equal(result.source.lineCount, 5)
+  assert.equal(result.trajectory.at(-1).preview, '尾部🦀')
+  assert.deepEqual(result.trajectory.at(-1).refs, [
+    { line: 5, byteStart: Buffer.byteLength(before), byteEnd: data.length }
+  ])
+  assert.equal(result.diagnostics.filter((x) => x.code === 'JSONL_LINE_INVALID').length, 1)
+  await assert.rejects(analyzeDetail(chunks(), { maxRecordBytes: 4096 }), { code: 'RESOURCE_LIMIT' })
+  const { snapshot } = await parseDetail(new File([data], 'sample.jsonl'), { shell: false })
+  assert.deepEqual(Buffer.from(await snapshot.arrayBuffer()), data)
+})
+
+test('zero recorded duration keeps raw evidence and uses elapsed time in detail metrics', async () => {
+  const data = bytes(
+    context,
+    event('user_message', { message: 'start' }),
+    msg('x'),
+    step,
+    event('task_complete', { turn_id: 't', duration_ms: 0, time_to_first_token_ms: 0 })
+  )
+  const { result, performanceMetrics } = await analyzeDetail(data)
+  const { summarizePerformance } = await import('../dist/audit/analytics.js')
+  assert.equal(result.performance.turns[0].durationMs, 0)
+  assert.deepEqual(performanceMetrics, summarizePerformance(result.performance.turns))
+  assert.equal(performanceMetrics.completedTurnCount, 1)
+})

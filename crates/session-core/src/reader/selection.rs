@@ -107,7 +107,8 @@ impl Scope {
                     None
                 }
                 _ if selection == Selection::Timeline => keys!(
-                    "role"
+                    "replacement_history"
+                        | "role"
                         | "call_id"
                         | "name"
                         | "started_at"

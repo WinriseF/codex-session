@@ -2,7 +2,7 @@ import { scanSessionCompression } from './archive/scan.js'
 import { defaults, presetPlan } from './archive/rules.js'
 import { prepare, readRow, type CachedEdit, type Edits } from './archive/export.js'
 import { compareAudit, compareMedia } from './archive/validation.js'
-import { commandStats, compactionModels, summarizePerformance } from './metrics.js'
+import { commandStats } from './metrics.js'
 import { estimateApiCost, type PriceCatalog } from './api-cost.js'
 
 import { openTimeline } from '../timeline.js'
@@ -124,6 +124,7 @@ async function finishDetail(
 ) {
   const { signal } = options
   if (records.length !== analysis.summary.recordCount) throw new SessionError('INPUT_READ')
+  const inferredModels = new Map<number, string>()
   const result = parseCodexSession(
     {
       name: file.name,
@@ -134,9 +135,9 @@ async function finishDetail(
     records,
     analysis,
     memo,
-    task
+    task,
+    inferredModels
   )
-  const inferredModels = compactionModels(result, records)
   records.length = 0
   if (options.shell !== false && result.processes.length) {
     await analyzeShellProcesses(result.processes, options.shellBaseUrl, signal)
@@ -177,7 +178,14 @@ async function finishDetail(
   return {
     result,
     inferredModels,
-    performanceMetrics: summarizePerformance(result.performance.turns),
+    performanceMetrics: {
+      ...analysis.performance,
+      firstResponseAverageMs: analysis.performance.firstResponseAverageMs ?? undefined,
+      firstResponseP50Ms: analysis.performance.firstResponseP50Ms ?? undefined,
+      firstResponseP95Ms: analysis.performance.firstResponseP95Ms ?? undefined,
+      averageTurnDurationMs: analysis.performance.averageTurnDurationMs ?? undefined,
+      outputTokensPerSecond: analysis.performance.outputTokensPerSecond ?? undefined
+    },
     commandStats: commandStats(result.processes),
     cost: options.catalog
       ? estimateApiCost(

@@ -45,20 +45,49 @@ struct Step {
     cost: f64,
     cumulative: f64,
 }
+fn catalog(models: &[(String, Model)]) -> HashMap<&str, &Model> {
+    let mut lookup = HashMap::new();
+    for (name, m) in models {
+        lookup.insert(name.as_str(), m);
+    }
+    for (_, m) in models {
+        for a in &m.aliases {
+            lookup.entry(a).or_insert(m);
+        }
+    }
+    lookup
+}
+fn price(values: [u64; 5], model: &Model, unit: f64, parts: &mut Rates<f64>) -> Option<f64> {
+    let [input, cached, write, output, _] = values;
+    let rates = model
+        .long_context
+        .as_ref()
+        .filter(|t| input >= t.min_input_tokens)
+        .map_or(&model.rates, |t| &t.rates);
+    let mut cost = 0.;
+    for (n, rate, part) in [
+        (
+            input.checked_sub(cached)?.checked_sub(write)?,
+            rates.input,
+            &mut parts.input,
+        ),
+        (cached, rates.cached_input, &mut parts.cached_input),
+        (write, rates.cache_write_input, &mut parts.cache_write_input),
+        (output, rates.output, &mut parts.output),
+    ] {
+        let value = n as f64 * rate.filter(|r| *r >= 0.)? / unit;
+        cost += value;
+        *part += value;
+    }
+    cost.is_finite().then_some(cost)
+}
+
 impl Pricing {
     pub fn estimate(self) -> Option<Estimate> {
         if self.unit <= 0. || self.samples.is_empty() {
             return None;
         }
-        let mut lookup = HashMap::new();
-        for (name, m) in &self.models {
-            lookup.insert(name.as_str(), m);
-        }
-        for (_, m) in &self.models {
-            for a in &m.aliases {
-                lookup.entry(a).or_insert(m);
-            }
-        }
+        let lookup = catalog(&self.models);
         let mut total = 0.;
         let mut parts = Rates::<f64>::default();
         let mut steps = Vec::with_capacity(self.samples.len());
@@ -69,27 +98,7 @@ impl Pricing {
             }
             let name = name.filter(|n| !n.is_empty())?;
             let model = lookup.get(name.as_str())?;
-            let [input, cached, write, output, _] = values;
-            let rates = model
-                .long_context
-                .as_ref()
-                .filter(|t| input >= t.min_input_tokens)
-                .map_or(&model.rates, |t| &t.rates);
-            let mut cost = 0.;
-            for (n, rate, part) in [
-                (
-                    input.checked_sub(cached)?.checked_sub(write)?,
-                    rates.input,
-                    &mut parts.input,
-                ),
-                (cached, rates.cached_input, &mut parts.cached_input),
-                (write, rates.cache_write_input, &mut parts.cache_write_input),
-                (output, rates.output, &mut parts.output),
-            ] {
-                let value = n as f64 * rate.filter(|r| *r >= 0.)? / self.unit;
-                cost += value;
-                *part += value;
-            }
+            let cost = price(values, model, self.unit, &mut parts)?;
             total += cost;
             steps.push(Step {
                 step: i + 1,
@@ -105,6 +114,80 @@ impl Pricing {
         })
     }
 }
+// The binding interns host-local day, project and model strings once.
+// Preserve first appearance and invalidate prices for an entire model if
+// one of its steps is inconsistent. Other models remain independent.
+#[derive(Deserialize)]
+pub struct Grouping {
+    inherited: bool,
+    unit: Option<f64>,
+    models: Vec<(String, Model)>,
+    names: Vec<String>,
+    samples: Vec<([u32; 3], [u64; 5])>,
+}
+
+#[derive(Serialize, Default)]
+pub struct Bucket {
+    steps: u64,
+    tokens: u64,
+    input: u64,
+    cached: u64,
+    output: u64,
+    cost: f64,
+    priced: u64,
+    inherited: u64,
+}
+
+impl Grouping {
+    pub fn group(self) -> Result<Vec<([u32; 3], Bucket)>, crate::Error> {
+        use crate::checked_sum;
+        let lookup = catalog(&self.models);
+        let unit = self.unit.filter(|v| *v > 0. && !self.inherited);
+        let mut groups = indexmap::IndexMap::<[u32; 3], Bucket>::new();
+        let mut totals = HashMap::<u32, Option<f64>>::new();
+        for (key, values) in self.samples {
+            let model = key[2];
+            let bucket = groups.entry(key).or_default();
+            let [input, cached, _, output, tokens] = values;
+            bucket.steps += 1;
+            bucket.input = checked_sum(bucket.input, input)?;
+            bucket.cached = checked_sum(bucket.cached, cached)?;
+            bucket.output = checked_sum(bucket.output, output)?;
+            bucket.tokens = checked_sum(bucket.tokens, tokens)?;
+            if self.inherited {
+                bucket.inherited = bucket.tokens;
+            }
+            let Some(unit) = unit else { continue };
+            let name = self.names.get(model as usize).ok_or(crate::Error::Limit)?;
+            if name.is_empty() {
+                continue;
+            }
+            let Some(rates) = lookup.get(name.as_str()) else {
+                continue;
+            };
+            let total = totals.entry(model).or_insert(Some(0.));
+            if let Some(sum) = total {
+                if let Some(cost) = price(values, rates, unit, &mut Rates::default())
+                    && (*sum + cost).is_finite()
+                {
+                    bucket.cost += cost;
+                    bucket.priced += 1;
+                    *sum += cost;
+                } else {
+                    *total = None;
+                }
+            }
+        }
+        for (key, bucket) in &mut groups {
+            if totals.get(&key[2]) == Some(&None) {
+                bucket.cost = 0.;
+                bucket.priced = 0;
+            }
+        }
+        Ok(groups.into_iter().collect())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

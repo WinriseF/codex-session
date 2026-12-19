@@ -12,7 +12,7 @@ import {
   type RecordEnvelope
 } from './record-utils.js'
 import { toolCallInput } from './tool-record.js'
-import type { RequestActivity, SessionActivity, TraceEvent, TraceKind } from './types.js'
+import type { RequestActivity, SessionActivity, TokenUsageSample, TraceEvent, TraceKind } from './types.js'
 
 type Page = ReturnType<typeof bind>['trajectoryPage']
 
@@ -87,7 +87,7 @@ function stepLabel(step: RequestActivity) {
   )
 }
 
-// See trajectory_v1 in session-wasm. The high bit marks event mirrors.
+// See trajectory_v2 in session-wasm. Flags mark mirrors and response-only steps.
 const tags = {
   other: 0,
   start: 1,
@@ -102,7 +102,12 @@ const tags = {
 }
 const none = 0xffffffff
 
-function planTrace(rows: RecordEnvelope[], { tools, requests }: SessionActivity, trajectoryPage: Page) {
+function planTrace(
+  rows: RecordEnvelope[],
+  { tools, requests }: SessionActivity,
+  trajectoryPage: Page,
+  samples: TokenUsageSample[]
+) {
   const keys = new Map<string, number>(),
     turns = new Map<string, number>(),
     names: string[] = []
@@ -120,7 +125,11 @@ function planTrace(rows: RecordEnvelope[], { tools, requests }: SessionActivity,
     pos = 0
   let step = 0,
     tool = 0
-  for (const { record, sequence: seq } of rows) {
+  for (const {
+    record,
+    sequence: seq,
+    sourceRef: { line }
+  } of rows) {
     if (!record) continue
     const p = recordPayload(record),
       type = p.type,
@@ -144,19 +153,30 @@ function planTrace(rows: RecordEnvelope[], { tools, requests }: SessionActivity,
     while (tool < tools.length && Math.floor(tools[tool].sequence) === seq) tool++
     const request = requests[step]?.sequence === seq ? requests[step] : undefined
     if (first === tool && !request && kind === 'other') continue
-    if (pos + 32 > page.byteLength) {
+    const sample = request ? samples[step] : undefined
+    if (pos + 48 > page.byteLength) {
       page = trajectoryPage(pos)
       pos = 0
     }
     page.setUint32(pos, seq, true)
-    page.setUint32(pos + 4, tags[kind] | (mirror ? 128 : 0), true)
+    page.setUint32(
+      pos + 4,
+      tags[kind] |
+        (mirror ? 128 : 0) |
+        (sample?.responseOnly && record.type === 'token_usage_record' ? 256 : 0),
+      true
+    )
     page.setUint32(pos + 8, intern(asString(p.turn_id)) ?? none, true)
     page.setUint32(pos + 12, key ?? none, true)
     page.setUint32(pos + 16, first, true)
     page.setUint32(pos + 20, tool - first, true)
     page.setUint32(pos + 24, request ? step++ : none, true)
     page.setUint32(pos + 28, intern(request?.turnId) ?? none, true)
-    pos += 32
+    page.setUint32(pos + 32, line, true)
+    page.setUint32(pos + 36, Math.floor(line / 2 ** 32), true)
+    page.setUint32(pos + 40, intern(sample?.turnId) ?? none, true)
+    page.setUint32(pos + 44, intern(kind === 'context' ? asString(p.model) : sample?.model) ?? none, true)
+    pos += 48
   }
   return { nodes: trajectoryPage(pos, true), names }
 }
@@ -165,14 +185,19 @@ export function buildTrajectory(
   rows: RecordEnvelope[],
   activity: SessionActivity,
   decoded: Map<string, ExecDecodeResult>,
-  trajectoryPage: Page
+  trajectoryPage: Page,
+  samples: TokenUsageSample[],
+  inferred: Map<number, string>
 ) {
-  const { nodes, names } = planTrace(rows, activity, trajectoryPage)
+  const { nodes, names } = planTrace(rows, activity, trajectoryPage, samples)
+  const start = 4 + 8 * nodes.getUint32(0, true)
+  for (let i = 4; i < start; i += 8)
+    inferred.set(nodes.getUint32(i, true), names[nodes.getUint32(i + 4, true)])
   const events: TraceEvent[] = []
   const eventIds = new Map<string, string>()
   const nestedInputs = new Map<string, ExecDecodeResult['calls'][number]>()
   for (const batch of decoded.values()) for (const call of batch.calls) nestedInputs.set(call.id, call)
-  for (let i = 0; i < nodes.byteLength; i += 24) {
+  for (let i = start; i < nodes.byteLength; i += 24) {
     const seq = nodes.getUint32(i, true),
       turnId = nodes.getUint32(i + 8, true),
       pairSeq = nodes.getUint32(i + 12, true),

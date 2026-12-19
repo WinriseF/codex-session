@@ -1,4 +1,5 @@
 //! Static command semantics. Never spawn a process or resolve a path.
+pub mod shell;
 use serde::{Deserialize, Serialize};
 const PACKAGE_COMMANDS: &[&str] = &["npm", "pnpm", "yarn", "bun", "pip", "pip3", "uv"];
 const BUILD_COMMANDS: &[&str] = &[

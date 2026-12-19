@@ -19,7 +19,7 @@
 | 07 Shell | Tree-sitter WASM 生成语法树，audit/command 选择方言、分词、判断类别与子命令、识别管道和嵌套包装器、处理不完整脚本并生成摘要 | 加载语法、提取语法树范围和祖先 | audit、check-grammars.mjs |
 | 08 文件证据 | audit/files 与 patch 定位读取参数、展开路径、归并读写和移动、统计增删 | 还原来源引用，按区域设置排序 | audit、trace |
 | 09 轨迹 | audit/trajectory 按回合配对镜像、排序、建立父子关系并核对模型证据。audit/tools/detail 生成预览、附件数和跳转目标 | 按索引复用工具和步骤对象 | audit |
-| 10 搜索与下钻 | trace 和 audit/search 按字段匹配、行号去重、三字节片段索引与常驻分页 | 选择可见字段、按字节切片和展示原文 | trace、audit |
+| 10 搜索与下钻 | trace 和 audit/search 提取可见字段、对话分页、匹配、行号去重、目录索引和常驻分页 | 按字节切片、按需加载和取消查询 | trace、audit |
 | 11 多会话 | database 与 timeline 常驻索引、模型日期筛选、项目主归属、分组和增量替换 | 输入版本、时区与项目键，验证追加保证 | database、timeline、tail、refresh |
 | 12 文件存储 | database 与 timeline 分桶、P50/P95、大文件、前五/前十占用及七种排序 | 提供物理大小、选择筛选条件 | database、timeline |
 | 13 费用 | audit/pricing 匹配别名与上下文分档，按项目、日期与模型汇总步骤及费用 | 使用方传入价格，SDK 验证输入 | audit |

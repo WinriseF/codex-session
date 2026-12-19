@@ -24,9 +24,7 @@ const modules = [
   'session-compression',
   'shell-analysis',
   'stream',
-  'tool-record',
   'trajectory-reader',
-  'trajectory',
   'types',
   ...['export', 'gzip', 'records', 'rules', 'scan', 'transform', 'validation'].map(
     (name) => 'archive/' + name

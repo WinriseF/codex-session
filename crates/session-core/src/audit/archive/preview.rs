@@ -86,19 +86,7 @@ pub(super) fn label(kind: &str, root: &str, p: &Value<'_>) -> String {
     s.into()
 }
 
-fn prefix(s: &str, limit: usize) -> &str {
-    if s.len() <= limit {
-        return s;
-    }
-    let mut n = 0;
-    for (i, ch) in s.char_indices() {
-        n += ch.len_utf16();
-        if n > limit {
-            return &s[..i];
-        }
-    }
-    s
-}
+use crate::text::prefix;
 fn short(s: &str) -> String {
     let cut = prefix(s, 1280);
     let text = mask_media(cut, true);

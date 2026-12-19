@@ -1,5 +1,5 @@
 import { mediaText } from './core.js'
-import { recordPayload, type CodexRecord, type ScanImages } from './record-utils.js'
+import { type ScanImages } from './record-utils.js'
 
 // All offsets are local to one source row. Display projections can drop
 // hidden images. Editing and rule accounting must preserve their ranges.
@@ -90,36 +90,4 @@ export function withImages(source: Blob, json: string, images: ScanImages) {
   }
   parts.push(json.slice(cursor))
   return new Blob(parts)
-}
-
-/** @internal Decode a Rust-validated row for a display projection. */
-export function parseBody(
-  bytes: Uint8Array<ArrayBuffer>,
-  decoder: TextDecoder,
-  kind?: string | null,
-  sub?: string | null
-) {
-  if (bytes.length >= 65536 && kind === 'response_item' && (sub === 'message' || sub?.endsWith('_output'))) {
-    const small = compactImages(bytes, decoder)
-    if (small !== undefined) {
-      const record = JSON.parse(small) as CodexRecord
-      if (sub === 'message') return record
-      // Non-image result blocks may be displayed as verbatim JSON. Fall back
-      // to the full body unless every block has an independent display field.
-      const p = recordPayload(record)
-      const blocks = p.output ?? p.result
-      if (
-        Array.isArray(blocks) &&
-        blocks.every(
-          (b) =>
-            b?.type === 'input_image' ||
-            b?.type === 'image' ||
-            typeof b?.text === 'string' ||
-            typeof b !== 'object'
-        )
-      )
-        return record
-    }
-  }
-  return JSON.parse(decoder.decode(bytes)) as CodexRecord
 }

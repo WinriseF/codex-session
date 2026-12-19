@@ -1,6 +1,7 @@
 //! Binary pages for selected UTF-8 records. JSONL rows can be larger than
 //! the small JSON control channel. A partial row cannot change scan state.
 use super::write_json;
+use codex_session_core::audit::search::{conversation, display};
 use codex_session_core::{
     Error,
     audit::archive::{self, Options, Scanner},
@@ -87,6 +88,14 @@ impl Records {
                 }
             }
             4 => write_json(out, &archive::without_inline(text)),
+            6 => write_json(out, &display::inspect(text)?),
+            7 => write_json(out, &display::message(text)?),
+            8 => {
+                if let Some(item) = conversation::visible(text)? {
+                    write_json(out, &item)
+                }
+            }
+            9 => write_json(out, &archive::without_inline(&display::message(text)?)),
             _ => return Err(Error::Limit),
         }
         Ok(())

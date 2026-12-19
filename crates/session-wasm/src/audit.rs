@@ -1,7 +1,14 @@
 //! Audit calls have independent state and cannot mutate a resident timeline.
 use super::{respond, write_json};
 use codex_session_core::audit::{archive, command, pricing};
-use codex_session_core::{Error, audit::search::Search};
+use codex_session_core::{
+    Error,
+    audit::search::{
+        Search,
+        conversation::Conversation,
+        directory::{Directory, Mode, Paths},
+    },
+};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 
@@ -16,6 +23,13 @@ enum Word<'a> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum Command {
+    Conversation(u64, u64),
+    Lookup(String, String),
+    Gather(Mode, String, String, u64),
+    Paths(u32, Vec<Paths>),
+    CancelGather(u32),
+    FinishGather(u32, u64),
+    Prune(std::collections::HashSet<String>),
     Search {
         query: Option<String>,
         limit: usize,
@@ -51,6 +65,8 @@ enum Command {
 #[derive(Default)]
 struct State {
     search: Option<Search>,
+    directory: Directory,
+    conversation: Option<Conversation>,
     records: super::records::Records,
     shell: command::shell::Job,
     dialects: command::dialect::Plan,
@@ -69,6 +85,19 @@ pub extern "C" fn audit_v1(len: usize, first: bool, last: bool) -> i32 {
             };
             let out = &mut bridge.output;
             match cmd {
+                Command::Conversation(bytes, count) => {
+                    state.conversation = Some(Conversation::new(bytes, count)?)
+                }
+                Command::Lookup(key, query) => write_json(out, &state.directory.get(&key, &query)),
+                Command::Gather(mode, id, query, budget) => {
+                    write_json(out, &state.directory.begin(mode, id, query, budget)?)
+                }
+                Command::CancelGather(token) => state.directory.cancel(token),
+                Command::FinishGather(token, skipped) => {
+                    write_json(out, &state.directory.finish(token, skipped)?)
+                }
+                Command::Paths(token, rows) => state.directory.paths(token, rows)?,
+                Command::Prune(versions) => state.directory.prune(versions),
                 Command::Search { query, limit } => state.search = Some(Search::new(limit, query)?),
                 Command::Find {
                     query,
@@ -129,15 +158,37 @@ pub extern "C" fn audit_v1(len: usize, first: bool, last: bool) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn search_field_v1(len: usize, line: f64, last: bool) -> i32 {
-    respond(|bridge| {
+pub extern "C" fn directory_page_v1(token: u32, len: usize) -> i32 {
+    respond(|b| {
         STATE.with_borrow_mut(|state| {
-            let bytes = bridge.input.get(..len).ok_or(Error::Limit)?;
-            state
-                .search
-                .as_mut()
-                .ok_or(Error::Limit)?
-                .push(line as u64, bytes, last)
+            if state
+                .directory
+                .push(token, b.input.get(..len).ok_or(Error::Limit)?)?
+            {
+                b.output.push(1);
+            }
+            Ok(())
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn conversation_v1(len: usize, last: bool) -> i32 {
+    respond(|b| {
+        STATE.with_borrow_mut(|state| {
+            if last {
+                write_json(
+                    &mut b.output,
+                    &(0, state.conversation.take().ok_or(Error::Limit)?.finish()),
+                );
+            } else {
+                let bytes = b.input.get(..len).ok_or(Error::Limit)?;
+                let (used, page) = state.conversation.as_mut().ok_or(Error::Limit)?.read(bytes);
+                if let Some(page) = page {
+                    write_json(&mut b.output, &(used, page))
+                }
+            }
+            Ok(())
         })
     })
 }
@@ -148,7 +199,7 @@ pub extern "C" fn record_v1(
     first: bool,
     last: bool,
     mode: u32,
-    seq: u32,
+    seq: f64,
     size: u32,
 ) -> i32 {
     respond(|b| {
@@ -165,7 +216,20 @@ pub extern "C" fn record_v1(
                 data = message;
                 data.as_slice()
             };
-            records.record(bytes, mode, seq, u64::from(size), &mut b.output)
+            if mode == 5 {
+                let text = str::from_utf8(bytes).map_err(|_| Error::Limit)?;
+                let retry = state.search.as_mut().ok_or(Error::Limit)?.record(
+                    seq as u64,
+                    text,
+                    size != 0,
+                )?;
+                if retry {
+                    write_json(&mut b.output, &true);
+                }
+                Ok(())
+            } else {
+                records.record(bytes, mode, seq as u32, u64::from(size), &mut b.output)
+            }
         })
     })
 }

@@ -1,6 +1,10 @@
 //! Case-insensitive literal matching over the same display fields as inspection.
 //! A one-shot search retains hits only. The optional index keeps each field
 //! separately, so a match can cross pages but never cross field boundaries.
+pub mod conversation;
+pub mod directory;
+pub mod display;
+mod lines;
 use crate::{Error, MAX_SAFE};
 use memchr::memmem::Finder;
 use serde::Serialize;

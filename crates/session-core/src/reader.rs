@@ -1,4 +1,4 @@
-mod ascii;
+pub(crate) mod ascii;
 mod project;
 mod selection;
 use memchr::memchr_iter;

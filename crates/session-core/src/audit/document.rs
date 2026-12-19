@@ -2,7 +2,7 @@
 //! Borrow unescaped fields and numeric tokens from the original row. Ordered
 //! objects keep the last value and first position of a repeated key. This
 //! matters for previews, displayed command inputs and lossless JSONL edits.
-use crate::text::space;
+use crate::{reader::ascii::ascii_prefix, text::space};
 use indexmap::IndexMap;
 use std::{borrow::Cow, ops::Index};
 
@@ -34,7 +34,21 @@ pub(crate) fn number(n: f64) -> String {
     ryu_js::Buffer::new().format(n).to_owned()
 }
 
+// Large unescaped ASCII fields (including Base64) already have their
+// final JSON representation. Reuse the reader's vectorized string scan.
+fn quote(out: &mut String, s: &str) {
+    if ascii_prefix(s.as_bytes()) == s.len() {
+        out.push('"');
+        out.push_str(s);
+        out.push('"');
+    } else {
+        out.push_str(&serde_json::to_string(s).expect("JSON text"));
+    }
+}
 pub(crate) fn quoted_len(s: &str) -> usize {
+    if ascii_prefix(s.as_bytes()) == s.len() {
+        return s.len() + 2;
+    }
     let mut n = s.len() + 2;
     for b in s.bytes() {
         n += match b {
@@ -231,7 +245,7 @@ impl<'s> Value<'s> {
         match self {
             Self::Missing | Self::Null => out.push_str("null"),
             Self::Bool(v) => out.push_str(if *v { "true" } else { "false" }),
-            Self::Text(s) => out.push_str(&serde_json::to_string(s).unwrap()),
+            Self::Text(s) => quote(out, s),
             Self::Number(s) if exact => out.push_str(s),
             Self::Number(_) => match self.finite() {
                 Some(v) => out.push_str(ryu_js::Buffer::new().format_finite(v)),
@@ -257,7 +271,7 @@ impl<'s> Value<'s> {
                     }
                     separator(out, n);
                     n += 1;
-                    out.push_str(&serde_json::to_string(key).unwrap());
+                    quote(out, key);
                     out.push_str(if pretty { ": " } else { ":" });
                     value.write(out, pretty, exact, depth + 1);
                 }
@@ -319,6 +333,11 @@ impl<'s> Parser<'s> {
     fn string(&mut self) -> Option<Cow<'s, str>> {
         let original = self.rest;
         let body = original.strip_prefix('"')?;
+        let first = ascii_prefix(body.as_bytes());
+        if body.as_bytes().get(first) == Some(&b'"') {
+            self.rest = &body[first + 1..];
+            return Some(Cow::Borrowed(&body[..first]));
+        }
         let mut pos = 0;
         loop {
             let i = pos + memchr::memchr2(b'"', b'\\', body.as_bytes().get(pos..)?)?;

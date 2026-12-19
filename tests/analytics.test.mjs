@@ -386,3 +386,67 @@ test('usage groups preserve order, aliases and long rates while invalidating a w
     ]
   )
 })
+
+test('concurrent directory searches release only the aborted job and never publish partial rows', async () => {
+  const cache = new SearchCache(65536)
+  const event = JSON.stringify({ type: 'event_msg', payload: { type: 'error', message: 'partial' } }) + '\n'
+  const bad = new File([event + event], 'pending.jsonl'),
+    good = file(event)
+  const controller = new AbortController()
+  let resolve,
+    stopped = false
+  const ready = new Promise((r) => {
+    resolve = r
+  })
+  const original = bad.stream.bind(bad)
+  bad.stream = () =>
+    new ReadableStream({
+      start(c) {
+        c.enqueue(new TextEncoder().encode(event))
+        resolve()
+      },
+      cancel() {
+        stopped = true
+      }
+    })
+  const pending = searchFile(
+    { file: bad, query: 'partial', mode: 'tools' },
+    { key: 'stalled', cache, signal: controller.signal }
+  )
+  await ready
+  const completed = await searchFile({ file: good, query: 'partial', mode: 'tools' }, { key: 'done', cache })
+  assert.equal(completed.count, 1)
+  controller.abort()
+  await assert.rejects(pending, { code: 'ABORTED' })
+  assert.equal(stopped, true)
+  assert.equal(cache.get('tools:' + versionOf('stalled', bad)), undefined)
+  bad.stream = original
+  assert.equal(
+    (await searchFile({ file: bad, query: 'partial', mode: 'tools' }, { key: 'stalled', cache })).count,
+    2
+  )
+  good.stream = () => {
+    throw Error('completed index was lost')
+  }
+  assert.deepEqual(
+    await searchFile({ file: good, query: 'PARTIAL', mode: 'tools' }, { key: 'done', cache }),
+    completed
+  )
+  cache.clear()
+})
+
+test('escaped role and event type spellings are consistent across collection search and conversation pages', async () => {
+  const raw =
+    '{"type":"event_msg","payload":{"type":"user_mess\\u0061ge","message":"你好🌏"}}\n' +
+    '{"type":"response_item","payload":{"type":"function_c\\u0061ll","name":"read_file","input":{"path":"文档.rs"}}}'
+  const data = file(raw)
+  const reader = await import('../dist/audit/index.js')
+  const messages = []
+  for await (const page of reader.conversationPages(decodeInput(data), 5, 1)) messages.push(...page.messages)
+  assert.deepEqual(messages, [{ line: 1, role: 'user', text: '你好🌏' }])
+  assert.deepEqual(await searchFile({ file: data, mode: 'tools', query: '文档.rs' }), {
+    count: 1,
+    skipped: 0,
+    lines: [2]
+  })
+})

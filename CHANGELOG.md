@@ -11,6 +11,7 @@
 - Project selected detail rows, interpret tool output, link trace events and assemble file evidence in Rust. Reuse the timeline instance and return linked objects in pages.
 - Select shell dialects, resolve nested command context, generate labels and recover incomplete scripts in Rust. Keep Tree-sitter language loading optional.
 - Scan and rewrite archive records in Rust using original numeric tokens and stable attachment indices. End bounded previews on complete Unicode characters.
+- Run conversation paging, trace field projection and directory matching in Rust. Preserve independent cancellation and the existing optional search budget. Conversation pages load the bundled WASM on first iteration.
 - Add opt-in local reconciliation and move synthetic parser regressions to the SDK.
 
 ## 0.2.0 · 2026-12-18

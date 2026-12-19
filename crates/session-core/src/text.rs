@@ -64,6 +64,20 @@ impl Offsets {
     }
 }
 
+pub(crate) fn prefix(s: &str, limit: usize) -> &str {
+    if s.len() <= limit {
+        return s;
+    }
+    let mut n = 0;
+    for (i, ch) in s.char_indices() {
+        n += ch.len_utf16();
+        if n > limit {
+            return &s[..i];
+        }
+    }
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

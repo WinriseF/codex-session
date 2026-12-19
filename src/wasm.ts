@@ -24,14 +24,14 @@ interface Binding {
   media_text_v1?(len: number): number
   media_page_v1?(len: number, first: number): number
   media_v1?(len: number, first: number, last: number, images: number): number
-  search_field_v1?(len: number, line: number, last: number): number
+  directory_page_v1?(token: number, len: number): number
   detail_body_v1?(len: number, first: number, last: number, seq: number, at: number): number
   audit_v1?: PageWriter
   exec_v1?: PageWriter
   record_v1?(len: number, first: number, last: number, mode: number, seq: number, size: number): number
   timeline_v1?: PageWriter
   timeline_v2?: PageWriter
-  message_page_v1?(len: number, last: number): number
+  conversation_v1?(len: number, last: number): number
   begin_trace?(len: number, max: number): number
   fingerprint_v1?(len: number): bigint
   begin_headers_v3?(compaction: number): number
@@ -325,23 +325,13 @@ export function bind(
     return readResult<Summary | Inspection | IndexRecord[]>(length)
   }
 
-  function messagePage(data: Uint8Array | undefined, visit: (line: number, bytes: Uint8Array) => void) {
-    if (!wasm.message_page_v1) throw new SessionError('WASM_INIT')
+  function conversation(data?: Uint8Array) {
+    const entry = wasm.conversation_v1
+    if (!entry) throw new SessionError('WASM_INIT')
     if (data) new Uint8Array(wasm.memory.buffer, ptr, data.length).set(data)
-    const length = wasm.message_page_v1(data?.length ?? 0, +!data)
-    if (length < 0) readResult(length)
-    if (!length) return
-    const view = new DataView(wasm.memory.buffer, wasm.output(), length)
-    for (let pos = 0; pos < length;) {
-      const line = view.getFloat64(pos, true)
-      if (!line)
-        return JSON.parse(
-          decoder.decode(new Uint8Array(view.buffer, view.byteOffset + pos + 8, length - pos - 8))
-        ) as TraceReport
-      const size = view.getUint32(pos + 8, true)
-      visit(line, new Uint8Array(view.buffer, view.byteOffset + pos + 12, size))
-      pos += 12 + size
-    }
+    return readResult<[number, import('./audit/conversation.js').ConversationPage]>(
+      entry(data?.length ?? 0, +!data)
+    )
   }
   function finishTrace() {
     return readResult<TraceReport>(wasm.feed(0, 1))
@@ -414,24 +404,45 @@ export function bind(
     return binary<T>(data, (len, first, last) => entry(len, first, last, sequence, at))
   }
   function record<T>(
-    op: 'scan' | 'process' | 'edit' | 'withoutMedia',
+    op:
+      | 'scan'
+      | 'process'
+      | 'edit'
+      | 'withoutMedia'
+      | 'search'
+      | 'inspect'
+      | 'message'
+      | 'visible'
+      | 'markdown',
     data: Uint8Array | string,
     sequence = 0,
     size = 0
   ) {
     const entry = wasm.record_v1
     if (!entry) throw new SessionError('WASM_INIT')
-    const mode = { scan: 1, process: 2, edit: 3, withoutMedia: 4 }[op]
+    const mode = {
+      scan: 1,
+      process: 2,
+      edit: 3,
+      withoutMedia: 4,
+      search: 5,
+      inspect: 6,
+      message: 7,
+      visible: 8,
+      markdown: 9
+    }[op]
     return binary<T>(
       typeof data === 'string' ? encoder.encode(data) : data,
       (len, first, last) => entry(len, first, last, mode, sequence, size),
       op === 'edit'
     ) as T
   }
-  function searchField(line: number, text: string) {
-    const entry = wasm.search_field_v1
-    if (!entry) throw new SessionError('WASM_INIT')
-    readResult(writePages(text, (len, _, last) => entry(len, line, last)))
+  function directoryPage(token: number, bytes: Uint8Array) {
+    if (!wasm.directory_page_v1) throw new SessionError('WASM_INIT')
+    new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes)
+    const size = wasm.directory_page_v1(token, bytes.length)
+    if (size < 0) readResult(size)
+    return size === 1
   }
   const archive = <T>(message: unknown) => send<T>(wasm.archive_v1, JSON.stringify(message))
   function mediaText(data: Uint8Array) {
@@ -498,12 +509,12 @@ export function bind(
     startFile,
     startTrace,
     finishTrace,
-    messagePage,
+    conversation,
     command,
     timeline,
     audit,
     detailBody,
-    searchField,
+    directoryPage,
     analyzeEvents,
     eventPage: (events: string[]) => send<void>(wasm.timeline_v2, '{"eventPage":[' + events.join(',') + ']}'),
     archive,

@@ -9,9 +9,9 @@ import type {
   SessionCompressionRuleId as Rule,
   TraceEvent
 } from '../types.js'
-import { messageText } from '../trajectory.js'
+import { auditEngine } from '../core.js'
 import { historyRange } from './scan.js'
-import { rewriteRecord, withoutInlineMedia } from './transform.js'
+import { rewriteRecord } from './transform.js'
 import { dropRules, type OutputOptions, type Plan } from './rules.js'
 
 export type Edits = { plan: Plan; options: OutputOptions; keep: Map<number, number[]> }
@@ -167,13 +167,15 @@ export async function prepare(
 
 export async function conversation(file: File, events: TraceEvent[], signal?: AbortSignal) {
   const parts: BlobPart[] = ['# Codex Session\n']
+  const reader = auditEngine()
   let turn = -1
   for (const event of events) {
     signal?.throwIfAborted()
     if (event.kind !== 'assistant' && event.kind !== 'user') continue
     const ref = event.refs[0]
-    const text = withoutInlineMedia(
-      messageText(JSON.parse(await file.slice(ref.byteStart, ref.byteEnd).text()))
+    const text = reader.record<string>(
+      'markdown',
+      new Uint8Array(await file.slice(ref.byteStart, ref.byteEnd).arrayBuffer())
     )
     if (event.turn !== turn) {
       turn = event.turn

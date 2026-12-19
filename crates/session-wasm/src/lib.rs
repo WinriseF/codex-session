@@ -105,37 +105,6 @@ pub extern "C" fn begin_trace(len: usize, max: usize) -> i32 {
     })
 }
 
-// Reuse the trace projection for directory searches. Each field is a
-// physical line (f64), byte length (u32) and normalized UTF-8. The final
-// page ends with a zero line followed by the ordinary JSON report.
-#[unsafe(no_mangle)]
-pub extern "C" fn message_page_v1(len: usize, last: bool) -> i32 {
-    respond(|b| {
-        let Some(Mode::Trace(mut trace)) = b.task.take() else {
-            return Err(Error::Limit);
-        };
-        trace.project_messages();
-        trace.push(b.input.get(..len).ok_or(Error::Limit)?)?;
-        let out = &mut b.output;
-        let mut emit = |fields: Vec<(u64, String)>| {
-            for (line, text) in fields {
-                out.extend_from_slice(&(line as f64).to_le_bytes());
-                out.extend_from_slice(&(text.len() as u32).to_le_bytes());
-                out.extend_from_slice(text.as_bytes());
-            }
-        };
-        if last {
-            let report = trace.finish_with_messages(emit)?;
-            out.extend_from_slice(&0f64.to_le_bytes());
-            write_json(out, &report);
-        } else {
-            emit(trace.take_messages());
-            b.task = Some(Mode::Trace(trace));
-        }
-        Ok(())
-    })
-}
-
 // A failed literal probe returns zero without committing partial calls.
 // The input page is borrowed for the duration of this invocation only.
 #[unsafe(no_mangle)]

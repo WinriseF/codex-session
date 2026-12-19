@@ -38,10 +38,10 @@ export async function assertSource(file: File, expected: string, signal?: AbortS
 export async function visitJsonlFile(
   file: Input,
   visit: (record: RecordEnvelope) => void,
-  progress?: Progress,
-  signal?: AbortSignal,
-  body?: (row: Header) => boolean,
-  project?: (header: Header, data: Uint8Array<ArrayBuffer>) => void
+  progress: Progress | undefined,
+  signal: AbortSignal | undefined,
+  body: ((row: Header) => boolean) | undefined,
+  project: (header: Header, data: Uint8Array<ArrayBuffer>) => void
 ) {
   const headers = bind(await loadModule({}), {}, body ? 'headers' : 'compaction')
   const scheduler = createScheduler()
@@ -55,7 +55,7 @@ export async function visitJsonlFile(
     },
     512 * 1024 ** 2,
     body ?? (() => true),
-    project ?? 'search'
+    project
   )
   const notify = (bytesRead: number) => progress?.({ bytesRead, records, diagnostics: diagnosticCount })
   function feed(bytes?: Uint8Array): undefined {

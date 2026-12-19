@@ -1,7 +1,6 @@
 import { limit } from '../wasm.js'
 import { SessionError, type IndexRecord } from '../types.js'
 import type { RecordEnvelope } from './record-utils.js'
-import { parseBody } from './images.js'
 
 // Browser Web IDL may reject resizable views in TextDecoder and Blob.
 // Copy only a requested record in that case, never a skipped history.
@@ -25,7 +24,7 @@ export function recordSink(
   visit: (row: RecordEnvelope) => void,
   maxRecordBytes: number,
   wanted: (header: Header) => boolean,
-  mode: 'search' | ((row: Header, bytes: Uint8Array<ArrayBuffer>) => void)
+  project: (row: Header, bytes: Uint8Array<ArrayBuffer>) => void
 ) {
   const max = limit(maxRecordBytes, 512 * 1024 ** 2)
   const decoder = new TextDecoder('utf-8', { fatal: true })
@@ -71,14 +70,11 @@ export function recordSink(
     }
     const part = chunk ?? new Uint8Array()
     for (const row of rows ?? []) {
-      const { sequence, line, byteStart, byteEnd, lineEnd, type, payloadType, timestamp } = row
+      const { sequence, line, byteStart, byteEnd, lineEnd, type } = row
       const e: RecordEnvelope = { sequence, lineEnd, sourceRef: { line, byteStart, byteEnd } }
       if (row.history) e.history = row.history
       if (type === null) e.parseError = row.diagnostic
-      else if (!wanted(row)) {
-        if (typeof mode !== 'function')
-          e.record = { type, timestamp: timestamp ?? undefined, payload: { type: payloadType ?? undefined } }
-      } else {
+      else if (wanted(row)) {
         if (byteEnd - byteStart > max) throw new SessionError('RESOURCE_LIMIT')
         let bytes
         if (byteStart >= offset) bytes = part.subarray(byteStart - offset, byteEnd - offset)
@@ -89,8 +85,7 @@ export function recordSink(
           bytes = tail.subarray(start, start + byteEnd - byteStart - omitted)
         }
         const view = direct ? (bytes as Uint8Array<ArrayBuffer>) : fixed(bytes)
-        if (typeof mode === 'function') mode(row, view)
-        else e.record = parseBody(view, decoder, type, payloadType)
+        project(row, view)
       }
       visit(e)
     }

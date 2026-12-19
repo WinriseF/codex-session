@@ -1,11 +1,10 @@
 // Adapted from the MIT reference. See vendor/README.md.
-import { auditTask } from '../core.js'
+import { auditTask, auditEngine } from '../core.js'
 import { processRecord } from './transform.js'
 import { readRow, type CachedEdit, type Edits } from './export.js'
 import { mediaRemoved } from './rules.js'
 import { estimateApiCost, type PriceCatalog } from '../api-cost.js'
 import type { SessionParseResult, SessionCompressionRecord as Entry } from '../types.js'
-import { messageText } from '../trajectory.js'
 export type Check = { label: string; before: string; after: string; equal: boolean; difference?: number }
 
 // Compare content in order, ignoring physical offsets and sequence numbers that change after export.
@@ -45,9 +44,13 @@ export async function compareAudit(
     r.trajectory.filter((e) => e.kind === 'user' || e.kind === 'assistant')
   const a = messages(original),
     b = messages(result)
+  const reader = auditEngine()
   const text = async (file: File, event: (typeof a)[number]) => {
     const ref = event.refs[0]
-    return messageText(JSON.parse(await file.slice(ref.byteStart, ref.byteEnd).text()))
+    return reader.record<string>(
+      'message',
+      new Uint8Array(await file.slice(ref.byteStart, ref.byteEnd).arrayBuffer())
+    )
   }
   let i = 0
   for (; i < Math.min(a.length, b.length); i++) {

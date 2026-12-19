@@ -1,245 +1,105 @@
 import { auditEngine } from './core.js'
-import { createScheduler, pump, decodedViews } from '../input.js'
-import { SessionError } from '../types.js'
-import type { FileAudit } from './types.js'
-import { inspectTrace } from '../index.js'
+import { createScheduler, pump } from '../input.js'
+import { SessionError, type Input } from '../types.js'
 import { analyzeDetail } from './index.js'
 import { versionOf } from './collection.js'
 export type SearchMode = 'messages' | 'tools' | 'files' | 'identity'
 export type SearchRequest = { file: File; query: string; mode: Exclude<SearchMode, 'identity'> }
 export type SearchResult = { lines: number[]; count: number; skipped: number }
-type Row = { line: number; text: Uint8Array }
-type Index = { bytes: number; skipped: number; rows: Row[] }
-type PathIndex = { bytes: number; skipped: number; paths: Array<{ names: string[]; lines: number[] }> }
-const MiB = 1024 ** 2
-const encoder = new TextEncoder()
-const normalize = (s: string) => s.replaceAll('\\', '/').toLowerCase()
 
-// Each cache is local to a single directory Worker. Account for normalized
-// UTF-8 data and per-row overhead. Never return results from a partial index.
+// The directory Worker owns one optional index. Dropping the engine also
+// releases its WASM high-water mark. In-flight operations complete on their
+// original instance and cannot repopulate a cleared index.
 export class SearchCache {
-  private entries = new Map<string, Index | PathIndex>()
-  private used = 0
-  constructor(readonly budget = 256 * MiB) {
+  private active?: ReturnType<typeof auditEngine>
+  constructor(readonly budget = 256 * 1024 ** 2) {
     if (!Number.isSafeInteger(budget) || budget < 0) throw new RangeError('Invalid search budget')
   }
+  /** @internal */
+  reader() {
+    return (this.active ??= auditEngine())
+  }
+  /** @internal */
+  get(key: string, query = '') {
+    return this.active?.audit<SearchResult | null>({ lookup: [key, query] }) ?? undefined
+  }
   clear() {
-    this.entries.clear()
-    this.used = 0
-  }
-  /** @internal */
-  get(key: string) {
-    const item = this.entries.get(key)
-    if (item) {
-      this.entries.delete(key)
-      this.entries.set(key, item)
-    }
-    return item
-  }
-  /** @internal */
-  put(key: string, value: Index | PathIndex) {
-    if (value.bytes > this.budget) return
-    this.remove(key)
-    while (this.used + value.bytes > this.budget) this.remove(this.entries.keys().next().value!)
-    this.entries.set(key, value)
-    this.used += value.bytes
-  }
-  private remove(key: string) {
-    this.used -= this.entries.get(key)?.bytes ?? 0
-    this.entries.delete(key)
+    this.active = undefined
   }
   prune(versions: Set<string>) {
-    for (const key of this.entries.keys())
-      if (!versions.has(key.slice(key.indexOf(':') + 1))) this.remove(key)
+    if (!versions.size) this.clear()
+    else this.active?.audit({ prune: [...versions] })
   }
 }
 
-function add(result: SearchResult, line: number) {
-  result.count++
-  if (result.lines.length < 20) result.lines.push(line)
+// Retain the original public property order for serialized reports.
+function ordered(mode: SearchRequest['mode'], result: SearchResult) {
+  const { count, lines, skipped } = result
+  return mode === 'files' ? { count, lines, skipped } : result
 }
 
-function pathIndex(audit: FileAudit, skipped: number): PathIndex {
-  const paths: PathIndex['paths'] = []
-  let bytes = 128
-  function store(names: string[], occurrences: { sourceRef?: { line: number } }[]) {
-    const lines = occurrences.flatMap((o) => (o.sourceRef ? [o.sourceRef.line] : []))
-    bytes += 160 + lines.length * 8 + names.reduce((n, s) => n + 2 * s.length + 48, 0)
-    paths.push({ names: names.map(normalize), lines })
-  }
-  for (const read of audit.reads) store([read.path], read.occurrences)
-  for (const change of audit.changes) store([change.path, ...change.originalPaths], change.patches)
-  return { bytes, skipped, paths }
-}
-
-function lookup(index: Index | PathIndex, query: string): SearchResult {
-  const result: SearchResult = { lines: [], count: 0, skipped: index.skipped }
-  if ('paths' in index) {
-    const needle = normalize(query)
-    const matches = new Set<number>()
-    for (const { names, lines } of index.paths)
-      if (names.some((name) => name.includes(needle))) for (const line of lines) matches.add(line)
-    return {
-      count: matches.size,
-      lines: [...matches].sort((a, b) => a - b).slice(0, 20),
-      skipped: index.skipped
-    }
-  }
-  const needle = encoder.encode(query.toLowerCase())
-  for (const { line, text } of index.rows) if (contains(text, needle)) add(result, line)
-  return result
-}
-
-// UTF-8 preserves substring boundaries. Jump to candidate bytes in native code
-// instead of decoding large tool outputs into JS strings on every keystroke.
-function contains(text: Uint8Array, needle: Uint8Array) {
-  if (!needle.length) return true
-  if (needle.length === 1) return text.includes(needle[0])
-  let comparisons = 0
-  for (
-    let i = text.indexOf(needle[0]);
-    i >= 0 && i + needle.length <= text.length;
-    i = text.indexOf(needle[0], i + 1)
-  ) {
-    let j = 1
-    while (j < needle.length && needle[j] === text[i + j]) j++
-    // Bound the work for repeated prefixes in generated tool output.
-    comparisons += j
-    if (comparisons > text.length * 2) {
-      const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
-      return decoder.decode(text).includes(decoder.decode(needle))
-    }
-    if (j === needle.length) return true
-  }
-  return false
-}
-
-function collector(budget: number) {
-  let index: Index | undefined = { bytes: 128, rows: [], skipped: 0 }
-  return {
-    push(line: number, lower: string | Uint8Array) {
-      if (!index) return
-      const text = typeof lower === 'string' ? encoder.encode(lower) : lower
-      index.bytes += text.byteLength + 160
-      if (index.bytes > budget) index = undefined
-      else index.rows.push({ line, text: typeof lower === 'string' ? text : text.slice() })
-    },
-    finish(skipped: number) {
-      if (index) index.skipped = skipped
-      return index
-    }
-  }
-}
-
-// Only tool search needs verbatim JSON fields. The message path below
-// consumes Rust's validated, normalized projection directly.
-async function searchToolRows(
-  chunks: AsyncIterable<Uint8Array>,
+async function search(
+  input: Input,
+  mode: SearchRequest['mode'],
   query: string,
-  store?: ReturnType<typeof collector>
+  id: string,
+  cache?: SearchCache,
+  signal: AbortSignal = new AbortController().signal
 ): Promise<SearchResult> {
-  const result: SearchResult = { lines: [], count: 0, skipped: 0 }
-  const needle = query.toLowerCase()
-  function visit(line: number, text?: string) {
-    if (text === undefined) {
-      result.skipped++
-      return
-    }
-    if (!/_(?:call|output|end)"|"error"/.test(text)) return
-    try {
-      const { type, payload: p } = JSON.parse(text)
-      const kind = p?.type
-      let body: unknown
-      if (type === 'response_item' && /_call$/.test(kind)) body = [p.name, p.arguments, p.input, p.action]
-      else if (type === 'response_item' && /_output$/.test(kind)) body = p.output ?? p.result
-      else if (type === 'event_msg' && (kind === 'error' || /_end$/.test(kind))) body = p
-      if (body != null) {
-        const lower = (typeof body === 'string' ? body : JSON.stringify(body)).toLowerCase()
-        if (lower.includes(needle)) add(result, line)
-        store?.push(line, lower)
+  signal.throwIfAborted()
+  const hit = cache?.get(id, query)
+  if (hit) return ordered(mode, hit)
+  const reader = cache?.reader() ?? auditEngine()
+  const run = reader.audit
+  const token = run<number>({ gather: [mode, id, query, cache?.budget ?? 0] })
+  let skipped = 0
+  try {
+    if (mode === 'files') {
+      const { result, coverage } = await analyzeDetail(input, {
+        signal,
+        maxDecodedBytes: 8 * 1024 ** 3,
+        maxRecordBytes: 512 * 1024 ** 2
+      })
+      skipped = coverage.truncatedFields
+      const paths: [string[], number[]][] = []
+      function send() {
+        if (paths.length) run({ paths: [token, paths] })
+        paths.length = 0
       }
-    } catch {
-      result.skipped++
+      function record(names: string[], rows: { sourceRef?: { line: number } }[]) {
+        paths.push([names, rows.flatMap((r) => (r.sourceRef ? [r.sourceRef.line] : []))])
+        if (paths.length === 512) send()
+      }
+      for (const row of result.fileAudit.reads) record([row.path], row.occurrences)
+      for (const row of result.fileAudit.changes) record([row.path, ...row.originalPaths], row.patches)
+      send()
+    } else {
+      let discard = false
+      function feed(bytes?: Uint8Array): undefined {
+        if (!bytes) return
+        if (discard) {
+          const lf = bytes.indexOf(10)
+          if (lf < 0) return
+          bytes = bytes.subarray(lf)
+        }
+        discard = reader.directoryPage(token, bytes)
+      }
+      for await (const _ of pump(input, signal, { capacity: reader.capacity, feed }, createScheduler()))
+        throw new SessionError('WASM_RUNTIME')
     }
+    return ordered(mode, run<SearchResult>({ finishGather: [token, skipped] }))
+  } catch (error) {
+    run({ cancelGather: token })
+    throw error
   }
-  const decoder = new TextDecoder()
-  let line = 0,
-    bytes = 0,
-    body = ''
-  for await (const chunk of chunks) {
-    let start = 0
-    while (start < chunk.length) {
-      const end = chunk.indexOf(10, start)
-      const part = chunk.subarray(start, end < 0 ? chunk.length : end)
-      bytes += part.length
-      if (bytes <= MiB) body += decoder.decode(part, { stream: end < 0 })
-      if (end < 0) break
-      visit(++line, bytes > MiB ? undefined : body)
-      if (bytes > MiB) decoder.decode()
-      body = ''
-      bytes = 0
-      start = end + 1
-    }
-  }
-  if (bytes) visit(++line, bytes > MiB ? undefined : body + decoder.decode())
-  return result
 }
 
-export async function searchFile(
+export function searchFile(
   { file, query, mode }: SearchRequest,
   { cache, key = file.name, signal }: { cache?: SearchCache; key?: string; signal?: AbortSignal } = {}
-): Promise<SearchResult> {
-  signal?.throwIfAborted()
-  const id = mode + ':' + versionOf(key, file)
-  const hit = cache?.get(id)
-  if (hit) return lookup(hit, query)
-  if (mode === 'files') {
-    const { result, coverage } = await analyzeDetail(file, {
-      signal,
-      maxDecodedBytes: 8 * 1024 ** 3,
-      maxRecordBytes: 512 * 1024 ** 2
-    })
-    const index = pathIndex(result.fileAudit, coverage.truncatedFields)
-    cache?.put(id, index)
-    return lookup(index, query)
-  }
-  const store = cache && collector(cache.budget)
-  if (mode === 'tools') {
-    const result = await searchToolRows(decodedViews(file, { signal }), query, store)
-    const index = store?.finish(result.skipped)
-    if (index) cache?.put(id, index)
-    return result
-  }
-  const result = store
-    ? await searchMessages(file, query, store, signal ?? new AbortController().signal)
-    : await inspectTrace(file, { query, maxMatches: 20, signal })
-  const index = store?.finish(result.invalidRecords + result.truncatedRecords)
-  if (index && !result.truncatedRecords) cache?.put(id, index)
-  return {
-    lines: result.messages.map((m) => m.source.line),
-    count: result.matchingMessages,
-    skipped: result.invalidRecords + result.truncatedRecords
-  }
-}
-
-export function searchTools(chunks: AsyncIterable<Uint8Array>, query: string) {
-  return searchToolRows(chunks, query)
-}
-
-async function searchMessages(
-  file: File,
-  query: string,
-  store: ReturnType<typeof collector>,
-  signal: AbortSignal
 ) {
-  const reader = auditEngine()
-  reader.startTrace(query, 20)
-  function feed(page?: Uint8Array): undefined {
-    reader.messagePage(page, store.push)
-  }
-  for await (const _ of pump(file, signal, { capacity: reader.capacity, feed }, createScheduler()))
-    throw new SessionError('WASM_RUNTIME')
-  const result = reader.messagePage(undefined, store.push)
-  if (!result) throw new SessionError('WASM_RUNTIME')
-  return result
+  return search(file, mode, query, mode + ':' + versionOf(key, file), cache, signal)
+}
+export function searchTools(chunks: AsyncIterable<Uint8Array>, query: string) {
+  return search(chunks, 'tools', query, '')
 }

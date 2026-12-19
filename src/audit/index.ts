@@ -14,9 +14,17 @@ import type { SessionParseResult, SessionCompressionRecord } from './types.js'
 import { detailCollector } from './projection.js'
 import { parseCodexSession, finishFiles } from './parser.js'
 import { decodeExecSource } from './projection.js'
+import { auditEngine, smallEngine } from './core.js'
 
 export type * from './types.js'
 export { decodeExecSource }
+export function visibleMessage(text: string) {
+  const reader = text.length > 16384 ? auditEngine() : smallEngine
+  return reader.record<{ role: 'assistant' | 'user'; text: string; mirror: boolean } | undefined>(
+    'visible',
+    text
+  )
+}
 export * from './api-cost.js'
 export * from './conversation.js'
 export * from './collection-search.js'

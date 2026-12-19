@@ -51,7 +51,14 @@ build(['codex-session-compression', 'codex-session-images'])
 
 mkdirSync('dist', { recursive: true })
 // Remove retired generated modules when building over an older checkout.
-for (const name of ['activity-analysis', 'file-evidence', 'process-tracker', 'archive/preview']) {
+for (const name of [
+  'activity-analysis',
+  'file-evidence',
+  'process-tracker',
+  'archive/preview',
+  'tool-record',
+  'trajectory'
+]) {
   for (const suffix of ['.js', '.d.ts']) rmSync(join('dist/audit', name + suffix), { force: true })
 }
 const release = join(process.env.CARGO_TARGET_DIR || 'target', target, 'release')

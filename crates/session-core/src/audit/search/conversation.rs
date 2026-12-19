@@ -57,12 +57,23 @@ pub fn visible(source: &str) -> Result<Option<Visible>, Error> {
     Ok((!text.is_empty()).then_some(Visible { role, text, mirror }))
 }
 
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "ConversationMessage")
+)]
 #[derive(Serialize)]
 struct Message {
     line: u64,
+    #[cfg_attr(feature = "bindings", ts(type = "'user' | 'assistant'"))]
     role: &'static str,
     text: String,
 }
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "ConversationPage")
+)]
 #[derive(Serialize, Default)]
 pub struct Page {
     messages: Vec<Message>,

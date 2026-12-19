@@ -1,3 +1,4 @@
+import type * as Native from './contracts.js'
 import { localDateKey as localDay } from './audit/grouping.js'
 import type { TimelineFileOptions, TimelineFileSource, TimelineFileResult } from './timeline-batch.js'
 export type {
@@ -12,14 +13,12 @@ import { bind, limit, loadModule, type DetailJob } from './wasm.js'
 import { check, combineSignals, createScheduler, pump } from './input.js'
 import {
   SessionError,
-  type Counts,
   type Input,
   type Options,
   type Summary,
   type WasmSource,
   type Location,
   type PageOptions,
-  type DatabaseMetrics,
   type DatabaseSource,
   type ManyOptions,
   type DatabaseFilter
@@ -33,83 +32,24 @@ export interface TimelineOptions {
   day?: (timestamp: string) => string | undefined
   project?: (cwd?: string | null) => string
 }
-export interface StepActivity {
-  spanMs: number | null
-  toolCallCount: number
-  toolExecutionCount: number
-  timedToolExecutionCount: number
-  toolDurationMs: number
-}
-export interface TurnTiming {
-  id: string
-  start: number | null
-  first: number | null
-  end: number | null
-  firstResponseLatencyMs: number | null
-  firstResponseSource: 'recorded' | 'correlated' | null
-  durationMs: number | null
-  durationSource: 'recorded' | 'correlated' | null
-  model: string | null
-  cwd: string | null
-  requestCount: number
-  outputTokens: number
-}
-export interface Execution {
-  callId: string | null
-  turnId: string | null
-  names: string[]
-  sourceRefs: Location[]
-  start: number | null
-  end: number | null
-  durationMs: number | null
-  durationSource: 'recorded' | 'correlated' | null
-}
-export interface TimelineAnalysis {
-  activity: TimelineMetrics['activity']
-  performance: TimelineMetrics['performance']
+export interface StepActivity extends Native.StepActivity {}
+export interface TurnTiming extends Native.TurnTiming {}
+export interface Execution extends Native.Execution {}
+export interface TimelineAnalysis extends Native.TimelineAnalysis {
   summary: Summary
-  requests: StepActivity[]
-  executions: Execution[]
-  turns: TurnTiming[]
-  unlinkedResults: number
-  unlinkedContinuations: number
-  toolDurationMs: number
-  observedToolMs: number
   truncatedFields: number
   execCount: number
   opaqueExecs: number
   partialExecs: number
   sizeBytes: number
 }
-type Usage = Omit<Counts, 'visibleOutput'>
-export interface TimelineFile {
-  id: string
-  size: number
-  cwd?: string | null
-  startedAt?: string | null
-  endedAt?: string | null
+export interface TimelineFile extends Omit<Native.TimelineFile, 'models' | 'samples' | 'turns'> {
   model?: string | null
   models: readonly string[]
-  total?: number | null
-  samples: readonly (Usage &
-    Omit<StepActivity, 'spanMs'> & {
-      spanMs?: number | null
-      model?: string | null
-      cwd?: string | null
-      timestamp?: string | null
-    })[]
-  turns: readonly {
-    model?: string | null
-    cwd?: string | null
-    startedAt?: string
-    endedAt?: string
-    firstResponseLatencyMs?: number
-    durationMs?: number
-    requestCount: number
-    outputTokens: number
-  }[]
+  samples: readonly Native.TimelineSample[]
+  turns: readonly (Native.TimelineTurn & { startedAt?: string; endedAt?: string })[]
 }
-export type SessionOrder = 'largest' | 'smallest' | 'newest' | 'oldest' | 'tokens' | 'duration' | 'steps'
+export type SessionOrder = Native.SessionOrder
 export interface TimelineFilter extends DatabaseFilter {
   dateFrom?: string
   dateTo?: string
@@ -130,45 +70,8 @@ export interface TimelineImport {
   unlinkedContinuations: number
   complete: boolean
 }
-export interface TimelineMetrics {
-  storage: DatabaseMetrics['storage']
-  sourceIds: string[]
-  total: Counts
-  unallocatedTokens: number
-  activeDays: number
-  cacheRate: number | null
-  outputPerStep: number | null
-  projects: (Counts & { key: string; sessionCount: number; unallocated: number; lastUsedAt: string | null })[]
-  daily: (Counts & { key: string; sessionCount: number; unallocated: number })[]
-  fileProjects: { key: string; count: number; bytes: number }[]
-  activity: {
-    requestCount: number
-    reasoningOutputTokens: number
-    visibleOutputTokens: number
-    reasoningShareOfOutput: number | null
-    toolRequestCount: number
-    toolRequestRate: number | null
-    logicalToolCallCount: number
-    toolExecutionCount: number
-    timedToolExecutionCount: number
-    toolDurationMs: number
-    toolTimeCoverage: number | null
-    observedDurationMs: number
-    toolTimeShare: number | null
-    nonToolDurationMs: number
-  }
-  performance: {
-    turnCount: number
-    firstResponseCount: number
-    completedTurnCount: number
-    requestCount: number
-    outputTokens: number
-    firstResponseAverageMs: number | null
-    firstResponseP50Ms: number | null
-    firstResponseP95Ms: number | null
-    averageTurnDurationMs: number | null
-    outputTokensPerSecond: number | null
-  }
+export interface TimelineMetrics extends Omit<Native.TimelineMetrics, 'daily'> {
+  daily: Omit<Native.TimelineBucket, 'lastUsedAt'>[]
 }
 type Row = { source: Location; timestamp?: string; kind: string; payload: Record<string, unknown> }
 const object = (v: unknown): Record<string, unknown> =>

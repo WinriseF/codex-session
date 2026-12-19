@@ -4,6 +4,7 @@ use crate::{Error, Record, reader::FieldValue};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "RecordBucket"))]
 #[derive(Clone, Default, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Bucket {
@@ -13,12 +14,17 @@ pub struct Bucket {
 
 type Groups = BTreeMap<String, Bucket>;
 
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[derive(Default, Debug, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Inventory {
+    #[cfg_attr(feature = "bindings", ts(type = "Record<string, RecordBucket>"))]
     pub records: Groups,
+    #[cfg_attr(feature = "bindings", ts(type = "Record<string, RecordBucket>"))]
     pub events: Groups,
+    #[cfg_attr(feature = "bindings", ts(type = "Record<string, RecordBucket>"))]
     pub responses: Groups,
+    #[cfg_attr(feature = "bindings", ts(type = "Record<string, RecordBucket>"))]
     pub completed_items: Groups,
 }
 
@@ -36,6 +42,11 @@ fn tally(groups: &mut Groups, kind: &str, bytes: u64) -> Result<(), Error> {
     Ok(())
 }
 
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "RecordedDistribution")
+)]
 #[derive(Default, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Distribution {
@@ -62,6 +73,7 @@ impl Distribution {
     }
 }
 
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecordedTiming {
@@ -168,6 +180,7 @@ pub struct Inspection {
     pub recorded_timing: RecordedTiming,
 }
 
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Breakdown {

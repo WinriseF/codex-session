@@ -22,12 +22,23 @@ const CONTEXT: [&str; 3] = [
     "file_system_sandbox_policy",
 ];
 
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "ArchiveRow", optional_fields)
+)]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Projection {
     id: String,
     sequence: u32,
     turn: u32,
+    #[cfg_attr(
+        feature = "bindings",
+        ts(
+            type = "'system' | 'developer' | 'user' | 'assistant' | 'reasoning' | 'tool-call' | 'tool-result' | 'context' | 'token' | 'event' | 'metadata' | 'compaction' | 'unknown' | 'invalid'"
+        )
+    )]
     kind: &'static str,
     media_bytes: usize,
     media: Vec<Attachment>,

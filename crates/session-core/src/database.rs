@@ -131,6 +131,11 @@ impl Filter {
     }
 }
 
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "DatabaseMetrics")
+)]
 #[derive(Serialize, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Metrics {
@@ -144,6 +149,11 @@ pub struct Metrics {
     pub storage: Storage,
 }
 
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "DatabaseStorage")
+)]
 #[derive(Serialize, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Storage {
@@ -156,9 +166,11 @@ pub struct Storage {
     pub top10_bytes: u64,
     pub large_count: usize,
     pub large_bytes: u64,
+    #[cfg_attr(feature = "bindings", ts(as = "Vec<Bucket>"))]
     pub buckets: [Bucket; 7],
 }
 
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "StorageBucket"))]
 #[derive(Serialize, Debug, Default)]
 pub struct Bucket {
     pub count: usize,

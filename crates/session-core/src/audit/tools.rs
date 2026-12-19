@@ -10,6 +10,7 @@ pub mod detail;
 
 type Id = u32;
 type Row = u32;
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "EventStatus"))]
 #[derive(Deserialize, Serialize, Copy, Clone, Default, PartialEq, Eq, Debug)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Status {
@@ -250,9 +251,20 @@ impl Links {
     }
 }
 
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "ToolCategoryMetrics")
+)]
 #[derive(Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct Bucket {
+    #[cfg_attr(
+        feature = "bindings",
+        ts(
+            type = "'shell' | 'file' | 'web' | 'mcp' | 'planning' | 'interaction' | 'collaboration' | 'other'"
+        )
+    )]
     category: &'static str,
     call_count: usize,
     completed_count: usize,

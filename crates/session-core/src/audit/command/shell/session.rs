@@ -9,6 +9,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::rc::Rc;
 
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "CommandContext"))]
 #[derive(Clone, Copy, Default, Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 struct Context {
@@ -100,6 +101,11 @@ pub enum Answer {
     Done(Analysis),
 }
 
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "ParsedCommand", optional_fields)
+)]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Parsed {
@@ -107,6 +113,12 @@ pub struct Parsed {
     name: String,
     normalized_name: String,
     subcommand: Option<String>,
+    #[cfg_attr(
+        feature = "bindings",
+        ts(
+            type = "'git' | 'docker' | 'package' | 'build' | 'runtime' | 'search' | 'file' | 'network' | 'system' | 'other'"
+        )
+    )]
     category: &'static str,
     summary: String,
     raw: String,
@@ -114,15 +126,22 @@ pub struct Parsed {
     end: usize,
     depth: usize,
     parent_id: Option<Rc<str>>,
+    #[cfg_attr(feature = "bindings", ts(type = "'confirmed' | 'partial'"))]
     confidence: &'static str,
     #[serde(flatten)]
     context: Context,
 }
 
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "ShellAnalysis", optional_fields)
+)]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Analysis {
     dialect: Dialect,
+    #[cfg_attr(feature = "bindings", ts(type = "'complete' | 'partial' | 'opaque'"))]
     status: &'static str,
     commands: Vec<Parsed>,
     error_count: usize,

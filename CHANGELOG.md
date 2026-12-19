@@ -17,6 +17,7 @@
 - Feed reconciled usage steps directly to the detail graph, including response-only evidence. Emit token samples, requests, UTC timings and diagnostics from Rust.
 - Read overlapping compressed inspection ranges once and restore every referenced occurrence, including repeated ranges split across chunks.
 - Check archive ranges and conflicts, build manifests and compare retained evidence across pages in Rust. Preserve numeric tokens in the edit preview. Cancelled exports leave the previous edit map intact.
+- Generate shared TypeScript declarations directly from Rust models at build time. Add public contract comparisons and reproducible production source counts.
 - Add opt-in local reconciliation and move synthetic parser regressions to the SDK.
 
 ## 0.2.0 · 2026-12-18

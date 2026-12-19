@@ -19,6 +19,7 @@ fn update_text(current: &mut Option<Text>, value: &FieldValue) {
     }
 }
 
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Counts {
@@ -65,6 +66,7 @@ impl Counts {
     }
 }
 
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Step {
@@ -77,14 +79,18 @@ pub struct Step {
     pub usage: Counts,
 }
 
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TokenUsage {
+    #[cfg_attr(feature = "bindings", ts(type = "'available' | 'missing' | 'invalid'"))]
     pub status: &'static str,
+    #[cfg_attr(feature = "bindings", ts(type = "'session' | 'possibly-inherited'"))]
     pub scope: &'static str,
     pub complete: bool,
     pub total: Option<Counts>,
     pub step_totals: Counts,
+    #[cfg_attr(feature = "bindings", ts(type = "'cumulative' | 'samples' | null"))]
     pub total_source: Option<&'static str>,
     pub total_ref: Option<Location>,
     pub unallocated_tokens: Option<u64>,

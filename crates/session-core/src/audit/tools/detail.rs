@@ -29,6 +29,11 @@ pub use render::{Page, Report, Summary};
 
 type Text = Rc<str>;
 
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "ToolActivityOrigin")
+)]
 #[derive(Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 enum Origin {

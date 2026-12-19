@@ -14,6 +14,7 @@ fn clean(s: &str) -> &str {
 fn drive(s: &str) -> bool {
     s.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) && s.get(1..3) == Some(":/")
 }
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "FilePath"))]
 #[derive(Serialize)]
 pub struct Path {
     key: String,

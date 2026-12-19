@@ -5,6 +5,7 @@ use crate::text::space;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "ShellDialect"))]
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Dialect {

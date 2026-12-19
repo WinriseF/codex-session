@@ -13,10 +13,21 @@ use indexmap::IndexSet;
 use serde::Serialize;
 use std::collections::HashMap;
 
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "TraceEvent", optional_fields)
+)]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Trace {
     id: Text,
+    #[cfg_attr(
+        feature = "bindings",
+        ts(
+            type = "'result' | 'reasoning' | 'event' | 'token' | 'meta' | 'developer' | 'system' | 'context' | 'user' | 'assistant' | 'model' | 'tool' | 'subtool' | 'compact' | 'error'"
+        )
+    )]
     kind: &'static str,
     turn: u32,
     turn_id: Option<Text>,

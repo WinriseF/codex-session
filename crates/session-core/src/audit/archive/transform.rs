@@ -68,6 +68,7 @@ impl Options {
         self.images.get(i).map(|(t, n)| (t.as_str(), *n))
     }
 }
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "ArchiveMedia"))]
 #[derive(Serialize)]
 pub(super) struct Attachment {
     #[serde(rename = "type")]

@@ -7,6 +7,11 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "SessionCompressionRuleStat")
+)]
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Stat {
@@ -55,6 +60,11 @@ pub struct Plan {
     selected: Vec<Action>,
 }
 
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "SessionCompressionReport")
+)]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Report {
@@ -68,6 +78,7 @@ struct Report {
     rules: Vec<Stat>,
 }
 
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "ArchiveExport"))]
 #[derive(Serialize)]
 pub struct Export {
     manifest: String,

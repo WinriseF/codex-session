@@ -15,6 +15,11 @@ use crate::{Error, checked_sum};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "SessionCompressionRuleId")
+)]
 #[derive(Deserialize, Serialize, PartialEq, Eq, Hash, Copy, Clone, Debug)]
 #[serde(rename_all = "kebab-case")]
 pub enum Rule {

@@ -14,6 +14,11 @@ use crate::{
 use serde::Serialize;
 use std::collections::VecDeque;
 
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "ToolActivity", optional_fields)
+)]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Activity {
@@ -25,6 +30,12 @@ pub struct Activity {
     name: Text,
     normalized_name: String,
     origin: Origin,
+    #[cfg_attr(
+        feature = "bindings",
+        ts(
+            type = "'shell' | 'file' | 'web' | 'mcp' | 'planning' | 'interaction' | 'collaboration' | 'other'"
+        )
+    )]
     category: &'static str,
     pub parent_call_id: Option<Text>,
     pub continuation_target_id: Option<Text>,
@@ -34,8 +45,17 @@ pub struct Activity {
     started_at: Option<Text>,
     ended_at: Option<Text>,
     duration_ms: Option<f64>,
+    #[cfg_attr(
+        feature = "bindings",
+        ts(optional, type = "'recorded' | 'correlated' | 'estimated'")
+    )]
     duration_source: Option<&'static str>,
 }
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "ProcessRun", optional_fields)
+)]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Run {
@@ -48,6 +68,7 @@ pub struct Run {
     tool_name: Text,
     command: String,
     argv: Option<Vec<String>>,
+    #[cfg_attr(feature = "bindings", ts(type = "'shell' | 'argv'"))]
     execution_mode: &'static str,
     cwd: Option<Text>,
     shell_hint: Option<String>,
@@ -64,6 +85,11 @@ pub struct Run {
     cell_id: Option<Option<String>>,
 }
 
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "ParseDiagnostic", optional_fields)
+)]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Notice {
@@ -71,10 +97,12 @@ struct Notice {
     code: &'static str,
     message: String,
     process_id: Option<String>,
+    #[cfg_attr(feature = "bindings", ts(type = "'info' | 'warning' | 'error'"))]
     severity: &'static str,
     source_ref: Row,
 }
 
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "DetailSummary"))]
 #[derive(Serialize)]
 pub struct Summary {
     #[serde(flatten)]
@@ -83,6 +111,7 @@ pub struct Summary {
     diagnostics: Vec<Notice>,
     inferred: Vec<(Row, Text)>,
 }
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "DetailPage"))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Page {

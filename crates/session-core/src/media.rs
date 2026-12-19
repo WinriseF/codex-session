@@ -21,6 +21,11 @@ fn hex(bytes: impl AsRef<[u8]>) -> String {
     out
 }
 
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "ImageOccurrence")
+)]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Image {
@@ -33,6 +38,7 @@ pub struct Image {
     binary_bytes: u64,
     distance_bytes: Option<u64>,
 }
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "Images"))]
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {

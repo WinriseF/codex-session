@@ -1,3 +1,4 @@
+import type * as Native from './contracts.js'
 // CSAR1 stores immutable byte ranges. No entry name is used as a path.
 // Hashes detect corruption. They do not authenticate an untrusted producer.
 import { bind, loadModule, limit } from './wasm.js'
@@ -10,27 +11,11 @@ interface Options {
   hash?: 'auto' | 'wasm'
   signal?: AbortSignal
 }
-export interface ImageOccurrence {
-  byteStart: number
-  byteEnd: number
-  line: number
-  snapshot: boolean
-  rawSha256: string
-  binarySha256: string
-  binaryBytes: number
-}
-export interface ImageReport {
-  sha256: string
-  bytes: number
+export interface ImageOccurrence extends Omit<Native.ImageOccurrence, 'distanceBytes'> {}
+export interface ImageReport extends Pick<Native.Images, 'sha256' | 'bytes'> {
   images: ImageOccurrence[]
 }
-type Images = Omit<ImageReport, 'images'> & {
-  images: (ImageOccurrence & { distanceBytes: number | null })[]
-  uniqueStrings: number
-  uniqueImages: number
-  duplicateBytes: number
-  snapshotBytes: number
-}
+type Images = Native.Images
 const MAGIC = 'CSAR1\n'
 const MAX_MANIFEST = 16 * 1024 ** 2
 function invalid(): never {

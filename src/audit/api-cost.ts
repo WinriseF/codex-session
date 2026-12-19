@@ -1,19 +1,16 @@
+import type { ApiRates as Rates, ApiCostEstimate, ApiCostStep } from '../contracts.js'
+export type { ApiCostEstimate, ApiCostStep }
 // Adapted from the MIT reference. See vendor/README.md.
 
 import { auditTask } from './core.js'
 import type { SessionTokenUsage, TokenUsageNumbers } from './types.js'
 
-type ApiRates = { input: number; cachedInput: number; cacheWriteInput: number; output: number }
+type ApiRates = Rates<number>
 type ModelPrice = {
   aliases?: string[]
   rates: ApiRates
   longContext?: { minInputTokens: number; rates: ApiRates }
 }
-type CostParts = ApiRates
-
-export type ApiCostStep = { step: number; model: string; cost: number; cumulative: number }
-export type ApiCostEstimate = { total: number; parts: CostParts; steps: ApiCostStep[] }
-
 export type PriceCatalog = { unitTokens: number; models: Record<string, ModelPrice> }
 
 function numbers(v: TokenUsageNumbers) {

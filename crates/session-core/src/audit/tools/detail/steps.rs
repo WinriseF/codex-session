@@ -23,6 +23,11 @@ pub(super) struct Sample {
     cwd: Option<Text>,
 }
 
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "TokenUsageNumbers")
+)]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Counters {
@@ -48,6 +53,11 @@ impl From<Counts> for Counters {
     }
 }
 
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "TokenUsageSample", optional_fields)
+)]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Token {
@@ -60,12 +70,18 @@ pub struct Token {
     cwd: Option<Text>,
     turn_id: Option<Text>,
     timestamp: Option<Text>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    response_only: bool,
+    #[cfg_attr(feature = "bindings", ts(optional, type = "true"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    response_only: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     context_window: Option<Option<f64>>,
 }
 
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "RequestActivity", optional_fields)
+)]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Request {
@@ -113,7 +129,7 @@ impl Sample {
             cwd: self.cwd.clone(),
             turn_id: self.turn,
             timestamp: self.timestamp.clone(),
-            response_only: self.response,
+            response_only: self.response.then_some(true),
             context_window: (!self.response).then_some(match r.body {
                 Body::Counters { window, .. } => window,
                 _ => None,
@@ -143,6 +159,11 @@ impl Sample {
     }
 }
 
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "SessionMetadata", optional_fields)
+)]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Metadata {
@@ -158,17 +179,30 @@ struct Metadata {
     is_subagent: bool,
 }
 
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "SessionTokenUsage", optional_fields)
+)]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Usage {
+    #[cfg_attr(feature = "bindings", ts(type = "'available' | 'missing' | 'invalid'"))]
     status: &'static str,
+    #[cfg_attr(feature = "bindings", ts(type = "'session' | 'possibly-inherited'"))]
     scope: &'static str,
     complete: bool,
     context_window: Option<u64>,
     total: Option<Counters>,
+    #[cfg_attr(feature = "bindings", ts(optional, type = "'cumulative' | 'samples'"))]
     total_source: Option<&'static str>,
 }
 
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "TurnPerformance", optional_fields)
+)]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Timing {
@@ -177,8 +211,16 @@ struct Timing {
     first_response_at: Option<String>,
     ended_at: Option<String>,
     first_response_latency_ms: Option<f64>,
+    #[cfg_attr(
+        feature = "bindings",
+        ts(optional, type = "'recorded' | 'correlated' | 'estimated'")
+    )]
     first_response_source: Option<&'static str>,
     duration_ms: Option<f64>,
+    #[cfg_attr(
+        feature = "bindings",
+        ts(optional, type = "'recorded' | 'correlated' | 'estimated'")
+    )]
     duration_source: Option<&'static str>,
     model: Option<String>,
     cwd: Option<String>,
@@ -204,6 +246,7 @@ impl From<Turn> for Timing {
     }
 }
 
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "TokenWarning"))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Warning {
@@ -211,9 +254,11 @@ struct Warning {
     id: String,
     message: &'static str,
     source_ref: u64,
+    #[cfg_attr(feature = "bindings", ts(type = "'info' | 'warning'"))]
     severity: &'static str,
 }
 
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "Overview"))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Overview {

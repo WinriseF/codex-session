@@ -29,6 +29,11 @@ pub struct Shell {
     commands: Vec<(String, String, String, String)>,
 }
 
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "FileReadOccurrence", optional_fields)
+)]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Occurrence {
@@ -39,6 +44,7 @@ struct Occurrence {
     status: Status,
     source_ref: u32,
 }
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "FileRead"))]
 #[derive(Serialize)]
 struct ReadGroup {
     #[serde(flatten)]
@@ -47,9 +53,18 @@ struct ReadGroup {
     occurrences: Vec<Occurrence>,
 }
 
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "FilePatch", optional_fields)
+)]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Patch {
+    #[cfg_attr(
+        feature = "bindings",
+        ts(type = "'create' | 'modify' | 'move' | 'delete'")
+    )]
     operation: &'static str,
     path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -58,6 +73,7 @@ struct Patch {
     deletions: usize,
     id: String,
     old_path: Option<String>,
+    #[cfg_attr(feature = "bindings", ts(type = "'parsed' | 'fragment' | 'missing'"))]
     diff_mode: &'static str,
     sequence: u32,
     timestamp: Option<Text>,
@@ -65,11 +81,13 @@ struct Patch {
     diff: Option<Text>,
     source_ref: u32,
 }
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "FileChange"))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ChangeGroup {
     #[serde(flatten)]
     path: Path,
+    #[cfg_attr(feature = "bindings", ts(type = "FilePatch['operation'][]"))]
     operations: Vec<&'static str>,
     original_paths: Vec<String>,
     additions: usize,
@@ -77,6 +95,7 @@ struct ChangeGroup {
     patches: Vec<Patch>,
 }
 
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "FileAudit"))]
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Audit {

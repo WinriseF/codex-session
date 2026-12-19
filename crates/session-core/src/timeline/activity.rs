@@ -96,6 +96,7 @@ impl Sample {
     }
 }
 
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "TurnTiming"))]
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Turn {
@@ -107,7 +108,9 @@ pub(crate) struct Turn {
     pub(crate) end: Option<i64>,
     pub(crate) first_response_latency_ms: Option<f64>,
     pub(crate) duration_ms: Option<f64>,
+    #[cfg_attr(feature = "bindings", ts(type = "'recorded' | 'correlated' | null"))]
     pub(crate) first_response_source: Option<&'static str>,
+    #[cfg_attr(feature = "bindings", ts(type = "'recorded' | 'correlated' | null"))]
     pub(crate) duration_source: Option<&'static str>,
     pub(crate) model: Option<String>,
     pub(crate) cwd: Option<String>,
@@ -175,6 +178,7 @@ impl Turn {
     }
 }
 
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Execution {
@@ -185,6 +189,7 @@ struct Execution {
     start: Option<i64>,
     end: Option<i64>,
     duration_ms: Option<f64>,
+    #[cfg_attr(feature = "bindings", ts(type = "'recorded' | 'correlated' | null"))]
     duration_source: Option<&'static str>,
     #[serde(skip)]
     explicit_end: bool,
@@ -229,6 +234,7 @@ impl Execution {
     }
 }
 
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "StepActivity"))]
 #[derive(Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Activity {
@@ -239,6 +245,11 @@ pub struct Activity {
     pub tool_duration_ms: f64,
 }
 
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "TimelineAnalysis")
+)]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Analysis {

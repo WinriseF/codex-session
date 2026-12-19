@@ -8,6 +8,7 @@ use serde::Serialize;
 use serde_json::Value;
 use std::sync::OnceLock;
 
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[derive(Clone, Copy, Debug, Serialize, serde::Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Location {
@@ -18,6 +19,7 @@ pub struct Location {
     pub line_end: u64,
 }
 
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "IndexRecord"))]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Record {
@@ -26,6 +28,13 @@ pub struct Record {
     #[serde(rename = "type")]
     pub kind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        feature = "bindings",
+        ts(
+            optional,
+            type = "'JSONL_LINE_INVALID' | 'JSON_DEPTH_LIMIT' | 'JSON_FIELD_LIMIT'"
+        )
+    )]
     pub diagnostic: Option<&'static str>,
     #[serde(skip)]
     timestamp: Option<String>,

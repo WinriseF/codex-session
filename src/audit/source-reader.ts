@@ -20,7 +20,10 @@ export async function* commandInput(file: File, refs: SourceRef[]) {
 
 // Extract only the referenced rows from
 // the original compressed stream. Preserve physical line numbers for inspection.
-export async function extractEvent(chunks: AsyncIterable<Uint8Array<ArrayBuffer>>, event: TraceEvent) {
+export async function extractEvent(
+  chunks: AsyncIterable<Uint8Array<ArrayBuffer>>,
+  event: TraceEvent
+): Promise<{ file: File; event: TraceEvent }> {
   type Span = [number, number]
   const plan = auditTask()<{ spans: Span[]; size: number; refs: Span[]; parts: Span[] | null } | null>({
     select: event.refs.map((r) => [r.byteStart, r.byteEnd])

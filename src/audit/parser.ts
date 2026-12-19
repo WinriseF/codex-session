@@ -1,5 +1,6 @@
 // Rust resolves graph links and trace order. Materialize each SDK object
 // once; messages, tools and steps share the same source reference objects.
+import type { DetailPage as Page, DetailSummary as Summary } from '../contracts.js'
 import type { TimelineAnalysis } from '../timeline.js'
 import type { bind } from '../wasm.js'
 import type {
@@ -9,41 +10,11 @@ import type {
   RequestActivity,
   SourceRef,
   ToolActivity,
-  ToolCategoryMetrics,
   TraceEvent,
-  SessionMetadata,
-  SessionPerformance,
-  SessionTokenUsage,
   TokenUsageSample
 } from './types.js'
 
 type Engine = ReturnType<typeof bind>
-type Links<T> = Omit<T, 'sourceRefs'> & { sourceRefs: number[] }
-type Request = Omit<RequestActivity, 'toolCallIds' | 'sourceRef'> & {
-  toolCallIds: number[]
-  sourceRef: number
-}
-type Event = Omit<TraceEvent, 'tool' | 'step' | 'refs'> & {
-  tool?: number
-  step?: number
-  refs: number[]
-  stored?: boolean
-}
-type Summary = {
-  meta: SessionMetadata
-  tokenUsage: Omit<SessionTokenUsage, 'samples'>
-  turns: SessionPerformance['turns']
-  warnings: ParseDiagnostic[]
-  categories: ToolCategoryMetrics[]
-  inferred: [number, string][]
-  diagnostics: ParseDiagnostic[]
-}
-type Page =
-  | { tools: Links<ToolActivity>[] }
-  | { processes: Links<ProcessRun>[] }
-  | { trace: Event[] }
-  | { requests: [TokenUsageSample, Request][] }
-
 // Null encodes an absent SDK property in the private typed projections.
 // Never apply this conversion recursively to user tool arguments.
 type WithoutNull<T> = { [K in keyof T]: Exclude<T[K], null> | (null extends T[K] ? undefined : never) }
@@ -79,12 +50,12 @@ export function parseCodexSession(
         processes.push(Object.assign(optional(p), { sourceRefs: p.sourceRefs.map(ref) }))
     } else if ('requests' in page) {
       for (const [sample, request] of page.requests) {
-        resolveSource(sample, refs)
-        samples.push(sample)
+        const token = linked(sample, refs)
+        samples.push(token)
         requests.push(
           Object.assign(optional(request), {
             toolCallIds: request.toolCallIds.map((n) => tools[n].id),
-            sourceRef: sample.sourceRef
+            sourceRef: token.sourceRef
           })
         )
       }
@@ -108,9 +79,7 @@ export function parseCodexSession(
         trajectory.push(event)
       }
   }
-  for (const d of diagnostics) resolveSource(d, refs)
   restored.clear()
-  for (const d of warnings) resolveSource(d, refs)
   for (const t of turns) optional(t)
   return {
     data: {
@@ -121,9 +90,16 @@ export function parseCodexSession(
       processes,
       trajectory
     },
-    diagnostics: diagnostics.concat(warnings),
+    diagnostics: [...diagnostics, ...warnings].map((d): ParseDiagnostic => linked(d, refs)),
     inferredModels: new Map(inferred)
   }
+}
+
+function linked<T extends { sourceRef: number }>(
+  item: T,
+  refs: SourceRef[]
+): Omit<WithoutNull<T>, 'sourceRef'> & { sourceRef: SourceRef } {
+  return Object.assign(optional(item), { sourceRef: refs[item.sourceRef - 1] })
 }
 
 function resolveSource(item: { sourceRef?: SourceRef }, refs: SourceRef[]) {

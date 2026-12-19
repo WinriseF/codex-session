@@ -5,8 +5,16 @@ edition = "2024"
 license = "MIT"
 publish = false
 
+[features]
+bindings = ["dep:ts-rs"]
+
+[[example]]
+name = "contracts"
+required-features = ["bindings"]
+
 [dependencies]
 serde.workspace = true
+ts-rs = { version = "=12.0.1", optional = true, features = ["no-serde-warnings"] }
 serde_json.workspace = true
 memchr.workspace = true
 

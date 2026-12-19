@@ -2,6 +2,7 @@ use crate::{Error, Record};
 use serde::Serialize;
 use std::collections::HashMap;
 
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[derive(Clone, Default, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Metadata {

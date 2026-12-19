@@ -55,6 +55,7 @@ pub struct File {
     turns: Vec<Turn>,
 }
 
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "SessionOrder"))]
 #[derive(Deserialize, Default, Clone, Copy)]
 #[serde(rename_all = "camelCase")]
 pub enum Order {
@@ -157,6 +158,7 @@ impl Filter {
     }
 }
 
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "TimelineBucket"))]
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Bucket<'a> {
@@ -190,6 +192,11 @@ impl<'a> Bucket<'a> {
     }
 }
 
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "TimelineActivity")
+)]
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Metrics {
@@ -251,6 +258,11 @@ impl Metrics {
         self.non_tool_duration_ms = (self.observed_duration_ms - self.observed_tool).max(0.);
     }
 }
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "TimelinePerformance")
+)]
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Performance {
@@ -317,6 +329,11 @@ impl Performance {
     }
 }
 
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "TimelineStorage")
+)]
 #[derive(Default, Serialize)]
 struct Storage<'a> {
     key: &'a str,
@@ -324,6 +341,11 @@ struct Storage<'a> {
     count: usize,
 }
 
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "TimelineMetrics")
+)]
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Analytics<'a> {

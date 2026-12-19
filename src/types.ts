@@ -1,3 +1,5 @@
+import type * as Native from './contracts.js'
+
 export type RawInput = Uint8Array | Blob | ReadableStream<Uint8Array> | AsyncIterable<Uint8Array>
 export type Input = RawInput | EncodedInput
 export interface EncodedInput {
@@ -21,108 +23,35 @@ export interface Options {
   maxDiagnostics?: number
 }
 
-export interface Location {
-  line: number
-  sequence: number
-  byteStart: number
-  byteEnd: number
-  lineEnd: number
-}
-
-export interface IndexRecord extends Location {
-  type: string | null
-  diagnostic?: 'JSONL_LINE_INVALID' | 'JSON_DEPTH_LIMIT' | 'JSON_FIELD_LIMIT'
-}
+export interface Location extends Native.Location {}
+export interface IndexRecord extends Native.IndexRecord {}
 
 export interface Batch {
   sourceId?: string
   records: IndexRecord[]
 }
 
-export interface Counts {
-  input: number
-  freshInput: number
-  cachedInput: number
-  cacheWriteInput: number
-  output: number
-  reasoningOutput: number
-  visibleOutput: number
-  total: number
-}
-
-export interface Step {
-  sourceRef: Location
-  responseRef: Location | null
-  turnId: string | null
-  model: string | null
-  cwd: string | null
-  timestamp: string | null
-  usage: Counts
-}
-
-export interface Summary {
+export interface Counts extends Native.Counts {}
+export interface Step extends Native.Step {}
+// Custom, older engines can omit the context-order indices, warning
+// count and severity. Source identity is always supplied by the host.
+export interface Summary extends Omit<Native.Summary, 'meta' | 'diagnostics'> {
   sourceId?: string
-  bytesRead: number
-  lineCount: number
-  recordCount: number
-  recognizedRecords: number
-  invalidRecords: number
-  meta: {
-    id: string | null
-    cwd: string | null
-    startedAt: string | null
-    endedAt: string | null
-    cliVersion: string | null
-    gitBranch: string | null
-    forkedFromId: string | null
-    isSubagent: boolean
-    models: string[]
+  meta: Omit<Native.Metadata, 'turnModelIndices'> & {
     /** Order of first appearance in turn_context. Absent on older custom WASM builds. */
     turnModelIndices?: number[]
   }
-  diagnostics: {
-    count: number
+  diagnostics: Omit<Native.Diagnostics, 'warningCount' | 'samples'> & {
     /** Counts all warnings, including those omitted by maxDiagnostics. */
     warningCount?: number
-    samples: { code: string; severity?: 'info' | 'warning'; sourceRef: Location }[]
-  }
-  inspection?: Breakdown
-  tokenUsage: {
-    status: 'available' | 'missing' | 'invalid'
-    scope: 'session' | 'possibly-inherited'
-    complete: boolean
-    total: Counts | null
-    stepTotals: Counts
-    totalSource: 'cumulative' | 'samples' | null
-    totalRef: Location | null
-    unallocatedTokens: number | null
-    contextWindow: number | null
-    steps: Step[]
+    samples: (Omit<Native.Diagnostic, 'severity'> & Partial<Pick<Native.Diagnostic, 'severity'>>)[]
   }
 }
 
-export interface RecordedDistribution {
-  count: number
-  averageMs: number | null
-  p50Ms: number | null
-  p95Ms: number | null
-}
-export type RecordBreakdown = Record<string, { records: number; bytes: number }>
+export interface RecordedDistribution extends Native.RecordedDistribution {}
+export type RecordBreakdown = Native.Inventory['records']
 export interface Inspection extends Omit<Summary, 'tokenUsage' | 'inspection'>, Breakdown {}
-export interface Breakdown {
-  inventory: {
-    records: RecordBreakdown
-    events: RecordBreakdown
-    responses: RecordBreakdown
-    completedItems: RecordBreakdown
-  }
-  recordedTiming: {
-    terminalTurns: number
-    missingTurnId: number
-    firstResponse: RecordedDistribution
-    duration: RecordedDistribution
-  }
-}
+export interface Breakdown extends Native.Breakdown {}
 
 export type ErrorCode =
   | 'WASM_INIT'
@@ -196,27 +125,7 @@ export interface DatabaseFilter {
   maxBytes?: number
 }
 
-export interface DatabaseMetrics {
-  fileCount: number
-  missingUsageCount: number
-  incompleteCount: number
-  stepCount: number
-  stepTotals: Counts
-  unallocatedTokens: number
-  totalTokens: number | null
-  storage: {
-    totalBytes: number
-    averageBytes: number | null
-    medianBytes: number | null
-    p95Bytes: number | null
-    maxBytes: number | null
-    top5Bytes: number
-    top10Bytes: number
-    largeCount: number
-    largeBytes: number
-    buckets: { count: number; bytes: number }[]
-  }
-}
+export interface DatabaseMetrics extends Native.DatabaseMetrics {}
 
 export interface PageOptions {
   offset?: number
@@ -246,17 +155,4 @@ export interface SessionDatabase {
   dispose(): void
 }
 
-export interface TraceReport {
-  bytesRead: number
-  recordCount: number
-  invalidRecords: number
-  truncatedRecords: number
-  matchingMessages: number
-  messages: { source: Location; role: 'user' | 'assistant' }[]
-  files: {
-    source: Location
-    result: Location | null
-    operation: 'read' | 'add' | 'update' | 'delete'
-    path: string
-  }[]
-}
+export interface TraceReport extends Native.TraceReport {}

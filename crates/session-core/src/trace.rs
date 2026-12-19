@@ -5,22 +5,30 @@ use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
 
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "TraceMessage"))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Message {
     pub source: Location,
+    #[cfg_attr(feature = "bindings", ts(type = "'user' | 'assistant'"))]
     pub role: &'static str,
 }
 
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "TraceEvidence"))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Evidence {
     pub path: String,
+    #[cfg_attr(
+        feature = "bindings",
+        ts(type = "'read' | 'add' | 'update' | 'delete'")
+    )]
     pub operation: &'static str,
     pub source: Location,
     pub result: Option<Location>,
 }
 
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "TraceReport"))]
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {

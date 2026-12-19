@@ -1,12 +1,7 @@
 import { bind, loadModule } from '../wasm.js'
 
-export type ConversationMessage = { line: number; role: 'user' | 'assistant'; text: string }
-export type ConversationPage = {
-  messages: ConversationMessage[]
-  through: number
-  skipped: number
-  end: boolean
-}
+import type { ConversationPage } from '../contracts.js'
+export type { ConversationMessage, ConversationPage } from '../contracts.js'
 // Stop at a message count OR a byte budget. Preserve the byte cursor across
 // page requests, including in the middle of a multi-byte character or giant row.
 export async function* conversationPages(

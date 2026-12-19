@@ -3,6 +3,8 @@
 mod session;
 use super::{Invocation, Token, classify, surrounded, tokenize};
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "bindings")]
+pub use session::Analysis;
 pub use session::{Answer, Job, Request};
 
 use crate::text::space;

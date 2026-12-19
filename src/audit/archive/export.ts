@@ -1,3 +1,4 @@
+import type { ArchiveExport } from '../../contracts.js'
 // Adapted from the MIT reference. See vendor/README.md.
 import { SessionError } from '../../types.js'
 import { assertSource } from '../jsonl-reader.js'
@@ -117,11 +118,7 @@ export async function prepare(
     sizes.set(seq, edit.body?.size ?? 0)
   }
   signal?.throwIfAborted()
-  const { manifest, parts, report } = run<{
-    manifest: string
-    parts: [number, number, number][]
-    report: SessionCompressionReport
-  }>({ records: { commit: [...sizes] } })
+  const { manifest, parts, report } = run<ArchiveExport>({ records: { commit: [...sizes] } })
   const slices: BlobPart[] = bom ? [file.slice(0, 3), manifest] : [manifest]
   for (const [start, end, seq] of parts) {
     if (start < end) slices.push(file.slice(start, end))

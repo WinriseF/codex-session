@@ -12,14 +12,17 @@ pub use inspection::{Breakdown, Bucket, Distribution, Inspection, Inventory, Rec
 pub use metadata::Metadata;
 pub use usage::{Counts, Step, TokenUsage};
 
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Diagnostic {
+    #[cfg_attr(feature = "bindings", ts(type = "'info' | 'warning'"))]
     pub severity: &'static str,
     pub code: &'static str,
     pub source_ref: Location,
 }
 
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[derive(Clone, Default, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Diagnostics {
@@ -49,6 +52,7 @@ impl Diagnostics {
     }
 }
 
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Summary {
@@ -61,8 +65,10 @@ pub struct Summary {
     pub diagnostics: Diagnostics,
     pub token_usage: TokenUsage,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "bindings", ts(optional))]
     pub inspection: Option<Box<Breakdown>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "bindings", ts(skip))]
     pub events: Vec<serde_json::Value>,
     #[serde(skip)]
     pub activity_events: Vec<Event>,

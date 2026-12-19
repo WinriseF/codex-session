@@ -2,6 +2,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "ApiRates"))]
 #[derive(Deserialize, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Rates<T> {
@@ -32,12 +33,18 @@ pub struct Pricing {
     total: [u64; 5],
     samples: Vec<(Option<String>, [u64; 5])>,
 }
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "ApiCostEstimate")
+)]
 #[derive(Serialize)]
 pub struct Estimate {
     total: f64,
     parts: Rates<f64>,
     steps: Vec<Step>,
 }
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "ApiCostStep"))]
 #[derive(Serialize)]
 struct Step {
     step: usize,

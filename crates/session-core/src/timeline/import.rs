@@ -18,9 +18,10 @@ pub struct Import {
     ended_ms: Option<i64>,
 }
 
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "TimelineFile", optional_fields = nullable))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Snapshot {
+pub struct Snapshot {
     id: String,
     size: u64,
     cwd: Option<String>,
@@ -34,6 +35,7 @@ struct Snapshot {
 
 // Read counters directly. Old snapshots can omit visibleOutput, and a
 // caller-supplied derived value must not override the primary evidence.
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "TimelineSample", optional_fields = nullable))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Sample {
@@ -54,10 +56,17 @@ struct Sample {
     tool_duration_ms: f64,
 }
 
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "TimelineTurn", optional_fields)
+)]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Timing {
+    #[cfg_attr(feature = "bindings", ts(optional = nullable))]
     model: Option<String>,
+    #[cfg_attr(feature = "bindings", ts(optional = nullable))]
     cwd: Option<String>,
     first_response_latency_ms: Option<f64>,
     duration_ms: Option<f64>,

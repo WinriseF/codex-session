@@ -20,6 +20,8 @@ export * from './types.js'
 export type * from './timeline.js'
 export { createTimeline, timelineFile } from './timeline.js'
 export * from './archive.js'
+export { conversationPages, type ConversationPage, type ConversationMessage } from './audit/conversation.js'
+export { compact as timelineSnapshot } from './timeline-batch.js'
 export function decodeInput(
   input: Input,
   options?: { signal?: AbortSignal }

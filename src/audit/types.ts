@@ -122,6 +122,7 @@ export type FilePatch = {
   path: string
   oldPath?: string
   diff?: string
+  normalizedPatch?: string
   diffMode: 'parsed' | 'fragment' | 'missing'
   additions: number
   deletions: number

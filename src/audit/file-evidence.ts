@@ -32,7 +32,10 @@ const READ_TOOL_NAMES = new Set(['read_file', 'read_text_file', 'read_media_file
 const SEARCH_TOOL_NAMES = new Set(['search_files', 'search_file', 'find_files', 'glob', 'grep'])
 type ChangeInput = { path: string; target?: string; cwd?: string; kind: string; diff?: string }
 type ChangeGroup = Omit<FileChange, 'patches'> & {
-  patches: (Pick<FilePatch, 'path' | 'oldPath' | 'operation' | 'additions' | 'deletions'> & {
+  patches: (Pick<
+    FilePatch,
+    'path' | 'oldPath' | 'operation' | 'additions' | 'deletions' | 'normalizedPatch'
+  > & {
     mode: FilePatch['diffMode']
     index: number
     ordinal: number

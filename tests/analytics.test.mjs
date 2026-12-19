@@ -1,0 +1,298 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { gzipSync, zstdCompressSync } from 'node:zlib'
+import { createTimeline, decodeInput, timelineSnapshot } from '@winrisef/codex-session'
+import {
+  analyzeDetail,
+  openSessionFile,
+  createTraceReader,
+  exportCommands,
+  inspectEvent,
+  inspectTrace,
+  searchTrace,
+  searchCompressed,
+  searchFile,
+  SearchCache,
+  searchTools,
+  usageBuckets,
+  parseDetail,
+  extractEvent,
+  scanSessionCompression,
+  prepare,
+  verifyPrepared,
+  defaults,
+  previewEdit
+} from '@winrisef/codex-session/audit'
+import {
+  sessionCard,
+  usageBreakdown,
+  priceCoverage,
+  commandSources,
+  commandRows,
+  tokenEvidence,
+  peakUsage,
+  chartSamples,
+  versionOf,
+  matchesIdentity,
+  editArchive,
+  mediaRemoved,
+  mergeFiles,
+  filterFiles
+} from '@winrisef/codex-session/analytics'
+
+const raw = readFileSync(new URL('./fixtures/basic-rollout.jsonl', import.meta.url), 'utf8')
+const file = (body = raw, mtime = 1) =>
+  new File([zstdCompressSync(body)], 'test.jsonl.zst', { lastModified: mtime })
+const catalog = {
+  unitTokens: 1000000,
+  models: { 'gpt-test': { rates: { input: 2, cachedInput: 1, cacheWriteInput: 2, output: 4 } } }
+}
+
+test('one-pass metadata and lineage across summary, follower and helper worker', async () => {
+  const child = file(
+    JSON.stringify({
+      type: 'session_meta',
+      payload: { id: 'child', source: { subagent: { thread_spawn: { parent_thread_id: 'root' } } } }
+    }) + '\n'
+  )
+  const db = await createTimeline()
+  try {
+    const cards = []
+    await db.importFiles(
+      [
+        { sourceId: 'c', input: child },
+        { sourceId: 's', input: file() }
+      ],
+      {
+        concurrency: 2,
+        onFile(i, entry, report) {
+          cards[i] = sessionCard({ key: entry.id, file: i ? file() : child }, entry, report)
+        }
+      }
+    )
+    assert.equal(cards[0].parentId, 'root')
+    assert.equal(cards[0].scope, 'possibly-inherited')
+    assert.ok(matchesIdentity(cards[0], 'ROOT'))
+    assert.equal(cards[1].sessionId, 'synthetic-session')
+    const follow = db.follow('live')
+    const { report } = timelineSnapshot('live', await follow.append(0, child))
+    assert.equal(report.parentId, 'root')
+    follow.dispose()
+  } finally {
+    db.dispose()
+  }
+})
+test('step reconciliation, peak context and downsampling preserve extrema', async () => {
+  const { result } = await analyzeDetail(file())
+  const first = { ...result.tokenUsage.samples[0], total: 900, contextWindow: 8000 }
+  const last = { ...first, total: 100, contextWindow: 500 }
+  assert.deepEqual(peakUsage([first, last], 500), { peak: 900, window: 8000 })
+  assert.deepEqual(tokenEvidence([first, last], 950), { steps: 1000, conflict: true, total: 1000 })
+  const points = chartSamples(Array.from({ length: 2001 }, (_, i) => (i === 511 ? first : last))).map(
+    (p) => p.request
+  )
+  assert.ok(points.length <= 1000 && points.includes(512))
+  assert.deepEqual([points[0], points.at(-1)], [1, 2001])
+})
+test('price only reconciled model steps and filter by step, without assuming a catalog', async () => {
+  const db = await createTimeline()
+  try {
+    const source = file()
+    const { entry, report } = timelineSnapshot('s', await db.analyze(source))
+    const card = sessionCard({ file: source, key: 's' }, entry, report)
+    const mixed = {
+      ...entry,
+      samples: [...entry.samples, { ...entry.samples[0], model: undefined, cwd: '/other' }],
+      total: 300
+    }
+    const rows = usageBuckets(mixed, { ...card, tokens: 300, recordedTokens: 300 }, catalog)
+    const index = new Map([['s', rows]])
+    const totals = usageBreakdown(index, ['s'], {}).total
+    assert.partialDeepStrictEqual(totals, { steps: 2, priced: 1, tokens: 300 })
+    assert.ok(totals.cost > 0)
+    assert.deepEqual(priceCoverage(rows), { priced: 1, cost: totals.cost })
+    assert.equal(usageBreakdown(index, ['s'], { model: 'gpt-test', projectKey: 'c:/demo' }).total.tokens, 150)
+    assert.equal(usageBreakdown(index, ['s'], { dateFrom: '2026-01-04' }).total.steps, 0)
+    for (const override of [{ scope: 'possibly-inherited' }, { complete: false }, { tokens: 151 }]) {
+      assert.equal(usageBuckets(entry, { ...card, ...override }, catalog)[0].priced, 0)
+    }
+    assert.equal(usageBuckets(entry, card)[0].priced, 0)
+  } finally {
+    db.dispose()
+  }
+})
+for (const [mode, first, next] of [
+  ['messages', '示例', '文件'],
+  ['tools', 'echo', 'HELLO'],
+  ['files', 'hello', 'DEMO\\hello']
+]) {
+  test('bounded cross-file index: ' + mode, async () => {
+    const source = file(),
+      cache = new SearchCache()
+    const run = (query, key = 'a', input = source) => searchFile({ file: input, query, mode }, { key, cache })
+    const expected = await searchFile({ file: source, query: next, mode })
+    let reads = 0
+    const stream = source.stream.bind(source)
+    source.stream = () => {
+      reads++
+      return stream()
+    }
+    assert.ok((await run(first)).count)
+    const n = reads
+    assert.ok(n > 0)
+    assert.deepEqual(await run(next), expected)
+    assert.equal(reads, n)
+    await run(next, 'b')
+    assert.ok(reads > n)
+    cache.prune(new Set([versionOf('b', source)]))
+    const previous = reads
+    await run(next)
+    assert.ok(reads > previous)
+    assert.equal((await run(first, 'a', file('{"type":"session_meta","payload":{}}', 2))).count, 0)
+    cache.clear()
+  })
+}
+test('message and tool search preserves physical lines across BOM, mirrors and large attachments', async () => {
+  const cache = new SearchCache()
+  const rows = [
+    { type: 'event_msg', payload: { type: 'user_message', message: '用户提问' } },
+    { type: 'compacted', payload: { replacement_history: [{ type: 'message', text: 'hidden' }] } },
+    {
+      type: 'response_item',
+      payload: {
+        type: 'message',
+        role: 'assistant',
+        content: [
+          { type: 'output_text', text: 'Hello' },
+          { type: 'input_image', text: 'hidden', image_url: 'x'.repeat(2 * 1024 ** 2) },
+          { type: 'output_text', text: '世界' }
+        ]
+      }
+    },
+    { type: 'event_msg', payload: { type: 'agent_message', message: '世界' } },
+    { type: 'response_item', payload: { type: 'message', role: 'developer', content: 'hidden' } }
+  ]
+  const input = file('\ufeff' + rows.map((r) => JSON.stringify(r)).join('\r\n\r\n'))
+  for (const query of ['HELLO', 'hidden', '世界', 'hello\n世界', '用户']) {
+    const task = { file: input, query, mode: 'messages' }
+    assert.deepEqual(await searchFile(task, { cache }), await searchFile(task))
+  }
+  const fallback = file(
+    JSON.stringify({ type: 'event_msg', payload: { type: 'user_message', message: 'fallback' } }).replaceAll(
+      'message',
+      'm\\u0065ssage'
+    )
+  )
+  assert.equal(
+    (await searchFile({ file: fallback, mode: 'messages', query: 'fallback' }, { cache: new SearchCache() }))
+      .count,
+    1
+  )
+  const bytes = new TextEncoder().encode(
+    'x'.repeat(1024 * 1024 + 1) + '\n' + raw.replace('echo hello', '中文')
+  )
+  async function* chunks() {
+    for (let i = 0; i < bytes.length; i += 83) yield bytes.subarray(i, i + 83)
+  }
+  assert.deepEqual(await searchTools(chunks(), '中文'), { count: 1, skipped: 1, lines: [6] })
+  const small = new SearchCache(256),
+    errors = file('{"type":"event_msg","payload":{"type":"error","message":"failed"}}\n'.repeat(30))
+  for (let i = 0; i < 2; i++) {
+    const result = await searchFile({ file: errors, mode: 'tools', query: 'failed' }, { cache: small })
+    assert.equal(result.count, 30)
+    assert.equal(result.lines.length, 20)
+  }
+  assert.equal(small.get('tools:' + versionOf(errors.name, errors)), undefined)
+})
+for (const [ext, encode] of [
+  ['', (v) => v],
+  ['.gz', gzipSync],
+  ['.zst', zstdCompressSync]
+]) {
+  test('stream inspection, command export and archive source ' + ext, async () => {
+    const body = Buffer.from(
+      '\ufeff' +
+        raw.replaceAll('\n', '\r\n') +
+        JSON.stringify({ type: 'compacted', payload: { replacement_history: ['a'.repeat(4500000)] } }) +
+        '\n'
+    )
+    const input = new File([encode(body)], 'x.jsonl' + ext)
+    const { result } = await analyzeDetail(input)
+    const { snapshot, result: baseline } = await parseDetail(input)
+    assert.deepEqual(result, baseline)
+    assert.deepEqual(Buffer.from(await (await openSessionFile(input)).arrayBuffer()), body)
+    const event = result.trajectory.find((e) => e.refs.length > 1 && e.tool)
+    assert.ok(event)
+    const expected = await inspectTrace(snapshot, event)
+    assert.deepEqual(await inspectEvent(input, event), expected)
+    async function* chunks() {
+      for (let i = 0; i < body.length; i += 7) yield body.slice(i, i + 7)
+    }
+    const selected = await extractEvent(chunks(), event)
+    assert.deepEqual(await inspectTrace(selected.file, selected.event), expected)
+    const reader = createTraceReader(input)
+    assert.deepEqual(await reader.search('hello'), await searchTrace(snapshot, 'hello'))
+    reader.dispose()
+    await assert.rejects(reader.search('hello'))
+    const commands = await exportCommands(input, commandSources(result.activity.tools))
+    assert.ok(commands.some((c) => c.includes('hello')))
+    assert.equal(
+      commandRows(result.processes).rows.length,
+      result.processes.flatMap((p) => p.analysis.commands).length
+    )
+  })
+}
+test('line numbers survive split search and archive edits respect a kept attachment', async () => {
+  const body = raw.trimEnd() + '\n\n' + raw.trimEnd()
+  const expected = await searchTrace(new File([body], 'x.jsonl'), 'hello')
+  assert.ok(expected.length > 1)
+  assert.deepEqual(await searchCompressed(decodeInput(file(body)), 'hello', undefined, 120), expected)
+  const input = new File([raw], 'x.jsonl')
+  const baseline = (await analyzeDetail(input)).result
+  const scan = await scanSessionCompression(input),
+    cache = new Map(),
+    signal = new AbortController().signal
+  const edits = { plan: new Map(), keep: new Map(), options: defaults }
+  const prepared = await prepare(input, scan, edits, cache, signal)
+  assert.ok(
+    (
+      await verifyPrepared(baseline, input, prepared.blob, scan.rows, edits, cache, { catalog, signal })
+    ).every((c) => c.equal)
+  )
+  const preview = await previewEdit(input, scan.rows[0])
+  assert.equal(preview.before, preview.after)
+  const entry = { sequence: 1, actions: ['record', 'inline-media'], media: [{ type: 'image/png' }] }
+  const plan = editArchive(edits, [entry], { rule: 'record', enabled: true })
+  assert.deepEqual(mediaRemoved(entry, plan.plan.get(1)), [true])
+  assert.equal(editArchive(plan, [entry], { preserve: true }).plan.size, 0)
+  assert.equal(edits.plan.size, 0)
+})
+test('same paths are used in file evidence and directory search', async () => {
+  const input = file(raw.replace('echo hello', 'cat src/example.ts'))
+  const { result } = await analyzeDetail(input)
+  const files = mergeFiles(result.fileAudit)
+  assert.ok(filterFiles(files, 'reads', 'example.ts', 'all').length)
+  const run = (query) => searchFile({ file: input, query, mode: 'files' })
+  assert.ok((await run('src/example.ts')).lines.includes(5))
+  assert.ok((await run('HELLO.TXT')).count > 0)
+})
+
+test('never infer across an absent response turn, a blank line, or conflicting evidence', async () => {
+  const ctx = { type: 'turn_context', payload: { turn_id: 'x', model: 'test' } }
+  const resp = {
+    type: 'token_usage_record',
+    payload: { turn_id: 'x', response_id: 'r', usage: { input_tokens: 3, output_tokens: 1, total_tokens: 4 } }
+  }
+  const compact = { type: 'compacted', payload: {} }
+  for (const rows of [
+    [ctx, resp, '', compact],
+    [ctx, { ...resp, payload: { ...resp.payload, turn_id: undefined } }, compact],
+    [ctx, resp, compact, { ...ctx, payload: { turn_id: 'x', model: 'other' } }]
+  ]) {
+    const input = rows.map((r) => (r === '' ? '' : JSON.stringify(r))).join('\n')
+    const audit = await analyzeDetail(new File([input], 'test.jsonl'))
+    assert.equal(audit.inferredModels.size, 0)
+    assert.equal(audit.result.tokenUsage.total.total, 4)
+  }
+})

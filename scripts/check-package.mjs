@@ -58,6 +58,7 @@ try {
     join(cwd, 'app.ts'),
     `
     import { createEngine, createTimeline, type Summary } from '@winrisef/codex-session'
+    import { tokenMetrics, archiveEvents, commandRows } from '@winrisef/codex-session/analytics'
     import { analyzeDetail, type SessionParseResult } from '@winrisef/codex-session/audit'
     import { analyzeImage } from '@winrisef/codex-session/images'
     const original = { width:1, height:1, rgba: Uint8Array.of(1,2,3,0) }
@@ -170,6 +171,7 @@ try {
           const summary = await engine.summarize(file)
           const trace=await inspectTrace(new Blob([JSON.stringify({type:'event_msg',payload:{type:'user_message',message:'hello'}})]),{query:'HELLO'})
           if(trace.messages[0].source.line!==1) throw Error('trace search')
+          const analytics=await import('./sdk/audit/analytics.js')
           const audit=await import('./sdk/audit/index.js')
           const {analyzeImage}=await import('./sdk/images.js')
           const copy=await analyzeImage({width:1,height:1,rgba:Uint8Array.of(1,2,3,255)},{webp:true})
@@ -178,6 +180,7 @@ try {
           await audit.analyzeShellProcesses(jobs)
           if(jobs.some(job=>job.analysis.commands[0]?.normalizedName!=='git'||job.analysis.notes.some(n=>n.includes('AST'))))throw Error('shell grammars')
           const detail=await audit.parseDetail(file)
+          if(analytics.tokenMetrics(detail.result.tokenUsage).total.total!==150||!analytics.deepRules.includes('inline-media'))throw Error('analytics')
           if(detail.result.tokenUsage.total.total!==150 || !(await audit.verifyCompaction(file)).equal)throw Error('audit')
           const auditRows=[
             {type:'turn_context',payload:{turn_id:'t',model:'demo',cwd:'/repo'}},

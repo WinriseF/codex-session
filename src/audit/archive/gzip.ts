@@ -15,14 +15,25 @@ export async function openSessionFile(file: File, signal?: AbortSignal, maxDecod
     if (file.size > maxDecodedBytes) throw new SessionError('RESOURCE_LIMIT')
     return file
   }
-  const parts: Blob[] = []
-  for await (const chunk of decodeInput(
+  const chunks = decodeInput(
     { input: file, compression: /\.gz$/i.test(file.name) ? 'gzip' : 'zstd', maxDecodedBytes },
     { signal }
-  )) {
-    parts.push(new Blob([chunk]))
-  }
-  return new File(parts, file.name.replace(/\.(gz|zst)$/i, ''), { lastModified: file.lastModified })
+  )
+  const stream = new ReadableStream<Uint8Array<ArrayBuffer>>({
+    async pull(controller) {
+      const next = await chunks.next()
+      if (next.done) controller.close()
+      else controller.enqueue(next.value)
+    },
+    async cancel() {
+      await chunks.return(undefined)
+    }
+  })
+  const blob = await new Response(stream).blob()
+  return new File([blob], file.name.replace(/\.(gz|zst)$/i, ''), {
+    lastModified: file.lastModified,
+    type: 'application/x-ndjson'
+  })
 }
 
 export function sourceProgress(file: File, expanded: File, n: number) {

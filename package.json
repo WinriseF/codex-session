@@ -1,6 +1,6 @@
 {
   "name": "@winrisef/codex-session",
-  "version": "0.2.0",
+  "version": "0.3.0-rc.1",
   "description": "Local streaming Codex rollout analysis for browsers, Web Workers and Node.js, powered by Rust and WebAssembly",
   "publishConfig": {
     "access": "public",
@@ -19,6 +19,10 @@
     "./images": {
       "types": "./dist/images.d.ts",
       "default": "./dist/images.js"
+    },
+    "./analytics": {
+      "types": "./dist/audit/analytics.d.ts",
+      "default": "./dist/audit/analytics.js"
     },
     "./audit": {
       "types": "./dist/audit/index.d.ts",
@@ -40,9 +44,10 @@
   ],
   "scripts": {
     "demo": "node scripts/demo.mjs",
-    "build": "node scripts/build.mjs && tsc",
+    "build": "node scripts/build.mjs && tsc && node scripts/build-catalog.mjs",
     "build:static": "npm run build && node scripts/build-static.mjs target/static/sdk",
     "test": "cargo test --locked && npm run build && node --test tests/*.test.mjs",
+    "test:real": "node scripts/check-real.mjs",
     "test:large": "node scripts/check-large.mjs",
     "test:package": "node scripts/check-package.mjs",
     "bench": "node scripts/benchmark.mjs",

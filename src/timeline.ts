@@ -1,3 +1,4 @@
+import { localDateKey as localDay, normalizeProjectKey as projectKey } from './audit/grouping.js'
 import type { TimelineFileOptions, TimelineFileSource, TimelineFileResult } from './timeline-batch.js'
 export type {
   TimelineFileOptions,
@@ -304,20 +305,6 @@ function evidence(
     web: type === 'web_search_call',
     calls: calls.map((c) => [c.name, handle(c.input)])
   }
-}
-function localDay(s: string) {
-  const ms = instant(s)
-  if (ms === undefined) return
-  const date = new Date(ms)
-  return [
-    date.getFullYear(),
-    String(date.getMonth() + 1).padStart(2, '0'),
-    String(date.getDate()).padStart(2, '0')
-  ].join('-')
-}
-function projectKey(cwd?: string | null) {
-  const path = cwd?.trim().replaceAll('\\', '/').replace(/\/+$/, '')
-  return path ? (/^[a-z]:\//i.test(path) ? path.toLowerCase() : path) : '__unknown_project__'
 }
 
 function prepare(file: TimelineFile, options: TimelineOptions) {

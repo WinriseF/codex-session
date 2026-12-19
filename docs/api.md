@@ -351,3 +351,16 @@ try {
 ### 详情资源限制
 
 分析器逐块读取输入，详情对象仍会随保留的记录、工具和消息数量增长。每个内部命令上限 64 MiB，包括提交给 Rust 的单会话工具和轨迹索引。工具结果与子调用关联限制为 200 万次，轨迹按每行 32 字节提交，最多输出 100 万节点。命令路径的花括号列表最多展开 256 项，展开后有 64 MiB 处理预算。归档候选每 256 行或累计输入达到 1 MiB 时提交，回合内未配对消息有 64 MiB 预算。超出任务资源限制会返回 RESOURCE_LIMIT。需要全量文件统计时可使用独立的时间线接口。调用方应分别检查投影覆盖情况和导出检查结果。
+
+## 0.3.0-rc.1 · 宿主迁移
+
+包根、`/analytics`、`/audit` 均为公开入口。浏览器原生模块部署对应 `index.js`、`audit/analytics.js`、`audit/index.js`。请运行 `npm run build` 生成 Rust 规则目录，再部署整个静态产物。仅加载 `/analytics` 不会实例化 WASM。
+
+- 根入口的 `timelineSnapshot(sourceId, analysis)` 将 `timeline.analyze` 或非空的 `follow.append` 结果转成与批量导入相同的 `{entry, report}`。报告提供可选的 `sessionId` 和 `parentId`，子线程兼容 `source.subagent.thread_spawn.parent_thread_id`。文件名、大小和修改时间由调用方提供。
+- `/analytics` 的 `sessionCard({ key, file }, entry, report)` 汇总时间线卡片。`/audit` 的 `usageBuckets(entry, card, catalog?)` 按本地日期、规范化项目、明确模型分别汇总。价格表由调用方提供。没有匹配价格、可能继承、对账冲突及不完整记录均不计价。用 `priceCoverage(rows)` 查看计价覆盖，用 `usageBreakdown(index, ids, filters)` 查询命中步骤。`collectionQuery(timeline, index)` 仅用于同一索引版本，数据变更后重新创建。内置分组使用默认项目及本地日期键。
+- `analyzeDetail(input, {catalog})` 除原有的 result 与 coverage，还返回 commandStats、performanceMetrics、cost 和以步骤 sequence 为键的 inferredModels。仅当独立响应缺少明确模型、当前文件同 ID 的回合上下文只有一种型号、没有相反步骤证据且下一物理行是 compacted 时，才显示推断。回合上下文允许在响应之后出现。推断值与原始样本分离，不参与价格、筛选和归档对账。
+- `/analytics` 提供 tokenMetrics、chartSamples、commandRows、mergeFiles、filterFiles、indexTrace 和 matchEvents。已解析的补丁可直接读取 normalizedPatch，片段保留原 diff。
+- `/audit` 与包根均导出 `conversationPages(decodeInput(file), pageBytes?, pageSize?)` 顺序返回可见对话片段及物理行号。默认每页 4 MiB 或 12 条，跳过超过 512 KiB 的行，每条展示前 2048 个 UTF-16 单元。调用方可随时终止迭代。
+- 在 `/audit` 中用 `searchFile({file,query,mode},{key,cache,signal})` 搜索 messages、tools 或 files。key 使用目录内唯一键。默认不保留索引，可选传入同一目录的 `new SearchCache(bytes)`，支持 clear 和按 versionOf 生成的版本集合 prune。命中总数与每份最多 20 个物理行号分开返回。工具搜索跳过超过 1 MiB 的行。身份筛选使用 `/analytics` 的 matchesIdentity。
+- 详情使用 `createTraceReader(file)`、`reader.search(query,signal)` 和 `reader.dispose()`，压缩数据流式查询，普通文件索引超出预算时回退扫描。用 `inspectEvent(file,event,signal?)` 按引用查看压缩或普通文件。用 `exportCommands(file,commandSources(result.activity.tools))` 获取静态命令数组。commandSources 位于 `/analytics`。
+- 归档按需使用 `openSessionFile(file,signal?)` 创建解码快照。`/analytics` 中的 archiveEvents、filterArchive、editArchive、archiveSelection 与 `/audit` 中的 prepare、previewEdit、verifyPrepared 使用相同规则。更换输入要丢弃旧计划和编辑缓存。原件导出与裁剪副本分别处理。

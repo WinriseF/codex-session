@@ -237,6 +237,8 @@ struct PatchSummary {
     path: String,
     old_path: Option<String>,
     mode: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    normalized_patch: Option<String>,
     additions: usize,
     deletions: usize,
 }
@@ -307,6 +309,7 @@ pub fn changes(input: Vec<Change>) -> Vec<Changes> {
             old_path,
             operation,
             mode: stats.mode,
+            normalized_patch: stats.normalized_patch,
             additions: stats.additions,
             deletions: stats.deletions,
         });

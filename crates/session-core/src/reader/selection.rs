@@ -27,6 +27,8 @@ pub(super) enum Scope {
     Blocks,
     Changes,
     Origin,
+    Subagent,
+    Spawn,
     Skip,
 }
 
@@ -147,6 +149,8 @@ impl Scope {
             Self::Thread => {
                 keys!("parent_thread_id" | "parent_session_id" | "subagent" | "sub_agent" | "fork")
             }
+            Self::Subagent => keys!("thread_spawn"),
+            Self::Spawn => keys!("parent_thread_id"),
             Self::Origin => keys!("subagent" | "sub_agent" | "fork"),
             Self::Info => keys!("total_token_usage" | "last_token_usage" | "model_context_window"),
             Self::Counters => keys!(
@@ -175,6 +179,8 @@ impl Scope {
             (Self::Payload, "git") => Self::Git,
             (Self::Payload, "thread_source") => Self::Thread,
             (Self::Payload, "source" | "originator") => Self::Origin,
+            (Self::Origin | Self::Thread, "subagent" | "sub_agent") => Self::Subagent,
+            (Self::Subagent, "thread_spawn") => Self::Spawn,
             (Self::Payload, "info") => Self::Info,
             (Self::Info, "last_token_usage" | "total_token_usage")
             | (Self::Payload, "usage" | "thread_token_usage") => Self::Counters,

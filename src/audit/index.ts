@@ -1,13 +1,16 @@
 import { scanSessionCompression } from './archive/scan.js'
 import { defaults, presetPlan } from './archive/rules.js'
-import { prepare, type CachedEdit, type Edits } from './archive/export.js'
+import { prepare, readRow, type CachedEdit, type Edits } from './archive/export.js'
 import { compareAudit, compareMedia } from './archive/validation.js'
-import type { PriceCatalog } from './api-cost.js'
+import { commandStats, compactionModels, summarizePerformance } from './metrics.js'
+import { estimateApiCost, type PriceCatalog } from './api-cost.js'
 
 import { openTimeline } from '../timeline.js'
 import { SessionError, type Options, type Input, type TimelineAnalysis } from '../index.js'
 import { describe } from '../compression.js'
 import { limit, type DetailJob } from '../wasm.js'
+import { processRecord } from './archive/transform.js'
+import type { SessionParseResult, SessionCompressionRecord } from './types.js'
 import { detailCollector } from './projection.js'
 import { detailSink } from './stream.js'
 import type { RecordEnvelope } from './record-utils.js'
@@ -19,6 +22,10 @@ import { decodeExecSource } from '../exec.js'
 export type * from './types.js'
 export { decodeExecSource }
 export * from './api-cost.js'
+export * from './conversation.js'
+export * from './collection-search.js'
+export * from './source-reader.js'
+export * from './usage.js'
 export * from './patch-analysis.js'
 export * from './command-semantics.js'
 export * from './trajectory-reader.js'
@@ -37,6 +44,7 @@ export async function analyzeShellProcesses(
 }
 
 export interface DetailOptions extends Pick<Options, 'signal' | 'onProgress'> {
+  catalog?: PriceCatalog
   shell?: boolean
   shellBaseUrl?: string
   maxDecodedBytes?: number
@@ -128,6 +136,7 @@ async function finishDetail(
     memo,
     task
   )
+  const inferredModels = compactionModels(result, records)
   records.length = 0
   if (options.shell !== false && result.processes.length) {
     await analyzeShellProcesses(result.processes, options.shellBaseUrl, signal)
@@ -167,6 +176,16 @@ async function finishDetail(
   signal?.throwIfAborted()
   return {
     result,
+    inferredModels,
+    performanceMetrics: summarizePerformance(result.performance.turns),
+    commandStats: commandStats(result.processes),
+    cost: options.catalog
+      ? estimateApiCost(
+          result.tokenUsage,
+          options.catalog,
+          result.meta.models.length === 1 ? result.meta.model : undefined
+        )
+      : undefined,
     coverage: {
       truncatedFields: analysis.truncatedFields,
       opaqueExecs: analysis.opaqueExecs,
@@ -183,7 +202,7 @@ export async function verifyCompaction(
   file: File,
   options: DetailOptions & { edits?: Edits | 'audit' | 'deep'; catalog?: PriceCatalog } = {}
 ) {
-  const { signal, catalog } = options
+  const { signal } = options
   const { result: before, snapshot } = await parseDetail(file, options)
   const scan = await scanSessionCompression(snapshot, undefined, signal)
   const selection = options.edits ?? 'audit'
@@ -193,13 +212,44 @@ export async function verifyCompaction(
       : selection
   const cache = new Map<number, CachedEdit>()
   const prepared = await prepare(snapshot, scan, edits, cache, signal)
-  const output = new File([prepared.blob], snapshot.name, { lastModified: snapshot.lastModified })
+  const checks = await verifyPrepared(before, snapshot, prepared.blob, scan.rows, edits, cache, options)
+  return { ...prepared, checks, equal: checks.every((c) => c.equal) }
+}
+
+export async function verifyPrepared(
+  before: SessionParseResult,
+  source: File,
+  blob: Blob,
+  rows: SessionCompressionRecord[],
+  edits: Edits,
+  cache: Map<number, CachedEdit>,
+  options: DetailOptions = {}
+) {
+  const { signal, catalog } = options
+  const output = new File([blob], source.name, { lastModified: source.lastModified })
   const { result: after } = await analyzeDetail(output, {
     ...options,
     maxDecodedBytes: options.maxDecodedBytes ?? 8 * 1024 ** 3,
     maxRecordBytes: 512 * 1024 ** 2
   })
-  const checks = await compareAudit(before, snapshot, after, output, signal, catalog)
-  checks.push(await compareMedia(snapshot, scan.rows, edits, cache, signal ?? new AbortController().signal))
-  return { ...prepared, checks, equal: checks.every((c) => c.equal) }
+  const checks = await compareAudit(before, source, after, output, signal, catalog)
+  checks.push(await compareMedia(source, rows, edits, cache, signal ?? new AbortController().signal))
+  return checks
+}
+
+export async function previewEdit(
+  file: File,
+  row: SessionCompressionRecord,
+  edit?: CachedEdit,
+  imageIndex?: number
+) {
+  const text = await readRow(file, row)
+  const image =
+    imageIndex !== undefined
+      ? processRecord(JSON.parse(text), { previewIndex: imageIndex }).preview
+      : undefined
+  const format = (value: string) =>
+    value.length < 100000 && row.kind !== 'invalid' ? JSON.stringify(JSON.parse(value), null, 2) : value
+  const before = format(text)
+  return { before, after: !edit ? before : edit.body ? format(await edit.body.text()) : undefined, image }
 }

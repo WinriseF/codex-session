@@ -21,7 +21,9 @@ function numbers(v: TokenUsageNumbers) {
 }
 
 export function estimateApiCost(
-  usage: SessionTokenUsage,
+  usage: Pick<SessionTokenUsage, 'status' | 'scope' | 'complete' | 'total'> & {
+    samples: readonly (TokenUsageNumbers & { model?: string | null; responseOnly?: boolean })[]
+  },
   priceCatalog: PriceCatalog,
   fallbackModel?: string
 ): ApiCostEstimate | undefined {

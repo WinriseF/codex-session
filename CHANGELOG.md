@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0-rc.1 · Unreleased
+
+- Add a WASM-free analytics entry, optional usage pricing, structured compaction hints and one-pass timeline identity.
+- Provide conversation paging, file and trace search, command export, normalized patches and interactive archive checks through public APIs.
+- Add opt-in local reconciliation and move synthetic parser regressions to the SDK.
+
 ## 0.2.0 · 2026-12-18
 
 - Add `timeline.importFiles` for independent File and Blob imports with one optional helper Worker, per-file errors and a single resident index. Deploy `timeline-batch.js` and `timeline-worker.js` with the SDK. Existing `timeline.import` remains sequential.

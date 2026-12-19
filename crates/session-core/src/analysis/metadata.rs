@@ -53,7 +53,14 @@ impl MetadataCollector {
                         .as_str()
                         .or(p["parent_session_id"].as_str())
                         .or(p["thread_source"]["parent_thread_id"].as_str())
-                        .or(p["thread_source"]["parent_session_id"].as_str()),
+                        .or(p["thread_source"]["parent_session_id"].as_str())
+                        .or_else(|| {
+                            ["source", "thread_source"].iter().find_map(|key| {
+                                ["subagent", "sub_agent"].iter().find_map(|kind| {
+                                    p[*key][*kind]["thread_spawn"]["parent_thread_id"].as_str()
+                                })
+                            })
+                        }),
                 );
                 m.is_subagent |= ["source", "thread_source", "originator"].iter().any(|k| {
                     let source = p[k].json().to_string().to_ascii_lowercase();

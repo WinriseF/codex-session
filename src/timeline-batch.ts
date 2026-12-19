@@ -20,6 +20,8 @@ export interface TimelineFileSource {
 export interface TimelineFileReport extends TimelineImport {
   lineCount: number
   warningCount: number
+  sessionId?: string
+  parentId?: string
   scope: Summary['tokenUsage']['scope']
   reasoningShareOfOutput: number | null
   toolRequestRate: number | null
@@ -41,7 +43,6 @@ type Progress = (bytes: number) => void
 /** @internal */
 export type Response = Page | { bytes: number } | { error: ErrorCode } | 'ready'
 
-/** @internal */
 export function compact(id: string, a: TimelineAnalysis): Page {
   const { lineCount, diagnostics, tokenUsage } = a.summary
   const { reasoningShareOfOutput, toolRequestRate } = a.activity
@@ -51,6 +52,8 @@ export function compact(id: string, a: TimelineAnalysis): Page {
       ...timelineReport(id, a, a.sizeBytes),
       lineCount,
       warningCount: diagnostics.warningCount ?? diagnostics.count,
+      sessionId: a.summary.meta.id ?? undefined,
+      parentId: a.summary.meta.forkedFromId ?? undefined,
       scope: tokenUsage.scope,
       reasoningShareOfOutput,
       toolRequestRate

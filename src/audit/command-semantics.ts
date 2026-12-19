@@ -178,7 +178,4 @@ export function isAuditCommand(command: { normalizedName: string; category: Comm
   return command.category !== 'system' && simple
 }
 
-export function commandSignature(command: { normalizedName: string; subcommand?: string }) {
-  const name = command.normalizedName === 'docker-compose' ? 'docker compose' : command.normalizedName
-  return `${name}${command.subcommand ? ` ${command.subcommand}` : ''}`.trim().replace(/\s+/g, ' ')
-}
+export { commandSignature } from './analytics.js'

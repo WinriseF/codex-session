@@ -30,7 +30,7 @@ function valid(id: string | undefined) {
 
 // Parallel scripts often label each process as {label, result: {chunk_id, ...}}.
 // Recognize only bounded envelopes. Never interpret the command's output as a child result.
-function printedSessions(body: string) {
+export function printedSessions(body: string) {
   const ids = new Set<string>()
   let remaining = 512
   function collect(item: unknown, depth: number) {
@@ -62,7 +62,7 @@ function printedSessions(body: string) {
 }
 
 // Called only for a known projection of a command's session_id.
-function printedAlias(body: string, alias: Alias) {
+export function printedAlias(body: string, alias: Alias) {
   const text = body.trimEnd()
   const last = text.slice(text.lastIndexOf('\n') + 1).trim()
   if (alias === 'number') return /^\d{1,15}$/.test(last) ? last : undefined

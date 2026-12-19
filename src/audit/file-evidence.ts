@@ -1,11 +1,6 @@
 // Adapted from the MIT reference. See vendor/README.md.
 import { auditTask } from './core.js'
-import {
-  isReadCommandName,
-  isSearchCommandName,
-  normalizeCommandName,
-  tokenizeCommand
-} from './command-semantics.js'
+import { isReadCommandName, isSearchCommandName } from './command-semantics.js'
 import { asObject, asString, isObject } from './record-utils.js'
 import { toolLeafName } from './tool-record.js'
 import type {
@@ -53,7 +48,13 @@ function structuredPaths(input: unknown) {
   })
 }
 
-type ReadInput = { id: string; cwd?: string; command?: string; args: [string, boolean][] }
+type ReadInput = {
+  id: string
+  cwd?: string
+  command?: string
+  args?: [string, boolean][]
+  script?: [string, string, boolean]
+}
 type Group = { key: string; path: string; indices: number[] }
 
 export class FileEvidenceCollector {
@@ -85,12 +86,16 @@ export class FileEvidenceCollector {
     this.failedPatchAttempts = seed.failedPatchAttempts
   }
 
-  private addRead(context: EvidenceContext, status: EventStatus, args: ReadInput['args'], command?: string) {
+  private addRead(
+    context: EvidenceContext,
+    status: EventStatus,
+    input: Pick<ReadInput, 'args' | 'command' | 'script'>
+  ) {
     const id = context.operationId ?? context.callId ?? String(context.sequence)
     const i = this.inputs.length
-    this.inputs.push({ id, cwd: context.cwd, args, command })
+    this.inputs.push({ id, cwd: context.cwd, ...input })
     this.sources.push({ context, status })
-    if (context.callId && !command) {
+    if (context.callId && !input.command) {
       const indices = this.byCall.get(context.callId) ?? []
       indices.push(i)
       this.byCall.set(context.callId, indices)
@@ -101,11 +106,7 @@ export class FileEvidenceCollector {
     const leaf = toolLeafName(name)
     if (READ_TOOL_NAMES.has(leaf)) {
       this.readOperations++
-      this.addRead(
-        context,
-        'pending',
-        structuredPaths(input).map((path) => [path, false])
-      )
+      this.addRead(context, 'pending', { args: structuredPaths(input).map((path) => [path, false]) })
     } else if (SEARCH_TOOL_NAMES.has(leaf)) this.searchOperations++
   }
 
@@ -131,20 +132,10 @@ export class FileEvidenceCollector {
           operationId: command.id
         }
         const dialect = process.analysis?.dialect ?? 'generic'
-        const expand = process.executionMode !== 'argv' && (dialect === 'bash' || dialect === 'generic')
-        const tokens = tokenizeCommand(command.raw, dialect)
-        const index = Math.max(
-          0,
-          tokens.findIndex((t) => normalizeCommandName(t.value) === command.normalizedName)
-        )
-        this.addRead(
-          context,
-          process.status,
-          tokens
-            .slice(index + 1)
-            .map((t) => [t.value, expand && !t.dynamic && !t.quoted && t.raw === t.value]),
-          command.normalizedName
-        )
+        this.addRead(context, process.status, {
+          command: command.normalizedName,
+          script: [command.raw, dialect, process.executionMode === 'argv']
+        })
       }
     }
   }

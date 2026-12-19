@@ -2,6 +2,7 @@ mod inspection;
 mod metadata;
 mod usage;
 
+use crate::timeline::activity::Event;
 use crate::{Error, Location, MAX_SAFE, Reader, Record, reader::Selection};
 use inspection::Measurements;
 use metadata::MetadataCollector;
@@ -63,6 +64,8 @@ pub struct Summary {
     pub inspection: Option<Box<Breakdown>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<serde_json::Value>,
+    #[serde(skip)]
+    pub activity_events: Vec<Event>,
 }
 
 #[derive(Clone)]
@@ -88,6 +91,31 @@ struct SummaryAnalysis {
     measurements: Option<Box<Measurements>>,
     events: Option<Vec<serde_json::Value>>,
     detail: bool,
+    native: Option<Vec<Event>>,
+}
+
+// Detail consumers need only these fields from metadata and counters.
+// Leave malformed or oversized projections on the original body path.
+fn detail_fields(row: &Record) -> Option<serde_json::Value> {
+    use serde_json::json;
+    let p = row.fields();
+    Some(match (row.kind.as_deref()?, row.payload_type()) {
+        ("session_meta", _) => json!({"cwd":p["cwd"].as_str()}),
+        ("turn_context", _) => {
+            json!({"turn_id":p["turn_id"].as_str(),"cwd":p["cwd"].as_str(),"model":p["model"].as_str()})
+        }
+        ("token_usage_record", _) => json!({"turn_id":p["turn_id"].as_str()}),
+        ("event_msg", Some("token_count")) => {
+            json!({"type":"token_count","info":{"model_context_window":p["info"]["model_context_window"].json()}})
+        }
+        ("event_msg", Some("task_started")) => {
+            json!({"type":"task_started","turn_id":p["turn_id"].as_str(),"started_at":p["started_at"].as_str()})
+        }
+        ("event_msg", Some(kind @ ("task_complete" | "turn_aborted"))) => {
+            json!({"type":kind,"turn_id":p["turn_id"].as_str()})
+        }
+        _ => return None,
+    })
 }
 
 impl Analysis for SummaryAnalysis {
@@ -107,6 +135,25 @@ impl Analysis for SummaryAnalysis {
             m.observe(row)?;
         }
         if let Some(events) = self.events.as_mut() {
+            if let Some(activity) = self.native.as_mut() {
+                let mut host = if let Some((event, host)) = Event::project(row, self.detail) {
+                    activity.push(event);
+                    let mut value = serde_json::to_value(host).expect("serializable host fields");
+                    value["activity"] = serde_json::Value::Bool(true);
+                    value
+                } else if self.detail {
+                    serde_json::json!({"source":row.location,"timestamp":row.timestamp(),"kind":row.kind,"sub":row.payload_type()})
+                } else {
+                    return self.ledger.observe(row, diagnostics, self.max_samples);
+                };
+                if self.detail
+                    && let Some(fields) = detail_fields(row)
+                {
+                    host["fields"] = fields;
+                }
+                events.push(host);
+                return self.ledger.observe(row, diagnostics, self.max_samples);
+            }
             let payload = row.fields();
             let kind = row.kind.as_deref();
             let sub = payload["type"].as_str();
@@ -299,6 +346,18 @@ impl Analyzer {
         self.reader.history_page()
     }
 
+    pub fn enable_activity(&mut self) {
+        self.state.analysis.native = Some(Vec::new());
+    }
+    pub fn take_activity(&mut self) -> Vec<Event> {
+        self.state
+            .analysis
+            .native
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
     pub fn take_events(&mut self) -> Vec<serde_json::Value> {
         self.state
             .analysis
@@ -313,6 +372,7 @@ impl Analyzer {
             max_samples,
             ledger: usage::Ledger::default(),
             detail: false,
+            native: None,
             events: (selection == Selection::Timeline).then(Vec::new),
             measurements: (selection == Selection::Combined).then(Box::default),
         };
@@ -351,6 +411,7 @@ impl Analyzer {
             diagnostics: state.diagnostics,
             token_usage: state.analysis.ledger.finish(inherited, state.invalid > 0)?,
             events: state.analysis.events.unwrap_or_default(),
+            activity_events: state.analysis.native.unwrap_or_default(),
             inspection: state.analysis.measurements.map(|m| Box::new(m.finish())),
             meta,
         })

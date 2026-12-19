@@ -3,7 +3,7 @@ use codex_session_core::{
     Error,
     timeline::{
         File, Filter, Order, Timeline,
-        activity::{Event, Sample, analyze_mode},
+        activity::{Event, Sample, analyze_mode, projection::Patch},
     },
 };
 use serde::Deserialize;
@@ -13,6 +13,11 @@ use std::cell::RefCell;
 #[serde(rename_all = "camelCase")]
 enum Command {
     EventPage(Vec<Event>),
+    Patch(Vec<Patch>),
+    Complete {
+        detail: bool,
+        live: bool,
+    },
     Analyze {
         events: Vec<Event>,
         samples: Option<Vec<Sample>>,
@@ -30,6 +35,68 @@ enum Command {
     },
     Remove(String),
     Clear,
+}
+
+// Keep complete pages stable for live append. Only the last, provisional
+// record is rolled back following a snapshot.
+const PAGE: usize = 1024;
+const EVENT_BUDGET: usize = 48 << 20;
+#[derive(Default)]
+pub(super) struct Activity {
+    pages: Vec<Vec<Event>>,
+    count: usize,
+    patched: usize,
+    bytes: usize,
+    provisional: usize,
+}
+impl Activity {
+    pub(super) fn append(&mut self, events: Vec<Event>, provisional: bool) -> Result<(), Error> {
+        if self.count + events.len() > 250_000 {
+            return Err(Error::Limit);
+        }
+        if provisional {
+            self.provisional = events.len();
+        }
+        for event in events {
+            self.bytes += event.retained_bytes();
+            if self.bytes > EVENT_BUDGET {
+                return Err(Error::Limit);
+            }
+            if self.count.is_multiple_of(PAGE) {
+                self.pages.push(Vec::new())
+            }
+            self.pages.last_mut().unwrap().push(event);
+            self.count += 1;
+        }
+        Ok(())
+    }
+    fn patch(&mut self, patches: Vec<Patch>) -> Result<(), Error> {
+        for patch in patches {
+            if self.patched >= self.count {
+                return Err(Error::Limit);
+            }
+            let event = &mut self.pages[self.patched / PAGE][self.patched % PAGE];
+            self.bytes -= event.retained_bytes();
+            event.patch(patch)?;
+            self.bytes += event.retained_bytes();
+            if self.bytes > EVENT_BUDGET {
+                return Err(Error::Limit);
+            }
+            self.patched += 1;
+        }
+        Ok(())
+    }
+    fn restore(&mut self) {
+        for _ in 0..std::mem::take(&mut self.provisional) {
+            let page = self.pages.last_mut().unwrap();
+            self.bytes -= page.pop().unwrap().retained_bytes();
+            self.count -= 1;
+            if page.is_empty() {
+                self.pages.pop();
+            }
+        }
+        self.patched = self.count;
+    }
 }
 
 #[derive(Default)]
@@ -55,6 +122,30 @@ pub extern "C" fn timeline_v2(len: usize, first: bool, last: bool) -> i32 {
             };
             let out = &mut bridge.output;
             match cmd {
+                Command::Patch(patches) => bridge.log.patch(patches)?,
+                Command::Complete { detail, live } => {
+                    if bridge.log.count != bridge.log.patched
+                        || bridge.timed != bridge.activity.len()
+                        || bridge.steps.len() != 0
+                    {
+                        return Err(Error::Limit);
+                    }
+                    bridge.timed = 0;
+                    let mut result = analyze_mode(
+                        &bridge.log.pages,
+                        std::mem::take(&mut bridge.activity),
+                        detail,
+                    )?;
+                    if live {
+                        bridge.log.restore()
+                    } else {
+                        bridge.log = Activity::default()
+                    }
+                    if detail {
+                        result.omit_executions();
+                    }
+                    write_json(out, &result)
+                }
                 Command::EventPage(events) => {
                     // Account for the original array separator, excluding the
                     // private page envelope. A failed task drops its instance.

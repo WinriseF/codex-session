@@ -11,7 +11,7 @@ fn unquote(s: &str) -> &str {
     let s = s.strip_prefix(['\'', '"']).unwrap_or(s);
     s.strip_suffix(['\'', '"']).unwrap_or(s)
 }
-fn normalize(s: &str) -> String {
+pub(crate) fn normalize(s: &str) -> String {
     let s = s.trim_matches(space);
     let s = s
         .strip_prefix(['@', '&'])

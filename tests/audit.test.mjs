@@ -1290,3 +1290,46 @@ test('zero recorded duration keeps raw evidence and uses elapsed time in detail 
   assert.deepEqual(performanceMetrics, summarizePerformance(result.performance.turns))
   assert.equal(performanceMetrics.completedTurnCount, 1)
 })
+
+test('literal exec and the general decoder agree on values, property order and UTF-16 ranges', async () => {
+  const { decodeExecSource: general } = await import('../dist/exec.js')
+  const cases = [
+    "text(await tools.a({z:'🦀', a:[true, null, -22], z:'中文'}));\n tools.b()",
+    'text(await Promise.all([tools.lookup({path:"x"}),tools.wait({cell_id:"a:b"}),]))',
+    "await tools.a({args:['one', 'two'],cmd:'it\\'s ok',note:'\\n'})",
+    'tools.x({cmd:String.raw`echo \\n`,message:`one\ntwo`})',
+    'tools.a();let tools',
+    'tools.run({cmd:`git ${name}`})',
+    "tools.x({__proto__:'ignore',constructor:0,good:true})",
+    'tools.run({cmd:"\\u1234"})',
+    'tools.a(); store("v","value"); tools.b({q:load("v")})',
+    'tools.x("x") // comment\ntools.y(3.25)',
+    "tools.x('" + 'a'.repeat(65536) + "')",
+    "tools.x('" + '🦀'.repeat(20000) + "')",
+    'tools.x();'.repeat(129)
+  ]
+  for (const source of cases) {
+    const actual = decodeExecSource(source, 'outer')
+    const expected = general(source, 'outer')
+    assert.deepEqual(actual, expected)
+    assert.equal(JSON.stringify(actual), JSON.stringify(expected))
+    for (const call of actual.calls) assert.equal(source.slice(call.start, call.end), call.source)
+  }
+})
+
+test('projected metadata retains counter context and observes body limits', async () => {
+  const r = bytes(
+    context,
+    event('token_count', {
+      info: {
+        model_context_window: 4096,
+        total_token_usage: { input_tokens: 1, output_tokens: 2, total_tokens: 3 },
+        last_token_usage: { input_tokens: 1, output_tokens: 2, total_tokens: 3 }
+      }
+    })
+  )
+  const { result } = await analyzeDetail(r)
+  assert.equal(result.tokenUsage.samples[0].contextWindow, 4096)
+  assert.equal(result.tokenUsage.samples[0].turnId, 't')
+  await assert.rejects(analyzeDetail(r, { maxRecordBytes: 32 }), { code: 'RESOURCE_LIMIT' })
+})

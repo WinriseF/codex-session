@@ -16,6 +16,7 @@ export type Header = IndexRecord & {
   role?: string | null
   history?: [number, number]
   mediaRanges?: number[]
+  fields?: Record<string, unknown>
 }
 function needsBody(r: Pick<Header, 'type' | 'payloadType'>) {
   return (
@@ -29,7 +30,7 @@ function needsBody(r: Pick<Header, 'type' | 'payloadType'>) {
 // Consume validated headers before the input page is reused. Only the
 // unfinished row may need a copy. A skipped row can exceed the body budget.
 export function recordSink(
-  visit: (row: RecordEnvelope) => void,
+  visit: (row: RecordEnvelope, projected?: boolean) => void,
   maxRecordBytes: number,
   wanted: (header: Header) => boolean,
   mode: 'search' | 'scan'
@@ -82,7 +83,12 @@ export function recordSink(
       const e: RecordEnvelope = { sequence, lineEnd, sourceRef: { line, byteStart, byteEnd } }
       if (row.history) e.history = row.history
       if (type === null) e.parseError = row.diagnostic
-      else if (!wanted(row))
+      else if (row.fields) {
+        if (byteEnd - byteStart > max) throw new SessionError('RESOURCE_LIMIT')
+        e.record = { type, timestamp: timestamp ?? undefined, payload: row.fields }
+        visit(e, true)
+        continue
+      } else if (!wanted(row))
         e.record = { type, timestamp: timestamp ?? undefined, payload: { type: payloadType ?? undefined } }
       else {
         if (byteEnd - byteStart > max) throw new SessionError('RESOURCE_LIMIT')
@@ -128,7 +134,7 @@ export function recordSink(
 
 /** @internal Consume private detail pages before the next WASM call. */
 export function detailSink(
-  visit: (row: RecordEnvelope) => void,
+  visit: (row: RecordEnvelope, projected?: boolean) => void,
   maxRecordBytes = 64 * 1024 ** 2,
   snapshot?: Blob[]
 ) {
@@ -139,7 +145,8 @@ export function detailSink(
     else
       sink.consume(
         page,
-        rows.map(({ source, kind, timestamp, diagnostic, payload, sub }) => ({
+        rows.map(({ source, kind, timestamp, diagnostic, payload, sub, fields }) => ({
+          fields,
           ...source,
           type: kind,
           timestamp: timestamp ?? null,

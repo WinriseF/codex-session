@@ -1,5 +1,5 @@
 //! Lexical evidence only. No filesystem operations or shell expansion.
-use super::command::surrounded;
+use super::command::{shell, surrounded, tokenize};
 use crate::Error;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -100,8 +100,29 @@ pub struct Read {
     id: String,
     cwd: Option<String>,
     // (value, can expand unquoted literal brace groups)
+    #[serde(default)]
     args: Vec<(String, bool)>,
     command: Option<String>,
+    script: Option<(String, String, bool)>,
+}
+
+// Keep shell quoting and brace expansion decisions next to the path
+// parser. Token vectors never have to cross the host boundary twice.
+fn script_args(source: &str, dialect: &str, argv: bool, name: &str) -> Vec<(String, bool)> {
+    let expand = !argv && matches!(dialect, "bash" | "generic");
+    let tokens = tokenize(source, dialect);
+    let start = tokens
+        .iter()
+        .position(|t| shell::normalize(&t.value) == name)
+        .unwrap_or(0);
+    tokens
+        .into_iter()
+        .skip(start + 1)
+        .map(|t| {
+            let brace = expand && !t.dynamic && !t.quoted && t.raw == t.value;
+            (t.value, brace)
+        })
+        .collect()
 }
 
 fn expand(s: &str) -> Vec<String> {
@@ -154,7 +175,13 @@ pub fn reads(rows: Vec<Read>) -> Result<Vec<Group>, Error> {
     let mut budget = 64usize * 1024 * 1024;
     for (index, row) in rows.into_iter().enumerate() {
         let mut script = false;
-        let mut args = row.args.into_iter();
+        let mut args = match (&row.script, &row.command) {
+            (Some((source, dialect, argv)), Some(name)) => {
+                script_args(source, dialect, *argv, name)
+            }
+            _ => row.args,
+        }
+        .into_iter();
         while let Some((mut value, mut brace)) = args.next() {
             if let Some(cmd) = row.command.as_deref() {
                 if cmd == "sed" {
@@ -338,6 +365,7 @@ mod tests {
             cwd: None,
             args: vec![("1,2p".into(), false), ("a.ts".into(), false)],
             command: Some("sed".into()),
+            script: None,
         };
         let groups = reads(vec![op(), op()]).unwrap();
         assert_eq!(groups.len(), 1);

@@ -6,6 +6,8 @@
 - Provide conversation paging, file and trace search, command export, normalized patches and interactive archive checks through public APIs.
 - Keep timeline steps in Rust during activity analysis and reuse detail performance totals. Move compaction hints, usage groups, nested shell recognition and recovery into the Rust core.
 - Stream compressed trace searches through one reader and derive collection message indexes from the same validated fields as search. Deploy the matching JavaScript and WASM together.
+- Build timeline events directly from validated Rust fields, retain committed pages across appends and roll back provisional evidence. Read command arguments for file evidence in Rust.
+- Recognize literal exec calls in Rust with UTF-16 source ranges. Preserve the complete static decoder for unsupported scripts and custom policies.
 - Add opt-in local reconciliation and move synthetic parser regressions to the SDK.
 
 ## 0.2.0 · 2026-12-18

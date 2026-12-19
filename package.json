@@ -48,6 +48,7 @@
     "build:static": "npm run build && node scripts/build-static.mjs target/static/sdk",
     "test": "cargo test --locked && npm run build && node --test tests/*.test.mjs",
     "bench:real": "node scripts/bench-real.mjs",
+    "test:worker:real": "node scripts/check-worker-real.mjs",
     "test:real": "node scripts/check-real.mjs",
     "test:large": "node scripts/check-large.mjs",
     "test:package": "node scripts/check-package.mjs",

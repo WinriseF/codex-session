@@ -1,4 +1,5 @@
 // Adapted from the MIT reference. See vendor/README.md.
+import { literalCalls } from './core.js'
 import { ExecDecoder, type ExecDecodeResult } from '../exec.js'
 import { hasTraceText, projectMessage } from './trajectory.js'
 
@@ -74,7 +75,7 @@ function auditPayload(record: CodexRecord, decoder: ExecDecoder, sequence: numbe
 // shares evidence but never assigns its combined output to a single run.
 export function detailCollector(records: RecordEnvelope[]) {
   const memo = new Map<number, ExecDecodeResult>()
-  const decoder = new ExecDecoder()
+  const decoder = new ExecDecoder(true, literalCalls)
   const omit = new Map<string, boolean>()
   function trimResult(p: Record<string, unknown>, sequence: number) {
     const type = asString(p.type)
@@ -103,9 +104,9 @@ export function detailCollector(records: RecordEnvelope[]) {
       omit.set(id, discard)
     }
   }
-  function visit(row: RecordEnvelope) {
+  function visit(row: RecordEnvelope, projectedByReader = false) {
     const { record, sourceRef } = row
-    if (record) {
+    if (record && !projectedByReader) {
       const projected = {
         type: record.type,
         timestamp: record.timestamp,

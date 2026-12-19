@@ -29,6 +29,7 @@ struct Bridge {
     steps: std::vec::IntoIter<Step>,
     activity: Vec<codex_session_core::timeline::activity::Sample>,
     timed: usize,
+    log: timeline::Activity,
 }
 
 thread_local! {
@@ -42,6 +43,7 @@ thread_local! {
         steps: Default::default(),
         activity:Vec::new(),
         timed:0,
+        log:Default::default(),
     });
 }
 
@@ -51,6 +53,7 @@ fn start(task: Mode, v2: bool) -> *const u8 {
         b.steps = Default::default();
         b.activity = Vec::new();
         b.timed = 0;
+        b.log = Default::default();
         b.task = Some(task);
         b.input.as_ptr()
     })
@@ -127,6 +130,20 @@ pub extern "C" fn message_page_v1(len: usize, last: bool) -> i32 {
     })
 }
 
+// A failed literal probe returns zero without committing partial calls.
+// The input page is borrowed for the duration of this invocation only.
+#[unsafe(no_mangle)]
+pub extern "C" fn literal_calls_v1(len: usize) -> i32 {
+    respond(|b| {
+        let source =
+            str::from_utf8(b.input.get(..len).ok_or(Error::Limit)?).map_err(|_| Error::Limit)?;
+        if let Some(calls) = codex_session_core::audit::exec::direct(source) {
+            write_json(&mut b.output, &calls);
+        }
+        Ok(())
+    })
+}
+
 // Incremental version check for immutable compaction inputs. This is not
 // the SHA-256 integrity check used by byte-exact archives.
 #[unsafe(no_mangle)]
@@ -150,6 +167,17 @@ pub extern "C" fn begin_headers_v3(compaction: bool) -> *const u8 {
         Reader::headers()
     };
     start(Mode::Headers(Box::new(reader)), true)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn begin_activity_v1(samples: u32, diagnostics: u32, detail: bool) -> *const u8 {
+    let mut analyzer = if detail {
+        Analyzer::with_detail(samples as usize, diagnostics as usize)
+    } else {
+        Analyzer::with_events(samples as usize, diagnostics as usize)
+    };
+    analyzer.enable_activity();
+    start(Mode::Summary(Box::new(analyzer)), true)
 }
 
 #[unsafe(no_mangle)]
@@ -195,7 +223,11 @@ impl Bridge {
             return Err(Error::Limit);
         };
         match analyzer.snapshot() {
-            Ok(summary) => self.write_summary(summary),
+            Ok(mut summary) => {
+                self.log
+                    .append(std::mem::take(&mut summary.activity_events), true)?;
+                self.write_summary(summary);
+            }
             Err(Error::NoSession) => return Ok(()),
             Err(e) => return Err(e),
         }
@@ -232,10 +264,16 @@ impl Bridge {
             Mode::Summary(mut analyzer) => {
                 analyzer.push(bytes)?;
                 if last {
-                    self.write_summary(analyzer.finish()?);
+                    let mut summary = analyzer.finish()?;
+                    self.log
+                        .append(std::mem::take(&mut summary.activity_events), false)?;
+                    self.write_summary(summary);
                     None
                 } else {
                     let events = analyzer.take_events();
+                    if !events.is_empty() {
+                        self.log.append(analyzer.take_activity(), false)?;
+                    }
                     if !events.is_empty() {
                         write_json(&mut self.output, &events);
                     }

@@ -35,6 +35,8 @@ interface Binding {
   begin_headers_v3?(compaction: number): number
   history_page_v1?(): number
   begin_detail?(samples: number, diagnostics: number): number
+  literal_calls_v1?(len: number): number
+  begin_activity_v1?(samples: number, diagnostics: number, detail: number): number
   begin_events?(samples: number, diagnostics: number): number
   begin_combined?(samples: number, diagnostics: number): number
   begin_inspect?(diagnostics: number): number
@@ -199,6 +201,8 @@ type DetailRow = {
   kind: string | null
   timestamp?: string | null
   diagnostic?: IndexRecord['diagnostic']
+  activity?: boolean
+  fields?: Record<string, unknown>
   payload?: { type?: string }
   sub?: string | null
 }
@@ -229,6 +233,7 @@ export function bind(
       return wasm.begin_headers_v3(+(mode === 'compaction'))
     }
     if (mode === 'events') {
+      if (wasm.begin_activity_v1) return wasm.begin_activity_v1(maxSamples, maxDiagnostics, Number(!!detail))
       if (!wasm.begin_events || !wasm.begin_v2) throw new SessionError('WASM_INIT')
       if (detail) {
         if (!wasm.begin_detail) throw new SessionError('WASM_INIT')
@@ -261,6 +266,18 @@ export function bind(
     if (length < 0) throw new SessionError(text as ErrorCode)
     return JSON.parse(text) as T
   }
+  function literalCalls(source: string) {
+    if (
+      !wasm.literal_calls_v1 ||
+      source.length > capacity ||
+      !/^\s*(?:text\s*\(|await\s|tools\.|Promise\.all)/.test(source) ||
+      /[\uD800-\uDFFF]/u.test(source)
+    )
+      return
+    const { read, written } = encoder.encodeInto(source, new Uint8Array(wasm.memory.buffer, ptr, capacity))
+    if (read === source.length)
+      return readResult<import('./exec.js').LiteralCall[]>(wasm.literal_calls_v1(written))
+  }
   function fingerprint(data?: Uint8Array) {
     if (!wasm.fingerprint_v1) throw new SessionError('WASM_INIT')
     if (!data) return 'xxh64:' + BigInt.asUintN(64, wasm.fingerprint_v1(0)).toString(16).padStart(16, '0')
@@ -289,7 +306,7 @@ export function bind(
       function emit(rows: DetailRow[]) {
         // Register physical rows before the event adapter attaches timing by sequence.
         detail?.(data, rows, !!data && !length && !!wasm.history_page_v1?.())
-        for (const row of rows) if (!detail || Object.hasOwn(row, 'payload')) onEvent!(row)
+        for (const row of rows) if (row.activity || !detail || Object.hasOwn(row, 'payload')) onEvent!(row)
       }
       if (data) {
         if (length || detail) emit(readResult<DetailRow[]>(length) ?? [])
@@ -441,6 +458,7 @@ export function bind(
   }
   return {
     capacity,
+    literalCalls,
     fingerprint,
     feed,
     nextSteps,

@@ -17,10 +17,13 @@ import type { RecordEnvelope } from './record-utils.js'
 import { parseCodexSession } from './parser.js'
 import { FileEvidenceCollector } from './file-evidence.js'
 import { isAuditCommand } from './command-semantics.js'
-import { decodeExecSource } from '../exec.js'
+import { ExecDecoder } from '../exec.js'
+import { literalCalls } from './core.js'
 
 export type * from './types.js'
-export { decodeExecSource }
+export function decodeExecSource(source: string, outerCallId: string) {
+  return new ExecDecoder(true, literalCalls).decode(source, outerCallId)
+}
 export * from './api-cost.js'
 export * from './conversation.js'
 export * from './collection-search.js'

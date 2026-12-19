@@ -992,3 +992,84 @@ test('native step pages keep host dates and provisional snapshots isolated', asy
     db.dispose()
   }
 })
+
+test('projected events keep wrapped timing, ID namespaces and explicit exit precedence', async () => {
+  const timeline = await createTimeline()
+  try {
+    const output = 'Wall time:\r\n0.012\nseconds\nProcess running with session ID 17\nexit_code=0'
+    const a = await timeline.analyze(
+      bytes(
+        context(),
+        call(1, 'a'),
+        result(40, 'a', output),
+        call(45, 'b', 'write_stdin'),
+        result(50, 'b', ''),
+        step(60)
+      )
+    )
+    assert.equal(a.executions[0].durationMs, 12)
+    assert.equal(a.unlinkedContinuations, 1)
+    const b = await timeline.analyze(
+      bytes(context(), call(1, 'a'), result(40, 'a', { wallTimeSeconds: 0.017, text: output }), step(60))
+    )
+    assert.equal(b.executions[0].durationMs, 17)
+    const c = await timeline.analyze(
+      bytes(
+        context(),
+        call(1, 'a'),
+        result(40, 'a', 'not Wall time 1 second\nWall time 1 secondhand'),
+        step(60)
+      )
+    )
+    assert.equal(c.executions[0].durationMs, 39)
+  } finally {
+    timeline.dispose()
+  }
+})
+
+test('a provisional tool result cannot leave evidence at the next native page boundary', async () => {
+  const timeline = await createTimeline()
+  const live = timeline.follow('native')
+  try {
+    const data = bytes(
+      context(),
+      ...Array.from({ length: 1021 }, (_, i) => event(i, 'agent_message')),
+      call(1100, 'cmd'),
+      result(1200, 'cmd', 'Process running with session ID 456')
+    )
+    const first = await live.append(0, data)
+    assert.equal(first.executions[0].sourceRefs.length, 2)
+    const suffix = bytes('invalid', call(1300, 'again', 'write_stdin', '{"session_id":456}'), step(1500))
+    const next = await live.append(live.bytesRead, suffix)
+    assert.deepEqual(next, await timeline.analyze(Buffer.concat([data, suffix]), { sourceId: 'native' }))
+    assert.equal(next.unlinkedContinuations, 1)
+    assert.equal(next.executions[0].sourceRefs.length, 1)
+    const end = bytes('', event(1700, 'task_complete', { turn_id: 'one' }))
+    const final = await live.append(live.bytesRead, end)
+    assert.deepEqual(
+      final,
+      await timeline.analyze(Buffer.concat([data, suffix, end]), { sourceId: 'native' })
+    )
+  } finally {
+    live.dispose()
+    timeline.dispose()
+  }
+})
+
+test('custom exec policy retains the full source and can override a literal call', async () => {
+  const source = "text(await tools.exec_command({cmd:'ignored'}))"
+  let received
+  const db = await createTimeline({
+    decodeExec: (text, id) => {
+      received = { text, id }
+      return [{ name: 'lookup' }]
+    }
+  })
+  try {
+    const a = await db.analyze(bytes(context(), execRow('outer', source), result(5, 'outer', 'ok'), step(6)))
+    assert.deepEqual(received, { text: source, id: 'outer' })
+    assert.deepEqual(a.executions[0].names, ['lookup'])
+  } finally {
+    db.dispose()
+  }
+})

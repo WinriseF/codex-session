@@ -1,10 +1,12 @@
 //! Correlate evidence by source order. Timestamps affect intervals, never pairing.
+mod output;
+pub mod projection;
 use crate::audit::tools::{command, continuation, leaf};
 use crate::{Error, Location, checked_sum};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Event {
     source: Location,
@@ -30,7 +32,7 @@ pub struct Event {
     running: bool,
 }
 
-#[derive(Deserialize, PartialEq, Eq, Copy, Clone)]
+#[derive(Debug, Deserialize, PartialEq, Eq, Copy, Clone)]
 #[serde(rename_all = "camelCase")]
 enum Kind {
     Context,

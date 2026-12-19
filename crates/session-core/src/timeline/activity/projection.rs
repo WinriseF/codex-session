@@ -1,0 +1,250 @@
+//! Convert validated reader fields directly into activity evidence. Only
+//! host date parsing, exec decoding and printed object envelopes need JS.
+use super::{Event, Kind};
+use crate::{Location, Record, reader::FieldValue};
+use serde::{Deserialize, Serialize};
+
+fn off(v: &bool) -> bool {
+    !*v
+}
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Host {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) source: Option<Location>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sub: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    timestamp: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    start: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    duration: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    call: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exec: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "off")]
+    memo: bool,
+    #[serde(skip_serializing_if = "off")]
+    truncated: bool,
+    #[serde(skip_serializing_if = "off")]
+    pub(super) result: bool,
+    #[serde(skip_serializing_if = "off")]
+    pub(super) can_run: bool,
+    #[serde(skip_serializing_if = "off")]
+    pub(super) invalid_id: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) printed: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) tail: Option<String>,
+    #[serde(skip_serializing_if = "off")]
+    pub(super) numeric: bool,
+}
+
+pub(super) fn positive(v: &FieldValue) -> Option<f64> {
+    let FieldValue::Scalar(value) = v else {
+        return None;
+    };
+    value
+        .as_f64()
+        .filter(|n| (0.0..=crate::MAX_SAFE as f64).contains(n))
+}
+fn text(v: &FieldValue) -> Option<String> {
+    v.as_str().map(str::to_owned)
+}
+
+// A host patch corresponds to exactly one projected event in physical
+// order. Missing fields leave the Rust evidence untouched.
+#[derive(Deserialize)]
+pub struct Patch(
+    Option<i64>,
+    #[serde(default)] Option<Vec<(String, Option<String>)>>,
+    #[serde(default)] Option<String>,
+    #[serde(default)] Option<Vec<String>>,
+    #[serde(default)] bool,
+);
+
+impl Event {
+    pub fn project(row: &Record, detail: bool) -> Option<(Self, Host)> {
+        use Kind::*;
+        let p = row.fields();
+        let sub = row.payload_type().unwrap_or_default();
+        let kind = match row.kind.as_deref()? {
+            "turn_context" => Context,
+            "event_msg" => match sub {
+                "user_message" => UserMessage,
+                "agent_message" => Assistant,
+                "task_started" => Start,
+                "task_complete" | "turn_aborted" => End,
+                "web_search_end" | "mcp_tool_call_end" | "exec_command_end" | "patch_apply_end" => {
+                    ToolEnd
+                }
+                _ => return None,
+            },
+            "response_item" => match sub {
+                "message" => match row.role()? {
+                    "user" => User,
+                    "assistant" => Assistant,
+                    _ => return None,
+                },
+                "function_call" | "custom_tool_call" | "local_shell_call" | "tool_search_call"
+                | "web_search_call" => Call,
+                "function_call_output"
+                | "custom_tool_call_output"
+                | "local_shell_call_output"
+                | "tool_search_output" => Result,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let mut host = Host {
+            timestamp: row.timestamp().map(str::to_owned),
+            ..Host::default()
+        };
+        if detail {
+            host.source = Some(row.location);
+            host.kind = row.kind.clone();
+            host.sub = row.payload_type().map(str::to_owned);
+        }
+        let mut e = Self {
+            source: row.location,
+            kind,
+            at: None,
+            turn: text(&p["turn_id"]),
+            cwd: None,
+            model: None,
+            first: None,
+            duration: None,
+            call: None,
+            names: vec![],
+            handle: None,
+            cell: None,
+            sessions: vec![],
+            calls: vec![],
+            web: false,
+            running: false,
+        };
+        match kind {
+            Context => {
+                e.cwd = text(&p["cwd"]);
+                e.model = text(&p["model"]);
+            }
+            Start => host.start = text(&p["started_at"]),
+            End => {
+                e.first = positive(&p["time_to_first_token_ms"]);
+                e.duration = positive(&p["duration_ms"]);
+            }
+            ToolEnd => {
+                e.call = text(&p["call_id"]);
+                e.names.push(sub.trim_end_matches("_end").to_owned());
+                e.web = sub == "web_search_end";
+                let d = &p["duration"];
+                let secs = positive(&d["secs"]);
+                let nanos = positive(&d["nanos"]);
+                if secs.is_some() || nanos.is_some() {
+                    let ms = secs.unwrap_or_default() * 1000. + nanos.unwrap_or_default() / 1e6;
+                    e.duration = (ms <= crate::MAX_SAFE as f64).then_some(ms);
+                }
+            }
+            Call | Result => {
+                e.call = text(&p["call_id"]).or_else(|| text(&p["id"]));
+                host.truncated = [p, &p["output"], &p["result"]]
+                    .iter()
+                    .any(|v| v.get("_truncated").is_some());
+                if kind == Result {
+                    host.result = true;
+                    host.call = e.call.clone();
+                    super::output::observe(&mut e, &mut host, p);
+                } else {
+                    e.web = sub == "web_search_call";
+                    let name = p["name"].as_str().unwrap_or(sub);
+                    let input = ["arguments", "input", "params"]
+                        .into_iter()
+                        .map(|k| &p[k])
+                        .find(|v| !v.is_null());
+                    if sub == "custom_tool_call" && name.eq_ignore_ascii_case("exec") {
+                        host.exec = Some(row.location.sequence);
+                        host.call = e.call.clone();
+                    }
+                    // A handle on a non-continuation is never consulted.
+                    if (host.exec.is_some()
+                        || super::continuation(super::leaf(&name.trim().to_ascii_lowercase())))
+                        && let Some(input) = input
+                        && (!detail || host.exec.is_none() || input.as_str().is_none())
+                    {
+                        host.input = Some(input.json());
+                    }
+                    if detail && host.exec.is_some() && input.is_some_and(|v| v.as_str().is_some())
+                    {
+                        host.memo = true;
+                    }
+                    e.calls.push((name.to_owned(), None));
+                }
+            }
+            _ => {}
+        }
+        if detail && matches!(kind, ToolEnd | Result) {
+            host.duration = e.duration
+        }
+        Some((e, host))
+    }
+
+    pub fn patch(
+        &mut self,
+        Patch(at, calls, handle, sessions, can_run): Patch,
+    ) -> Result<(), crate::Error> {
+        if at.is_some_and(|ms| ms.unsigned_abs() > 8_640_000_000_000_000) {
+            return Err(crate::Error::Limit);
+        }
+        self.at = at;
+        if let Some(calls) = calls {
+            self.calls = calls;
+        }
+        if let Some(id) = handle {
+            if self.kind == Kind::Call {
+                if let Some(call) = self.calls.first_mut() {
+                    call.1 = Some(id)
+                }
+            } else if self.handle.is_none() {
+                self.handle = Some(format!("session:{id}"));
+                self.running |= can_run;
+            }
+        }
+        if let Some(ids) = sessions {
+            self.sessions = ids.into_iter().map(|id| format!("session:{id}")).collect();
+        }
+        Ok(())
+    }
+
+    pub fn retained_bytes(&self) -> usize {
+        let strings = [
+            &self.turn,
+            &self.cwd,
+            &self.model,
+            &self.call,
+            &self.handle,
+            &self.cell,
+        ]
+        .into_iter()
+        .flatten()
+        .map(String::len)
+        .sum::<usize>();
+        144 + strings
+            + self
+                .names
+                .iter()
+                .chain(&self.sessions)
+                .map(|s| s.len() + 4)
+                .sum::<usize>()
+            + self
+                .calls
+                .iter()
+                .map(|(name, id)| name.len() + id.as_ref().map_or(0, String::len) + 10)
+                .sum::<usize>()
+    }
+}

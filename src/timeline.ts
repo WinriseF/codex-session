@@ -6,7 +6,7 @@ export type {
   TimelineFileResult,
   TimelineFileReport
 } from './timeline-batch.js'
-import { resultHandles, type Alias } from './tool-handles.js'
+import { resultHandles, printedAlias, printedSessions, type Alias } from './tool-handles.js'
 import { filter as baseFilter, key, page } from './database.js'
 import { bind, limit, loadModule, type DetailJob } from './wasm.js'
 import { check, combineSignals, createScheduler, pump } from './input.js'
@@ -224,6 +224,63 @@ function result(p: Record<string, unknown>, alias?: Alias, projected?: string) {
     handle: linked
   }
 }
+// Rust retains locations, timing and graph evidence. Resolve only host
+// dates, static JavaScript calls and printed JSON whose key order matters.
+type HostRow = {
+  source?: Location
+  timestamp?: string
+  start?: string
+  call?: string
+  exec?: number
+  memo?: boolean
+  input?: unknown
+  result?: boolean
+  duration?: number
+  truncated?: boolean
+  printed?: string[]
+  tail?: string
+  numeric?: boolean
+  canRun?: boolean
+  invalidId?: boolean
+}
+function activityPatch(
+  row: HostRow,
+  decode: Parameters<typeof evidence>[1],
+  stats: Parameters<typeof evidence>[2],
+  decoder?: import('./exec.js').ExecDecoder,
+  detail?: DetailJob
+) {
+  const at = instant(row.start) ?? instant(row.timestamp)
+  if (row.truncated) stats.truncatedFields++
+  if (detail && row.duration !== undefined) detail.recordTiming(row.source!.sequence, row.duration)
+  if (row.result) {
+    const alias = row.call ? decoder?.takeAlias(row.call) : undefined
+    const sessions = row.printed ? printedSessions(row.printed.join('\n')) : undefined
+    const key = alias === 'outputThenId' ? (row.numeric ? 'number' : undefined) : alias
+    const id =
+      (sessions?.length === 1 && !row.invalidId ? sessions[0] : undefined) ??
+      (row.tail && key ? printedAlias(row.tail, key) : undefined) ??
+      detail?.sessionAt(row.source!.sequence)
+    return id || sessions ? [at, null, id || null, sessions, !!row.canRun] : [at]
+  }
+  if (row.exec !== undefined) {
+    stats.execCount++
+    const batch = row.memo
+      ? detail?.execAt(row.exec)
+      : typeof row.input === 'string'
+        ? decode(row.input, row.call ?? String(row.exec), row.exec)
+        : undefined
+    if (batch?.calls.length) {
+      if (batch.partial) stats.partialExecs++
+      return [at, batch.calls.map((c) => [c.name, handle(c.input)])]
+    }
+    if (!batch?.toolFree) stats.opaqueExecs++
+  }
+  const link = row.input === undefined ? undefined : handle(row.input)
+  return link ? [at, null, link] : [at]
+}
+
+// Compatibility adapter for a caller-supplied pre-projection WASM module.
 function evidence(
   row: Row,
   decode: (
@@ -478,10 +535,18 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
     const events: string[] = []
     // One-shot readers own the staging instance. Live tails must still be
     // able to undo the last provisional record and replay earlier evidence.
+    const nativeEvents = exports.has('begin_activity_v1')
+    const patches: unknown[][] = []
+    function flush() {
+      if (patches.length) {
+        parser!.timeline({ patch: patches })
+        patches.length = 0
+      }
+    }
     const nativeSteps = exports.has('next_activity_steps_v1')
     const stage = !live && exports.has('timeline_v2')
     let staged = 0
-    let decoder = Decoder && new Decoder(false)
+    let decoder = Decoder && new Decoder(false, (source) => parser!.literalCalls(source))
     const decode = (source: string, id: string, sequence: number) => {
       if (detail) return detail.execAt(sequence)
       if (options.decodeExec) return { calls: options.decodeExec(source, id) }
@@ -493,6 +558,11 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
       opts,
       'events',
       (row) => {
+        if (nativeEvents) {
+          patches.push(activityPatch(row as HostRow, decode, stats, decoder, detail))
+          if (patches.length >= 1024) flush()
+          return
+        }
         const event = evidence(row as Row, decode, stats, decoder, detail)
         if (event) {
           // Reuse evidence from the bounded Rust projection. Arbitrary nested
@@ -521,6 +591,7 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
     function release() {
       parser = undefined
       decoder = undefined
+      patches.length = 0
       events.length = 0
       life.signal.removeEventListener('abort', release)
     }
@@ -592,12 +663,14 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
                 output: s.usage.output
               }))
           if (!store) throw new SessionError('DISPOSED')
-          const analysis = (stage || nativeSteps ? reader : store).analyzeEvents<
-            Omit<
-              TimelineAnalysis,
-              'summary' | 'sizeBytes' | 'truncatedFields' | 'execCount' | 'opaqueExecs' | 'partialExecs'
-            >
-          >(events, samples, !!detail)
+          if (nativeEvents) flush()
+          type Analysis = Omit<
+            TimelineAnalysis,
+            'summary' | 'sizeBytes' | 'truncatedFields' | 'execCount' | 'opaqueExecs' | 'partialExecs'
+          >
+          const analysis = nativeEvents
+            ? reader.timeline<Analysis>({ complete: { detail: !!detail, live } })
+            : (stage || nativeSteps ? reader : store).analyzeEvents<Analysis>(events, samples, !!detail)
           const answer = { ...analysis, ...stats, summary, sizeBytes: size + scheduler.sourceBytes }
           if (live) {
             events.length = count

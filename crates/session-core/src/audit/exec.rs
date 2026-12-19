@@ -1,0 +1,342 @@
+//! Strict data-only subset for direct tools calls. Reject the entire input
+//! on any unsupported token so the general parser can process all statements,
+//! including scope changes, alias bindings and stored helpers, in order.
+use serde::{Serialize, Serializer, ser::SerializeMap};
+
+#[derive(Serialize, Debug)]
+pub struct Call<'a> {
+    name: &'a str,
+    start: usize,
+    end: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    argument: Option<(usize, usize, Literal<'a>)>,
+}
+
+#[derive(Serialize, Debug)]
+#[serde(untagged)]
+enum Literal<'a> {
+    Str(String),
+    Number(i64),
+    Boolean(bool),
+    Null,
+    List(Vec<Literal<'a>>),
+    Object(#[serde(serialize_with = "ordered")] Vec<(&'a str, Literal<'a>)>),
+}
+
+// Some consumers render the raw object as their preview. Retain property
+// order and allow JSON.parse to resolve ordinary duplicate keys.
+fn ordered<S: Serializer>(props: &[(&str, Literal<'_>)], s: S) -> Result<S::Ok, S::Error> {
+    let mut map = s.serialize_map(Some(props.len()))?;
+    for (name, value) in props {
+        map.serialize_entry(name, value)?;
+    }
+    map.end()
+}
+
+struct Parser<'a> {
+    source: &'a str,
+    at: usize,
+    units: usize,
+    counted: usize,
+    remaining: usize,
+    calls: Vec<Call<'a>>,
+}
+impl<'a> Parser<'a> {
+    fn rest(&self) -> &'a str {
+        &self.source[self.at..]
+    }
+    fn position(&mut self) -> usize {
+        self.units += self.source[self.counted..self.at].encode_utf16().count();
+        self.counted = self.at;
+        self.units
+    }
+    fn skip(&mut self) -> bool {
+        let start = self.at;
+        while matches!(
+            self.source.as_bytes().get(self.at),
+            Some(b' ' | b'\t' | b'\n' | b'\r')
+        ) {
+            self.at += 1;
+        }
+        self.source[start..self.at].contains(['\n', '\r'])
+    }
+    fn eat(&mut self, word: &str) -> bool {
+        if self.rest().starts_with(word) {
+            self.at += word.len();
+            true
+        } else {
+            false
+        }
+    }
+    fn expect(&mut self, word: &str) -> Option<()> {
+        self.skip();
+        self.eat(word).then_some(())
+    }
+    fn ident(&mut self) -> Option<&'a str> {
+        let s = self.rest();
+        let head = |c: u8| c.is_ascii_alphabetic() || c == b'_' || c == b'$';
+        if !head(*s.as_bytes().first()?) {
+            return None;
+        }
+        let len = s
+            .bytes()
+            .take_while(|&c| head(c) || c.is_ascii_digit())
+            .count();
+        self.at += len;
+        Some(&s[..len])
+    }
+    fn string(&mut self, raw: bool) -> Option<String> {
+        let quote = *self.rest().as_bytes().first()?;
+        if !matches!(quote, b'\'' | b'"' | b'`') || (raw && quote != b'`') {
+            return None;
+        }
+        self.at += 1;
+        let bytes = self.source.as_bytes();
+        let mut value = String::new();
+        let mut from = self.at;
+        while let Some(&b) = bytes.get(self.at) {
+            self.at += 1;
+            match b {
+                0 | b'\r' => return None,
+                b'\n' if quote != b'`' => return None,
+                b'$' if quote == b'`' && bytes.get(self.at) == Some(&b'{') => return None,
+                c if c == quote => {
+                    value.push_str(&self.source[from..self.at - 1]);
+                    return Some(value);
+                }
+                b'\\' => {
+                    let escape = *bytes.get(self.at)?;
+                    if raw {
+                        if !escape.is_ascii() || matches!(escape, 0 | b'\r') {
+                            return None;
+                        }
+                        self.at += 1;
+                        continue;
+                    }
+                    value.push_str(&self.source[from..self.at - 1]);
+                    value.push(match escape {
+                        b'n' => '\n',
+                        b'r' => '\r',
+                        b't' => '\t',
+                        b'b' => '\x08',
+                        b'f' => '\x0c',
+                        b'"' | b'\'' | b'\\' | b'/' | b'`' | b'$' => escape as char,
+                        _ => return None,
+                    });
+                    self.at += 1;
+                    from = self.at;
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+    fn property(&mut self) -> Option<&'a str> {
+        let key = if matches!(self.rest().as_bytes().first(), Some(b'\'' | b'"')) {
+            let quote = self.rest().as_bytes()[0] as char;
+            self.at += 1;
+            let (name, _) = self.rest().split_once(quote)?;
+            if name.contains(['\\', '\r', '\n', '\0']) {
+                return None;
+            }
+            self.at += name.len() + 1;
+            name
+        } else {
+            self.ident()?
+        };
+        (!matches!(key, "__proto__" | "constructor" | "prototype" | "kind")).then_some(key)
+    }
+    fn value(&mut self, depth: usize) -> Option<Literal<'a>> {
+        if depth > 16 || self.remaining == 0 {
+            return None;
+        }
+        self.remaining -= 1;
+        self.skip();
+        Some(match *self.rest().as_bytes().first()? {
+            b'"' | b'\'' | b'`' => Literal::Str(self.string(false)?),
+            b'S' if self.eat("String.raw") => Literal::Str(self.string(true)?),
+            b't' if self.eat("true") => Literal::Boolean(true),
+            b'f' if self.eat("false") => Literal::Boolean(false),
+            b'n' if self.eat("null") => Literal::Null,
+            b'0'..=b'9' | b'-' => {
+                let start = self.at;
+                let negative = self.eat("-");
+                let digits = self.rest().bytes().take_while(u8::is_ascii_digit).count();
+                if digits == 0
+                    || digits > 15
+                    || ((negative || digits > 1) && self.rest().starts_with('0'))
+                {
+                    return None;
+                }
+                self.at += digits;
+                Literal::Number(self.source[start..self.at].parse().ok()?)
+            }
+            b'{' => {
+                self.at += 1;
+                let mut pairs = Vec::new();
+                self.skip();
+                while !self.eat("}") {
+                    let key = self.property()?;
+                    self.expect(":")?;
+                    pairs.push((key, self.value(depth + 1)?));
+                    self.skip();
+                    if self.eat("}") {
+                        break;
+                    }
+                    self.expect(",")?;
+                    self.skip();
+                }
+                Literal::Object(pairs)
+            }
+            b'[' => {
+                self.at += 1;
+                let mut list = Vec::new();
+                self.skip();
+                while !self.eat("]") {
+                    list.push(self.value(depth + 1)?);
+                    self.skip();
+                    if self.eat("]") {
+                        break;
+                    }
+                    self.expect(",")?;
+                    self.skip();
+                }
+                Literal::List(list)
+            }
+            _ => return None,
+        })
+    }
+    fn await_prefix(&mut self) -> Option<()> {
+        self.skip();
+        if self.eat("await") {
+            let old = self.at;
+            self.skip();
+            if self.at == old {
+                return None;
+            }
+        }
+        Some(())
+    }
+    fn call(&mut self) -> Option<()> {
+        if self.calls.len() >= 128 {
+            return None;
+        }
+        let start = self.position();
+        if !self.eat("tools.") {
+            return None;
+        }
+        let name = self.ident()?;
+        self.expect("(")?;
+        self.skip();
+        let argument = if self.eat(")") {
+            None
+        } else {
+            let first = self.position();
+            let value = self.value(0)?;
+            let last = self.position();
+            self.skip();
+            self.eat(",");
+            self.expect(")")?;
+            Some((first, last, value))
+        };
+        let end = self.position();
+        self.calls.push(Call {
+            name,
+            start,
+            end,
+            argument,
+        });
+        Some(())
+    }
+    fn statement(&mut self) -> Option<()> {
+        let print = self.eat("text");
+        if print {
+            self.expect("(")?;
+        }
+        self.await_prefix()?;
+        if self.eat("Promise.all") {
+            self.expect("(")?;
+            self.expect("[")?;
+            self.skip();
+            while !self.eat("]") {
+                self.await_prefix()?;
+                self.call()?;
+                self.skip();
+                if self.eat("]") {
+                    break;
+                }
+                self.expect(",")?;
+                self.skip();
+            }
+            self.expect(")")?;
+        } else {
+            self.call()?;
+        }
+        if print {
+            self.expect(")")?;
+        }
+        Some(())
+    }
+}
+
+pub fn direct(source: &str) -> Option<Vec<Call<'_>>> {
+    if source.len() > 65536 {
+        return None;
+    }
+    let mut parser = Parser {
+        source,
+        at: 0,
+        units: 0,
+        counted: 0,
+        remaining: 4096,
+        calls: Vec::new(),
+    };
+    parser.skip();
+    while !parser.rest().is_empty() {
+        parser.statement()?;
+        let newline = parser.skip();
+        if !parser.eat(";") && !newline && !parser.rest().is_empty() {
+            return None;
+        }
+        parser.skip();
+    }
+    (!parser.calls.is_empty()).then_some(parser.calls)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn ordered_data_and_utf16() {
+        let s = "text(await tools.run({z:'🦀',a:[true,null,-2]}));\ntools.x()";
+        let calls = direct(s).unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(
+            calls[1].start,
+            s[..s.find("tools.x").unwrap()].encode_utf16().count()
+        );
+        assert!(
+            serde_json::to_string(&calls)
+                .unwrap()
+                .contains(r#"{"z":"🦀","a":[true,null,-2]}"#)
+        );
+    }
+    #[test]
+    fn reject_incomplete_or_dynamic_programs() {
+        for s in [
+            "tools.a(); store('a',1)",
+            "tools.a({x: f()})",
+            "tools.a({__proto__:1})",
+            "tools.a({x:01})",
+            "tools.a()tools.b()",
+            "tools.a({x:`${value}`})",
+            "tools.x('\u{0}')",
+            "tools.x(); let tools",
+            "tools.x([1,,2])",
+            "tools.a(); // comment",
+        ] {
+            assert!(direct(s).is_none(), "{s}");
+        }
+        assert!(direct(&"tools.x();".repeat(129)).is_none());
+    }
+}

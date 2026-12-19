@@ -44,6 +44,9 @@ export type DecodedToolCall = {
   end: number
 }
 
+export type LiteralCall = { name: string; start: number; end: number; argument?: [number, number, unknown] }
+export type LiteralProbe = (source: string) => LiteralCall[] | undefined
+
 export type ExecDecodeResult = {
   calls: DecodedToolCall[]
   diagnostics: string[]
@@ -114,10 +117,13 @@ export class ExecDecoder {
   private size = 0
   private aliases = new Map<string, Alias>()
 
-  constructor(readonly diagnostics = true) {}
+  constructor(
+    readonly diagnostics = true,
+    private readonly probe?: LiteralProbe
+  ) {}
 
   fork() {
-    const copy = new ExecDecoder(this.diagnostics)
+    const copy = new ExecDecoder(this.diagnostics, this.probe)
     copy.values = new Map(this.values)
     copy.size = this.size
     copy.aliases = new Map(this.aliases)
@@ -198,7 +204,26 @@ export class ExecDecoder {
     }
   }
 
-  decode(source: string, id: string) {
+  decode(source: string, id: string): ExecDecodeResult {
+    const direct = this.probe?.(source)
+    if (direct) {
+      // A literal-only program cannot change stored helpers or print an
+      // alias, but a reused call ID must retire its previous alias.
+      this.aliases.delete(id)
+      return {
+        calls: direct.map(({ name, start, end, argument }, ordinal) => ({
+          id: id + ':' + ordinal,
+          ordinal,
+          name,
+          input: argument?.[2],
+          inputSource: argument ? source.slice(argument[0], argument[1]) : undefined,
+          source: source.slice(start, end),
+          start,
+          end
+        })),
+        diagnostics: []
+      }
+    }
     const result = decode(source, id, this)
     if (result.sessionAlias && id.length <= 256 && this.aliases.size < 128)
       this.aliases.set(id, result.sessionAlias)

@@ -4,7 +4,6 @@ import { SessionError, type Input } from '../types.js'
 import { limit } from '../wasm.js'
 import { decodeExecSource } from './projection.js'
 import { visitJsonlFile } from './jsonl-reader.js'
-import { compactImages } from './images.js'
 import type { TraceEvent } from './types.js'
 
 function display(value: unknown) {
@@ -15,28 +14,7 @@ function display(value: unknown) {
 async function loadFields(file: Input, signal: AbortSignal | undefined, maxBytes: number, query?: string) {
   const task = auditEngine()
   task.audit({ search: { limit: maxBytes, query } })
-  const decoder = new TextDecoder('utf-8', { fatal: true })
-  await visitJsonlFile(
-    file,
-    () => {},
-    undefined,
-    signal,
-    ({ type, payloadType: sub }) =>
-      type === 'turn_context' ||
-      (type === 'response_item' && (sub === 'message' || /_(call|output)$/.test(sub ?? ''))) ||
-      (type === 'event_msg' && /^(user_message|agent_message|error|.*_end)$/.test(sub ?? '')),
-    ({ line, type, payloadType: sub }, bytes) => {
-      if (
-        bytes.length >= 65536 &&
-        type === 'response_item' &&
-        (sub === 'message' || sub?.endsWith('_output'))
-      ) {
-        const small = compactImages(bytes, decoder)
-        if (small !== undefined && !task.record<boolean>('search', small, line, 1)) return
-      }
-      task.record('search', bytes, line)
-    }
-  )
+  await visitJsonlFile(file, task, signal)
   return task
 }
 export async function searchTrace(file: Input, query: string, signal?: AbortSignal) {

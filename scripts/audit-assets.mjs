@@ -22,7 +22,6 @@ const modules = [
   'record-utils',
   'session-compression',
   'shell-analysis',
-  'stream',
   'trajectory-reader',
   'types',
   ...['export', 'gzip', 'records', 'rules', 'scan', 'transform', 'validation'].map(

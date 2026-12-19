@@ -49,7 +49,7 @@ try {
     if (path === builder || auditPackage.has(path)) continue
     assert.match(
       path,
-      /^(dist\/(index|types|input|database|compression|timeline|timeline-batch|timeline-worker|archive|wasm|images|exec)\.(js|d\.ts)|dist\/contracts\.d\.ts|dist\/acorn\.js|dist\/(session|images|zstd)\.wasm|examples\/worker\/(index\.html|worker\.js)|README(\.zh-CN)?\.md|(GOALS|ROADMAP|CONTRIBUTING|CHANGELOG)\.md|docs\/(api|architecture|validation|migration|guide\.en)\.md|package\.json|LICENSE|THIRD_PARTY_NOTICES\.txt)$/
+      /^(dist\/(index|types|input|database|compression|timeline|timeline-batch|timeline-worker|archive|wasm|images|exec)\.(js|d\.ts)|dist\/contracts\.d\.ts|dist\/acorn\.js|dist\/(session|images|zstd)\.wasm|examples\/worker\/(index\.html|worker\.js)|README(\.zh-CN)?\.md|(GOALS|ROADMAP|CONTRIBUTING|CHANGELOG)\.md|docs\/(api|architecture|validation|migration|native|guide\.en)\.md|package\.json|LICENSE|THIRD_PARTY_NOTICES\.txt)$/
     )
   }
   writeFileSync(join(cwd, 'package.json'), '{"type":"module","private":true}')

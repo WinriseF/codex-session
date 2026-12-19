@@ -5,6 +5,8 @@ mod media;
 pub mod plan;
 mod preview;
 mod rows;
+mod spans;
+pub use spans::Scanned;
 mod transform;
 pub use media::without_inline;
 pub use rows::{Projection, Scanner};

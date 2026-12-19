@@ -3,7 +3,6 @@
 import { auditEngine } from './core.js'
 import { ExecDecoder } from '../exec.js'
 import type { DetailJob, bind } from '../wasm.js'
-import { fixed } from './stream.js'
 import type { SourceRef } from './types.js'
 
 export function decodeExecSource(source: string, outerCallId: string) {
@@ -22,7 +21,14 @@ export function detailCollector(max = 64 * 1024 ** 2, snapshot?: Blob[]) {
       reader.audit({ detail: { start: max } })
     },
     consume(page, rows) {
-      if (snapshot && page) snapshot.push(new Blob([fixed(page)]))
+      if (snapshot && page) {
+        // Blob rejects shared or resizable backing buffers in some browsers.
+        const bytes =
+          page.buffer instanceof ArrayBuffer && !page.buffer.resizable
+            ? (page as Uint8Array<ArrayBuffer>)
+            : new Uint8Array(page)
+        snapshot.push(new Blob([bytes]))
+      }
       let script = rows[0]?.script
       while (script) {
         exec.project(script.source, script.sequence, script.id, restored)

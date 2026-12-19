@@ -26,7 +26,8 @@ interface Binding {
   directory_page_v1?(token: number, len: number): number
   audit_v1?: PageWriter
   exec_v1?(len: number, first: number, last: number, seq: number): number
-  record_v1?(len: number, first: number, last: number, mode: number, seq: number, size: number): number
+  record_v2?(len: number, first: number, last: number, mode: number): number
+  rows_page_v1?(len: number, last: number): number
   timeline_v1?: PageWriter
   timeline_v2?: PageWriter
   conversation_v1?(len: number, last: number): number
@@ -213,7 +214,7 @@ export type DetailPage = (data: Uint8Array | undefined, rows: DetailRow[]) => vo
 export function bind(
   module: WebAssembly.Module,
   options: Options,
-  mode: 'index' | 'inspect' | 'summary' | 'tail' | 'database' | 'events' | 'headers' | 'compaction',
+  mode: 'index' | 'inspect' | 'summary' | 'tail' | 'database' | 'events' | 'headers',
   onEvent?: (row: unknown) => void,
   detail?: DetailPage,
   legacy?: (data: Uint8Array, snapshot: boolean, steps: boolean) => void
@@ -224,9 +225,9 @@ export function bind(
   const { maxSamples, maxDiagnostics } = limits(options)
   if (mode === 'database' && typeof wasm.database_v1 !== 'function') throw new SessionError('WASM_INIT')
   function begin() {
-    if (mode === 'headers' || mode === 'compaction') {
+    if (mode === 'headers') {
       if (!wasm.begin_headers_v3) throw new SessionError('WASM_INIT')
-      return wasm.begin_headers_v3(+(mode === 'compaction'))
+      return wasm.begin_headers_v3(0)
     }
     if (mode === 'events') {
       if (!legacy && wasm.begin_activity_v1)
@@ -280,11 +281,10 @@ export function bind(
     }
   }
   function feed(data?: Uint8Array, snapshot = false) {
-    if (mode === 'compaction' && data) fingerprint(data)
-    else if (data) new Uint8Array(wasm.memory.buffer, ptr, data.length).set(data)
+    if (data) new Uint8Array(wasm.memory.buffer, ptr, data.length).set(data)
     const length =
       !data && (mode === 'tail' || snapshot) ? wasm.snapshot!() : wasm.feed(data?.length ?? 0, Number(!data))
-    const headers = mode === 'headers' || mode === 'compaction'
+    const headers = mode === 'headers'
     if (length > 0 && (headers || (mode === 'index' && wasm.begin_v2))) {
       const rows = decodeIndex(
         new DataView(wasm.memory.buffer, wasm.output(), length),
@@ -400,11 +400,9 @@ export function bind(
     }
   }
   const records = {
-    scan: 1,
     process: 2,
     edit: 3,
     withoutMedia: 4,
-    search: 5,
     inspect: 6,
     message: 7,
     visible: 8,
@@ -414,13 +412,13 @@ export function bind(
     compareMedia: 12,
     pretty: 13
   }
-  function record<T>(op: keyof typeof records, data: Uint8Array | string, sequence = 0, size = 0) {
-    const entry = wasm.record_v1
+  function record<T>(op: keyof typeof records, data: Uint8Array | string) {
+    const entry = wasm.record_v2
     if (!entry) throw new SessionError('WASM_INIT')
     const mode = records[op]
     return binary<T>(
       typeof data === 'string' ? encoder.encode(data) : data,
-      (len, first, last) => entry(len, first, last, mode, sequence, size),
+      (len, first, last) => entry(len, first, last, mode),
       op === 'edit' || op === 'pretty'
     ) as T
   }
@@ -466,6 +464,11 @@ export function bind(
       return binary<T>(bytes, (len, first, last) => wasm.exec_v1!(len, first, last, seq)) as T
     },
     record,
+    rows<T>(data?: Uint8Array) {
+      if (!wasm.rows_page_v1) throw new SessionError('WASM_INIT')
+      if (data) new Uint8Array(wasm.memory.buffer, ptr, data.length).set(data)
+      return readResult<T[]>(wasm.rows_page_v1(data?.length ?? 0, +!data))
+    },
     fingerprint,
     feed,
     nextSteps: (previous?: Step[]) => stepPage(previous, (s) => s.timestamp),

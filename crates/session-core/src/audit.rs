@@ -7,6 +7,7 @@ pub mod files;
 mod fragments;
 pub mod pricing;
 pub(crate) mod results;
+pub mod rows;
 pub mod search;
 pub mod source;
 pub mod tools;

@@ -1,5 +1,6 @@
 //! Audit calls have independent state and cannot mutate a resident timeline.
 use super::{respond, write_json};
+use codex_session_core::audit::rows::Rows;
 use codex_session_core::audit::{archive, command, pricing};
 use codex_session_core::{
     Error,
@@ -10,7 +11,7 @@ use codex_session_core::{
     },
 };
 use serde::{Deserialize, Serialize};
-use std::cell::RefCell;
+use std::{cell::RefCell, hash::Hasher};
 
 // Plain tokens need neither duplicate strings nor metadata on the wire.
 #[derive(Serialize)]
@@ -67,6 +68,7 @@ enum Command {
 
 #[derive(Default)]
 struct State {
+    rows: Option<Rows>,
     search: Option<Search>,
     pricing: Option<pricing::Pricing>,
     grouping: Option<pricing::Grouping>,
@@ -103,7 +105,10 @@ pub extern "C" fn audit_v1(len: usize, first: bool, last: bool) -> i32 {
                 }
                 Command::Paths(token, rows) => state.directory.paths(token, rows)?,
                 Command::Prune(versions) => state.directory.prune(versions),
-                Command::Search { query, limit } => state.search = Some(Search::new(limit, query)?),
+                Command::Search { query, limit } => {
+                    state.search = Some(Search::new(limit, query)?);
+                    state.rows = Some(Rows::trace());
+                }
                 Command::Find {
                     query,
                     offset,
@@ -151,7 +156,14 @@ pub extern "C" fn audit_v1(len: usize, first: bool, last: bool) -> i32 {
                     out,
                     &state.pricing.take().and_then(pricing::Pricing::finish),
                 ),
-                Command::Records(cmd) => state.records.control(cmd, out)?,
+                Command::Records(cmd) => {
+                    if matches!(cmd, super::records::Control::Begin(_)) {
+                        bridge.fingerprint = Default::default();
+                        state.rows = Some(Rows::compaction());
+                        state.search = None;
+                    }
+                    state.records.control(cmd, out)?
+                }
                 Command::Select(refs) => {
                     write_json(out, &codex_session_core::audit::source::select(refs)?)
                 }
@@ -236,14 +248,27 @@ pub extern "C" fn conversation_v1(len: usize, last: bool) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn record_v1(
-    len: usize,
-    first: bool,
-    last: bool,
-    mode: u32,
-    seq: f64,
-    size: u32,
-) -> i32 {
+pub extern "C" fn rows_page_v1(len: usize, last: bool) -> i32 {
+    respond(|b| {
+        STATE.with_borrow_mut(|state| {
+            let bytes = b.input.get(..len).ok_or(Error::Limit)?;
+            let rows = state.rows.as_mut().ok_or(Error::Limit)?;
+            if let Some(search) = &mut state.search {
+                rows.search(search, bytes, last)?;
+            } else {
+                b.fingerprint.write(bytes);
+                state.records.scan_page(rows, bytes, last, &mut b.output)?;
+            }
+            if last {
+                state.rows = None
+            }
+            Ok(())
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn record_v2(len: usize, first: bool, last: bool, mode: u32) -> i32 {
     respond(|b| {
         STATE.with_borrow_mut(|state| {
             let part = b.input.get(..len).ok_or(Error::Limit)?;
@@ -258,20 +283,7 @@ pub extern "C" fn record_v1(
                 data = message;
                 data.as_slice()
             };
-            if mode == 5 {
-                let text = str::from_utf8(bytes).map_err(|_| Error::Limit)?;
-                let retry = state.search.as_mut().ok_or(Error::Limit)?.record(
-                    seq as u64,
-                    text,
-                    size != 0,
-                )?;
-                if retry {
-                    write_json(&mut b.output, &true);
-                }
-                Ok(())
-            } else {
-                records.record(bytes, mode, seq as u32, u64::from(size), &mut b.output)
-            }
+            records.record(bytes, mode, &mut b.output)
         })
     })
 }

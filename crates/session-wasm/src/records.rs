@@ -55,6 +55,27 @@ impl Records {
         }
         Ok(())
     }
+    pub(super) fn scan_page(
+        &mut self,
+        rows: &mut codex_session_core::audit::rows::Rows,
+        bytes: &[u8],
+        last: bool,
+        out: &mut Vec<u8>,
+    ) -> Result<(), Error> {
+        rows.scan(
+            self.scan.as_mut().ok_or(Error::Limit)?,
+            bytes,
+            last,
+            |row| {
+                out.push(if out.is_empty() { b'[' } else { b',' });
+                write_json(out, &row);
+            },
+        )?;
+        if !out.is_empty() {
+            out.push(b']')
+        }
+        Ok(())
+    }
     pub fn accept(
         &mut self,
         bytes: &[u8],
@@ -71,24 +92,10 @@ impl Records {
         self.pending.extend_from_slice(bytes);
         Ok(last.then(|| std::mem::take(&mut self.pending)))
     }
-    pub fn record(
-        &mut self,
-        bytes: &[u8],
-        mode: u32,
-        seq: u32,
-        size: u64,
-        out: &mut Vec<u8>,
-    ) -> Result<(), Error> {
+    pub fn record(&mut self, bytes: &[u8], mode: u32, out: &mut Vec<u8>) -> Result<(), Error> {
         let text = str::from_utf8(bytes).map_err(|_| Error::Limit)?;
         let settings = std::mem::take(&mut self.settings);
         match mode {
-            1 => {
-                let scan = self.scan.as_mut().ok_or(Error::Limit)?;
-                write_json(
-                    out,
-                    &scan.project((!text.is_empty()).then_some(text), seq, size, &settings)?,
-                );
-            }
             2 => {
                 let (payload, report) = archive::process(text, &settings)?;
                 // The first element is already JSON. Do not quote it again.

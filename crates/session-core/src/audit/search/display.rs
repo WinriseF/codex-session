@@ -161,26 +161,14 @@ pub fn inspect(source: &str) -> Result<Inspection, Error> {
 }
 
 impl Search {
-    // An image-only block is displayed as a label. A generic object can
-    // instead display its full JSON; ask for the original bytes in that case.
-    pub fn record(&mut self, line: u64, source: &str, projected: bool) -> Result<bool, Error> {
+    // Borrow strings from the validated row. The display projection skips
+    // image-only blocks, but preserves generic objects including their URLs.
+    pub fn record(&mut self, line: u64, source: &str) -> Result<(), Error> {
         let doc = Value::parse(source).ok_or(Error::Limit)?;
-        if projected && doc["payload"]["type"].text() != Some("message") {
-            let p = &doc["payload"];
-            if !p["output"].or(&p["result"]).array().is_some_and(|blocks| {
-                blocks.iter().all(|v| {
-                    image(v)
-                        || v["text"].text().is_some()
-                        || !matches!(v, Value::Object(_) | Value::Array(_) | Value::Null)
-                })
-            }) {
-                return Ok(true);
-            }
-        }
         if let Some(field) = body(&doc) {
             self.push(line, field.text().as_bytes(), true)?;
         }
-        Ok(false)
+        Ok(())
     }
 }
 
@@ -197,8 +185,7 @@ mod tests {
     fn generic_json_needs_full_field() {
         let raw = r#"{"type":"response_item","payload":{"type":"function_call_output","output":[{"type":"log","image_url":""}]}}"#;
         let mut search = Search::new(500, Some("image_url".into())).unwrap();
-        assert!(search.record(3, raw, true).unwrap());
-        assert!(!search.record(3, raw, false).unwrap());
+        search.record(3, raw).unwrap();
         assert_eq!(search.finish(), vec![3]);
     }
 }

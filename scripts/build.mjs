@@ -59,6 +59,7 @@ for (const name of [
   'process-tracker',
   'archive/preview',
   'tool-record',
+  'stream',
   'trajectory'
 ]) {
   for (const suffix of ['.js', '.d.ts']) rmSync(join('dist/audit', name + suffix), { force: true })

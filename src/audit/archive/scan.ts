@@ -1,7 +1,6 @@
 // Adapted from the MIT reference. See vendor/README.md.
 import { auditEngine } from '../core.js'
 import { visitJsonlFile } from '../jsonl-reader.js'
-import { projectImages } from '../images.js'
 import type {
   SessionCompressionRecord as Entry,
   SessionCompressionRuleId as Rule,
@@ -9,9 +8,8 @@ import type {
   SessionCompressionScan
 } from '../types.js'
 import { defaults, rules } from './rules.js'
-import { imageMetadata } from './transform.js'
 
-export type Progress = Parameters<typeof visitJsonlFile>[2]
+export type Progress = import('../jsonl-reader.js').Progress
 
 type RuleStats = Partial<Record<Rule, Omit<SessionCompressionRuleStat, 'id'>>>
 // Bind byte ranges to the original immutable File and row only. A cloned
@@ -35,28 +33,27 @@ export async function scanSessionCompression(
   histories.set(file, ranges)
   const reader = auditEngine()
   reader.audit({ records: { begin: defaults.threshold } })
-  const decoder = new TextDecoder('utf-8', { fatal: true })
   type Projection = Omit<Entry, 'ref' | 'line' | 'end'> & { pair?: [number, number, number] }
-  let pending: Projection | undefined
-  const { diagnosticCount, sourceFingerprint } = await visitJsonlFile(
+  const { diagnosticCount, sourceFingerprint } = await visitJsonlFile<Projection>(
     file,
-    ({ history, sourceRef: ref, lineEnd, sequence, parseError }) => {
-      const data =
-        pending ?? reader.record<Projection>('scan', new Uint8Array(), sequence, ref.byteEnd - ref.byteStart)
-      pending = undefined
+    reader,
+    signal,
+    ({ history, line, byteStart, byteEnd, lineEnd, row: data, diagnostic }) => {
+      const ref = { line, byteStart, byteEnd }
+      const sequence = data.sequence
       const { pair, ...value } = data
       const row: Entry = {
         id: value.id,
         sequence,
         ref,
-        end: lineEnd ?? ref.byteEnd,
+        end: lineEnd,
         line: ref.line,
         turn: value.turn,
         kind: value.kind,
         mediaBytes: value.mediaBytes,
         media: value.media,
         label: value.label,
-        detail: parseError ?? value.detail,
+        detail: diagnostic ?? value.detail,
         timestamp: value.timestamp ?? undefined,
         byteSize: value.byteSize,
         recordType: value.recordType ?? undefined,
@@ -78,21 +75,7 @@ export async function scanSessionCompression(
         if (bytes) rows[event - 1].actions.push('event-messages')
       }
     },
-    progress,
-    signal,
-    undefined,
-    ({ sequence, type, payloadType: sub, mediaRanges, role }, bytes) => {
-      const candidate =
-        type === 'compacted' ||
-        (type === 'response_item' &&
-          ((sub === 'message' && role !== 'developer') || sub?.endsWith('_output')))
-      const projected =
-        candidate && mediaRanges && bytes.length >= 65536
-          ? projectImages(bytes, decoder, mediaRanges)
-          : undefined
-      if (projected) reader.audit({ records: { options: { images: imageMetadata(projected.images) } } })
-      pending = reader.record<Projection>('scan', projected?.small ?? bytes, sequence, bytes.length)
-    }
+    progress
   )
   const { stats, turnCount, names } = reader.audit<{
     stats: RuleStats

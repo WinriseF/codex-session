@@ -22,6 +22,7 @@ use tree_sitter::{ParseOptions, Parser, Tree};
 
 /// One analysis per raw process, including entries with no visible command.
 /// File operations are collected before command visibility is applied.
+#[derive(serde::Serialize)]
 pub struct Report {
     pub analyses: Vec<Analysis>,
     pub diagnostics: Vec<ShellNotice>,

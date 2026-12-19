@@ -20,6 +20,7 @@ export async function serveSdk(root, worker, html) {
       'process-tracker',
       'archive/preview',
       'tool-record',
+      'stream',
       'trajectory'
     ]
       .map((name) => 'audit/' + name + '.js')

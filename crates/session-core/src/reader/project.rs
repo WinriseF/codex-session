@@ -86,7 +86,7 @@ pub struct Projection {
     pub(super) preserve_headers: bool,
     pub(super) field_limit: bool,
     pub(super) history: Option<(u64, u64)>,
-    // Compaction only. The host checks the key and first 96 bytes (MIME header).
+    // Compaction only. The archive scanner checks the key and first 96 bytes.
     // The remaining bytes must be literal Base64 characters, without escapes.
     pub(super) media_ranges: Vec<(u64, u64)>,
     media_start: Option<u64>,
@@ -106,8 +106,8 @@ impl Projection {
     // Only a skipped string *inside* a direct replacement_history array
     // qualifies. A key, a nested namesake or an ordinary message cannot.
     pub(super) fn in_history_text(&self) -> bool {
-        self.preserve_headers
-            && self.selection == Selection::Timeline
+        (self.selection == Selection::Headers
+            || self.preserve_headers && self.selection == Selection::Timeline)
             && self.kind.as_str() == Some("compacted")
             && self
                 .stack
@@ -458,8 +458,10 @@ impl Projection {
             let phase = frame.as_ref().map_or(Value, |f| f.phase);
             // Remember only the interior of a validated payload history array.
             // A duplicate payload or history key supersedes the previous range.
-            if matches!(self.selection, Selection::Compaction | Selection::Timeline)
-                && phase == Value
+            if matches!(
+                self.selection,
+                Selection::Compaction | Selection::Timeline | Selection::Headers
+            ) && phase == Value
                 && let Some(f) = &mut frame
             {
                 match f.key {

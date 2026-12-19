@@ -1,21 +1,6 @@
-import type { SessionCompressionRecord as Entry, TraceEvent, TraceKind } from '../types.js'
+import type { SessionCompressionRecord as Entry, TraceEvent } from '../types.js'
 
-const kinds: Record<Entry['kind'], TraceKind> = {
-  metadata: 'meta',
-  developer: 'developer',
-  system: 'system',
-  context: 'context',
-  user: 'user',
-  assistant: 'assistant',
-  reasoning: 'reasoning',
-  'tool-call': 'tool',
-  'tool-result': 'result',
-  compaction: 'compact',
-  token: 'token',
-  event: 'event',
-  invalid: 'error',
-  unknown: 'event'
-}
+import { catalog } from './catalog.js'
 
 // A source line owns its bytes exactly once, even when several decoded subcalls reference the same result.
 export function archiveEvents(rows: Entry[], trace: TraceEvent[], raw: boolean) {
@@ -39,10 +24,10 @@ export function archiveEvents(rows: Entry[], trace: TraceEvent[], raw: boolean) 
     const parentId = !raw && parent && parent < row.line ? lineIds.get(parent) : undefined
     const tool = raw ? undefined : owner?.tool
     const kind = raw
-      ? kinds[row.kind]
+      ? catalog.kinds[row.kind][0]
       : parentId && row.kind === 'tool-call'
         ? 'subtool'
-        : (owner?.kind ?? kinds[row.kind])
+        : (owner?.kind ?? catalog.kinds[row.kind][0])
     const label = raw ? [row.recordType, row.payloadType].filter(Boolean).join(' / ') : tool ? '' : row.label
     const text = row.media.length && row.payloadType === 'image_generation_end' ? '生成图片' : row.detail
     const description = !raw && owner ? owner.preview.replace(/ · \d+ 个附件$/, '') : text
@@ -63,11 +48,7 @@ export function archiveEvents(rows: Entry[], trace: TraceEvent[], raw: boolean) 
 }
 
 export function category(row: Entry) {
-  if (row.kind === 'tool-result') return 'tools'
-  if (['context', 'compaction', 'system', 'developer'].includes(row.kind)) return 'context'
-  if (row.kind === 'reasoning') return 'reasoning'
-  if (row.kind === 'user' || row.kind === 'assistant') return 'chat'
-  return 'other'
+  return catalog.kinds[row.kind][1]
 }
 
 export function filterArchive(

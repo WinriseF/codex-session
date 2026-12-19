@@ -1,3 +1,4 @@
+import type { ArchivePageRow } from '../contracts.js'
 import { SessionError, type Input } from '../types.js'
 import { auditEngine } from './core.js'
 import { createScheduler, pump } from '../input.js'
@@ -32,28 +33,18 @@ export async function assertSource(file: File, expected: string, signal?: AbortS
   if (actual !== expected) throw new SessionError('SOURCE_MISMATCH')
 }
 
-type Scanned<T> = {
-  row: T
-  history?: [number, number]
-  line: number
-  byteStart: number
-  byteEnd: number
-  lineEnd: number
-  diagnostic?: string
-}
-
-export async function visitJsonlFile<T>(
+export async function visitJsonlFile(
   file: Input,
   reader: ReturnType<typeof auditEngine>,
   signal?: AbortSignal,
-  visit?: (record: Scanned<T>) => void,
+  visit?: (record: ArchivePageRow) => void,
   progress?: Progress
 ) {
   const scheduler = createScheduler()
   let diagnosticCount = 0,
     records = 0
   function feed(bytes?: Uint8Array): undefined {
-    const rows = reader.rows<Scanned<T>>(bytes)
+    const rows = reader.rows<ArchivePageRow>(bytes)
     if (rows && visit)
       for (const row of rows) {
         if (row.diagnostic) diagnosticCount++

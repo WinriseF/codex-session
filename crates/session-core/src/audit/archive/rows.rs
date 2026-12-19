@@ -2,7 +2,7 @@
 //! Tool names can arrive after their result; retain identifiers only for
 //! these late display links, never the command body.
 use super::{
-    Decision, Record, Rule, Scan, Stat, preview,
+    Decision, Record, Rule, Scan, plan, preview,
     transform::{self, Attachment, HISTORY, METADATA, Options},
 };
 use crate::{
@@ -22,16 +22,25 @@ const CONTEXT: [&str; 3] = [
     "file_system_sandbox_policy",
 ];
 
-#[cfg_attr(
-    feature = "bindings",
-    derive(ts_rs::TS),
-    ts(rename = "ArchiveRow", optional_fields)
-)]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Projection {
     id: String,
     sequence: u32,
+    #[serde(flatten)]
+    fields: Fields,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pair: Option<super::MessagePair>,
+}
+
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "ArchiveFields", optional_fields)
+)]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Fields {
     turn: u32,
     #[cfg_attr(
         feature = "bindings",
@@ -57,15 +66,90 @@ pub struct Projection {
     tool_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     fields: Option<Vec<&'static str>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pair: Option<super::MessagePair>,
 }
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "ArchiveTotals"))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Totals {
-    stats: HashMap<Rule, Stat>,
+    rules: Vec<plan::Stat>,
     names: Vec<(u32, String, String)>,
     turn_count: u32,
+}
+
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "SourceRef"))]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SourceRef {
+    line: u64,
+    byte_start: u64,
+    byte_end: u64,
+}
+
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "ArchiveEntry"))]
+#[derive(Serialize)]
+struct Entry {
+    id: String,
+    sequence: u32,
+    #[serde(rename = "ref")]
+    source: SourceRef,
+    end: u64,
+    line: u64,
+    #[serde(flatten)]
+    fields: Fields,
+}
+
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "ArchivePageRow", optional_fields)
+)]
+#[derive(Serialize)]
+pub struct PageRow {
+    row: Entry,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    history: Option<(u64, u64)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pair: Option<(u32, u32, Option<Rule>)>,
+    diagnostic: bool,
+}
+
+impl super::Scanned {
+    /// The row owns its original physical range. A late mirror can refer to a
+    /// previous page, so send only the edit to the previously emitted row.
+    pub fn into_page(self) -> PageRow {
+        let Projection {
+            id,
+            sequence,
+            mut fields,
+            pair,
+        } = self.row;
+        if let Some(code) = self.diagnostic {
+            fields.detail = code.to_owned();
+        }
+        let history = self.history.filter(|(start, end)| {
+            end.saturating_sub(*start) >= 65536 && fields.actions.contains(&Rule::CompactionHistory)
+        });
+        let loc = self.location;
+        PageRow {
+            row: Entry {
+                id,
+                sequence,
+                source: SourceRef {
+                    line: loc.line,
+                    byte_start: loc.byte_start,
+                    byte_end: loc.byte_end,
+                },
+                end: loc.line_end,
+                line: loc.line,
+                fields,
+            },
+            history,
+            pair: pair.map(|(event, message, bytes)| {
+                (event, message, (bytes > 0).then_some(Rule::EventMessages))
+            }),
+            diagnostic: self.diagnostic.is_some(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -213,21 +297,23 @@ impl Scanner {
         Ok(Projection {
             id: format!("record-{seq}"),
             sequence: seq,
-            turn,
-            kind,
-            media_bytes: report.media_bytes,
-            media: report.media,
-            label,
-            detail,
-            timestamp,
-            byte_size: size,
-            record_type: root,
-            payload_type,
-            actions,
-            longest: source.map(|_| report.longest),
-            call_id,
-            tool_name,
-            fields,
+            fields: Fields {
+                turn,
+                kind,
+                media_bytes: report.media_bytes,
+                media: report.media,
+                label,
+                detail,
+                timestamp,
+                byte_size: size,
+                record_type: root,
+                payload_type,
+                actions,
+                longest: source.map(|_| report.longest),
+                call_id,
+                tool_name,
+                fields,
+            },
             pair,
         })
     }
@@ -242,7 +328,7 @@ impl Scanner {
             })
             .collect();
         Totals {
-            stats: self.state.stats,
+            rules: plan::Stat::ordered(self.state.stats),
             names,
             turn_count: self.state.turns.number,
         }

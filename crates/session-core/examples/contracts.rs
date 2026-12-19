@@ -49,11 +49,23 @@ fn main() {
     api.visit::<core::audit::tools::detail::Page>();
     api.visit::<core::audit::tools::detail::Summary>();
     api.visit::<core::audit::files::evidence::Audit>();
-    api.visit::<core::audit::archive::Projection>();
+    api.visit::<core::audit::archive::PageRow>();
+    api.visit::<core::audit::archive::Totals>();
+    api.visit::<core::audit::archive::Transform>();
+    api.visit::<core::audit::archive::Effect>();
+    api.visit::<core::audit::archive::Output>();
     api.visit::<core::audit::archive::plan::Export>();
     api.visit::<core::audit::pricing::Estimate>();
     api.visit::<core::audit::pricing::Bucket>();
-    for declaration in api.types.values() {
-        println!("export {declaration}");
-    }
+    let declarations = api
+        .types
+        .values()
+        .map(|d| format!("export {d}\n"))
+        .collect::<String>();
+    // Generate the synchronous editor data on the build host, not in the WASM binary.
+    let catalog = core::audit::archive::editor_policy();
+    println!(
+        "{}",
+        serde_json::to_string(&(declarations, catalog)).unwrap()
+    );
 }

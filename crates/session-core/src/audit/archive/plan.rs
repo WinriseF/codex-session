@@ -1,7 +1,7 @@
 //! A compaction plan is tied to one immutable source. Check all raw bounds
 //! before slicing, and charge only edits which produced a replacement or a
 //! deletion. Bytes between records (including blank lines) are preserved.
-use super::{DROP, Rule};
+use super::Rule;
 use crate::{Error, MAX_SAFE, checked_sum};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -14,11 +14,22 @@ use serde_json::Value;
 )]
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Stat {
+pub(super) struct Stat {
     id: Rule,
-    affected_records: u64,
-    occurrences: u64,
-    candidate_bytes: u64,
+    #[serde(flatten)]
+    counts: super::Stat,
+}
+
+impl Stat {
+    pub(super) fn ordered(mut counts: std::collections::HashMap<Rule, super::Stat>) -> Vec<Self> {
+        super::ORDER
+            .iter()
+            .map(|&id| Self {
+                id,
+                counts: counts.remove(&id).unwrap_or_default(),
+            })
+            .collect()
+    }
 }
 
 #[derive(Deserialize)]
@@ -154,7 +165,7 @@ impl Plan {
                 }
                 selected.push(rule);
             }
-            let drop = selected.iter().any(|r| DROP.contains(r));
+            let drop = selected.iter().any(|r| r.deletes_record());
             if drop && selected.len() != 1 {
                 return Err(Problem::Conflict);
             }
@@ -231,7 +242,7 @@ impl Plan {
             .rules
             .into_iter()
             .filter_map(|mut stat| {
-                stat.affected_records = *counts.get(&stat.id)?;
+                stat.counts.affected_records = *counts.get(&stat.id)?;
                 Some(stat)
             })
             .collect();

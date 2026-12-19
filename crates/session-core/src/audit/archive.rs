@@ -3,28 +3,33 @@
 pub mod checks;
 mod media;
 pub mod plan;
+mod policy;
+pub use policy::{Effect, editor_policy};
 mod preview;
 mod rows;
 mod spans;
 pub use spans::Scanned;
 mod transform;
 pub use media::without_inline;
-pub use rows::{Projection, Scanner};
-pub use transform::{Options, Transform, edit, pretty, preview, process, retained};
+pub use rows::{PageRow, Projection, Scanner, Totals};
+pub use transform::{Options, Output, Transform, edit, pretty, preview, process, retained};
 
 use super::trajectory::{Kind, Turns};
 use crate::{Error, checked_sum};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 
-#[cfg_attr(
-    feature = "bindings",
-    derive(ts_rs::TS),
-    ts(rename = "SessionCompressionRuleId")
-)]
-#[derive(Deserialize, Serialize, PartialEq, Eq, Hash, Copy, Clone, Debug)]
-#[serde(rename_all = "kebab-case")]
-pub enum Rule {
+// The declaration order is also the order of statistics shown in the editor.
+macro_rules! rules {
+    ($($name:ident),+ $(,)?) => {
+        #[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "SessionCompressionRuleId"))]
+        #[derive(Deserialize, Serialize, PartialEq, Eq, Hash, Copy, Clone, Debug)]
+        #[serde(rename_all = "kebab-case")]
+        pub enum Rule { $($name),+ }
+        const ORDER: &[Rule] = &[$(Rule::$name),+];
+    }
+}
+rules! {
     EventMessages,
     RuntimeContext,
     DuplicateRecords,
@@ -70,6 +75,7 @@ const DROP: &[Rule] = &[
     DuplicateRecords,
 ];
 
+// Stable three-list response for readers of the original audit_v1 ABI.
 pub fn catalog() -> (&'static [Rule], &'static [Rule], &'static [Rule]) {
     (SAFE, EXTRA, DROP)
 }
@@ -78,7 +84,7 @@ pub fn preset(deep: bool, rows: Vec<(u32, Vec<Rule>)>) -> Vec<(u32, Vec<Rule>)> 
     rows.into_iter()
         .filter_map(|(seq, mut actions)| {
             actions.retain(|r| SAFE.contains(r) || deep && EXTRA.contains(r));
-            if let Some(&rule) = actions.iter().find(|r| DROP.contains(r)) {
+            if let Some(&rule) = actions.iter().find(|r| r.deletes_record()) {
                 actions.clear();
                 actions.push(rule);
             }
@@ -87,7 +93,8 @@ pub fn preset(deep: bool, rows: Vec<(u32, Vec<Rule>)>) -> Vec<(u32, Vec<Rule>)> 
         .collect()
 }
 
-#[derive(Default, Serialize)]
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "ArchiveCounts"))]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Stat {
     affected_records: u64,
@@ -284,7 +291,7 @@ impl Scan {
         if row.sensitive {
             add(Redact, row.size)?;
         }
-        if row.category != "invalid" && !decision.actions.iter().any(|r| DROP.contains(r)) {
+        if row.category != "invalid" && !decision.actions.iter().any(|r| r.deletes_record()) {
             let rule = match row.category.as_str() {
                 "user" => ConversationUser,
                 "assistant" => ConversationAssistant,
@@ -351,7 +358,7 @@ pub fn breakdown(size: u64, rows: Vec<Size>) -> Result<Breakdown, Error> {
             Ok(())
         };
         add("other", -len)?;
-        add(group, len - media)?;
+        add(policy::category(group), len - media)?;
         for (image, n) in items {
             if *image {
                 count += 1

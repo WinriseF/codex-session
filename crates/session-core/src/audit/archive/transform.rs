@@ -12,7 +12,8 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::{borrow::Cow, collections::HashSet};
 
-#[derive(Deserialize)]
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "ArchiveOutput"))]
+#[derive(Deserialize, Serialize)]
 pub struct Output {
     threshold: u64,
     head: u64,
@@ -55,9 +56,7 @@ pub struct Options {
     preview_index: Option<usize>,
     collect: bool,
     #[serde(skip)]
-    exclude_history: bool,
-    #[serde(skip)]
-    explicit_keep: bool,
+    retention: Vec<Rule>,
     fields: Vec<String>,
     // Only validated, complete ASCII image fields can be sent by range.
     pub images: Vec<(String, usize)>,
@@ -77,6 +76,11 @@ pub(super) struct Attachment {
     history: bool,
 }
 
+#[cfg_attr(
+    feature = "bindings",
+    derive(ts_rs::TS),
+    ts(rename = "ArchiveTransform")
+)]
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Transform {
@@ -87,6 +91,7 @@ pub struct Transform {
     preview: Option<String>,
     pub(super) metadata_has_media: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "bindings", ts(as = "Option<Vec<String>>", optional))]
     collected: Vec<String>,
     #[serde(skip)]
     pub(super) history_extra: usize,
@@ -131,8 +136,11 @@ impl Walk<'_> {
             self.report.history_extra += size.saturating_sub(quoted_len(text) - 2);
         }
         if self.settings.collect
-            && !(history && self.settings.exclude_history)
-            && (!self.settings.explicit_keep || self.settings.keep.contains(&index))
+            && !self
+                .settings
+                .retention
+                .iter()
+                .any(|r| r.removes_media(history, self.settings.keep.contains(&index)))
         {
             self.report.collected.push(text.to_owned());
         }
@@ -309,11 +317,10 @@ pub fn preview(source: &str, settings: &Options) -> Result<Option<String>, Error
 
 pub fn retained(source: &str, mut settings: Options) -> Result<Vec<String>, Error> {
     let selection = std::mem::take(&mut settings.rules);
-    if selection.iter().any(|r| super::DROP.contains(r)) {
+    if selection.iter().any(|r| r.deletes_record()) {
         return Ok(Vec::new());
     }
-    settings.exclude_history = selection.contains(&Rule::CompactionHistory);
-    settings.explicit_keep = selection.contains(&Rule::InlineMedia);
+    settings.retention = selection;
     settings.collect = true;
     Ok(inspect(source, &settings)?.collected)
 }

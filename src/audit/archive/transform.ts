@@ -1,10 +1,6 @@
 import { auditEngine, smallEngine } from '../core.js'
 import type { CodexRecord, ScanImages } from '../record-utils.js'
-import type {
-  SessionCompressionRecord as Entry,
-  SessionCompressionRuleId as Rule,
-  ArchiveMedia
-} from '../types.js'
+import type { SessionCompressionRecord as Entry, SessionCompressionRuleId as Rule } from '../types.js'
 import { defaults, type OutputOptions } from './rules.js'
 
 type RecordOptions = {
@@ -14,15 +10,7 @@ type RecordOptions = {
   previewIndex?: number
   collect?: (value: string) => void
 }
-type Summary = {
-  media: ArchiveMedia[]
-  mediaBytes: number
-  longest: number
-  sensitive: boolean
-  preview?: string
-  metadataHasMedia: boolean
-  collected?: string[]
-}
+type Summary = import('../../contracts.js').ArchiveTransform
 function engine(size: number) {
   return size > 16384 ? auditEngine() : smallEngine
 }

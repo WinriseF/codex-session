@@ -26,11 +26,7 @@ type OptionalMetrics<T> = {
   [K in keyof T as null extends T[K] ? K : never]?: NonNullable<T[K]>
 }
 
-export type SourceRef = {
-  line: number
-  byteStart: number
-  byteEnd: number
-}
+export type SourceRef = Native.SourceRef
 
 export type SessionSource = {
   name: string
@@ -122,11 +118,8 @@ export type SessionCompressionSelection = {
   sequence: number
 }
 
-export type SessionCompressionRecordKind = Native.ArchiveRow['kind']
-export type SessionCompressionRecord = Omit<Native.ArchiveRow, 'detail' | 'pair'> & {
-  ref: SourceRef
-  end: number
-  line: number
+export type SessionCompressionRecordKind = Native.ArchiveEntry['kind']
+export type SessionCompressionRecord = Omit<Native.ArchiveEntry, 'detail'> & {
   mirrorOf?: number
   detail?: string
 }

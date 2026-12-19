@@ -2,8 +2,8 @@ import type { SessionCompressionRecord as Entry, SessionCompressionRuleId as Rul
 import { catalog } from './catalog.js'
 
 export type Preset = 'audit' | 'deep' | 'custom'
-export type OutputOptions = { threshold: number; head: number; tail: number }
-export const defaults: OutputOptions = { threshold: 65536, head: 49152, tail: 16384 }
+export type OutputOptions = import('../../contracts.js').ArchiveOutput
+export const defaults: OutputOptions = catalog.defaults
 export const rules: Record<Rule, [string, string]> = {
   'event-messages': ['消息副本', '仅移除已与同一回合主消息配对的事件正文，保留附件与事件时间。'],
   'runtime-context': ['重复环境', '保留首次记录与变化，仅清理连续相同的环境字段。'],
@@ -21,7 +21,7 @@ export const rules: Record<Rule, [string, string]> = {
   'conversation-tools': ['删除工具记录', '可能断开调用与结果的关联。'],
   record: ['删除整条', '只删除当前原始记录，可能影响审计结果。']
 }
-const [safe, extra, drop] = catalog
+const { safe, extra, drop, effects } = catalog
 export const safeRules = safe
 export const deepRules = [...safe, ...extra]
 export const dropRules = new Set(drop)
@@ -30,9 +30,7 @@ export function choose(plan: Plan, row: Entry, rule: Rule, enabled: boolean) {
   const current = plan.get(row.sequence) ?? []
   if (current.includes(rule) === enabled) return
   const next = enabled
-    ? dropRules.has(rule)
-      ? [rule]
-      : [...current.filter((r) => !dropRules.has(r)), rule]
+    ? [...current.filter((r) => !effects[rule].replaces.includes(r)), rule]
     : current.filter((r) => r !== rule)
   if (next.length) plan.set(row.sequence, next)
   else plan.delete(row.sequence)
@@ -54,19 +52,16 @@ export function setMedia(
     else retained.delete(index)
   }
   const protectHistory = Array.from(retained).some((i) => row.media[i].history)
-  const fields = current.filter((r) => !dropRules.has(r) && (!protectHistory || r !== 'compaction-history'))
+  const fields = current.filter((r) => !effects[r].removed[protectHistory ? 1 : 0][1])
   if (fields.length) plan.set(row.sequence, fields)
   else plan.delete(row.sequence)
   choose(plan, row, 'inline-media', retained.size < row.media.length)
   keep.set(row.sequence, [...retained])
 }
 export function mediaRemoved(row: Entry, selected: Rule[], keep: number[] = []) {
-  if (selected.some((rule) => dropRules.has(rule))) return row.media.map(() => true)
   const retained = new Set(keep)
-  return row.media.map(
-    (item, i) =>
-      (item.history && selected.includes('compaction-history')) ||
-      (selected.includes('inline-media') && !retained.has(i))
+  return row.media.map((item, i) =>
+    selected.some((rule) => effects[rule].removed[item.history ? 1 : 0][retained.has(i) ? 1 : 0])
   )
 }
 
@@ -87,8 +82,8 @@ export function editArchive(
       const { rule, enabled } = change
       if (!row.actions.includes(rule)) continue
       choose(plan, row, rule, enabled)
-      if (rule === 'inline-media' || dropRules.has(rule)) keep.delete(row.sequence)
-      if (rule === 'inline-media' && !enabled)
+      if (effects[rule].clearKeep) keep.delete(row.sequence)
+      if (effects[rule].restoreAll && !enabled)
         setMedia(
           plan,
           keep,

@@ -68,7 +68,7 @@ impl Records {
             last,
             |row| {
                 out.push(if out.is_empty() { b'[' } else { b',' });
-                write_json(out, &row);
+                write_json(out, &row.into_page());
             },
         )?;
         if !out.is_empty() {

@@ -2,36 +2,38 @@
 //! worker boundary on repeated queries. Dates use the caller's local calendar.
 pub mod activity;
 pub mod calendar;
+pub mod import;
 use crate::database::{RankedFile, Storage as StorageMetrics, StorageStats, rank_files};
 use crate::{Counts, Error, MAX_SAFE, checked_sum};
 use activity::Activity;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Point {
-    day: Option<String>,
-    project: String,
-    model: Option<String>,
+    day: Option<Arc<str>>,
+    project: Arc<str>,
+    model: Option<Arc<str>>,
     timestamp: Option<String>,
     usage: Counts,
     activity: Activity,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Turn {
-    day: Option<String>,
-    project: String,
-    model: Option<String>,
+    day: Option<Arc<str>>,
+    project: Arc<str>,
+    model: Option<Arc<str>>,
     first_response_latency_ms: Option<f64>,
     duration_ms: Option<f64>,
     output_tokens: u64,
     request_count: u64,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct File {
     id: String,
@@ -67,7 +69,7 @@ pub enum Order {
 }
 
 impl File {
-    // The host supplies local keys. Rust owns membership, tie breaking and
+    // The host supplies local dates. Rust owns membership, tie breaking and
     // attribution of each physical file to exactly one project.
     fn index(&mut self) {
         let mut counts = HashMap::<&str, usize>::new();
@@ -79,7 +81,7 @@ impl File {
             if let Some(model) = point.model.as_deref().filter(|s| !s.is_empty()) {
                 models.insert(model);
             }
-            if point.project == self.unknown {
+            if point.project.as_ref() == self.unknown {
                 continue;
             }
             let count = counts.entry(&point.project).or_default();
@@ -128,6 +130,9 @@ pub struct Filter {
     date_to: Option<String>,
 }
 impl Filter {
+    pub fn validate(&self) -> Result<(), Error> {
+        calendar::validate_range(self.date_from.as_deref(), self.date_to.as_deref())
+    }
     fn dates(&self, start: Option<&str>, end: Option<&str>) -> bool {
         if self.date_from.is_none() && self.date_to.is_none() {
             return true;

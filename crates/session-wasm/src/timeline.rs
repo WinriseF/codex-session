@@ -4,6 +4,7 @@ use codex_session_core::{
     timeline::{
         File, Filter, Order, Timeline,
         activity::{Bindings, Event, Sample, analyze_mode, projection::Patch},
+        import::Import,
     },
 };
 use serde::Deserialize;
@@ -27,6 +28,9 @@ enum Command {
         detail: bool,
     },
     Put(File),
+    Insert(Import),
+    Normalize(Import),
+    Dates([Option<String>; 2]),
     Query(Filter),
     Ranking {
         filter: Filter,
@@ -120,6 +124,20 @@ struct State {
 }
 thread_local! {static STATE:RefCell<State>=RefCell::new(State::default());}
 
+struct Bounded<'a>(&'a mut Vec<u8>);
+impl std::io::Write for Bounded<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if self.0.len() + bytes.len() > 64 << 20 {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 // Commands can exceed the 64 KiB input page. No mutation until the complete
 // message has been decoded and validated. Each instance has its own store.
 #[unsafe(no_mangle)]
@@ -212,13 +230,28 @@ pub extern "C" fn timeline_v2(len: usize, first: bool, last: bool) -> i32 {
                     write_json(out, &result)
                 }
                 Command::Put(file) => state.store.insert(file, size)?,
-                Command::Query(filter) => write_json(out, &state.store.query(&filter)?),
+                Command::Insert(import) => state.store.insert(import.prepare()?, size)?,
+                Command::Normalize(import) => {
+                    let file = import.prepare()?;
+                    // Older modules require the normalized JSON form. Repeating
+                    // a long root cwd across records must not bypass the cap.
+                    serde_json::to_writer(Bounded(out), &file).map_err(|_| Error::Limit)?;
+                }
+                Command::Dates([lo, hi]) => codex_session_core::timeline::calendar::validate_range(
+                    lo.as_deref(),
+                    hi.as_deref(),
+                )?,
+                Command::Query(filter) => {
+                    filter.validate()?;
+                    write_json(out, &state.store.query(&filter)?)
+                }
                 Command::Ranking {
                     filter,
                     order,
                     offset,
                     limit,
                 } => {
+                    filter.validate()?;
                     if limit > 1000 {
                         return Err(Error::Limit);
                     }

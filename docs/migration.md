@@ -20,7 +20,7 @@
 | 08 文件证据 | audit/files 与 patch 定位读取参数、展开路径、归并读写和移动、统计增删 | 还原来源引用，按区域设置排序 | audit、trace |
 | 09 轨迹 | audit/trajectory 按回合配对镜像、排序、建立父子关系并核对模型证据。audit/tools/detail 生成预览、附件数和跳转目标 | 按索引复用工具和步骤对象 | audit |
 | 10 搜索与下钻 | trace 和 audit/search 提取可见字段、对话分页、匹配、行号去重、目录索引和常驻分页 | 按字节切片、按需加载和取消查询 | trace、audit |
-| 11 多会话 | database 与 timeline 常驻索引、模型日期筛选、项目主归属、分组和增量替换 | 输入版本、时区与项目键，验证追加保证 | database、timeline、tail、refresh |
+| 11 多会话 | database 与 timeline 常驻索引、快照恢复、日期校验、默认项目键、模型日期筛选、项目主归属、分组和增量替换 | 输入版本、本地日历与自定义项目键，验证追加保证 | database、timeline、tail、refresh |
 | 12 文件存储 | database 与 timeline 分桶、P50/P95、大文件、前五/前十占用及七种排序 | 提供物理大小、选择筛选条件 | database、timeline |
 | 13 费用 | audit/pricing 匹配别名与上下文分档，按项目、日期与模型汇总步骤及费用 | 使用方传入价格，SDK 验证输入 | audit |
 | 14 媒体与原件归档 | media 和 media/archive 校验 Base64、提供可移植哈希、计算重复距离、跨文件复用、清单与还原校验。独立的 session-images 计算图片特征并校验 WebP 副本 | Node 默认以原生 SHA-256 增量计算摘要，按范围组装 Blob 并校对整文件摘要 | archive、images |

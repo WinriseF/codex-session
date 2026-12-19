@@ -42,6 +42,18 @@ fn day_number(bytes: &[u8]) -> Option<i64> {
     Some(before(y) + STARTS[m as usize - 1] + i64::from(m > 2 && leap(y)) + d - 1)
 }
 
+pub fn validate_range(from: Option<&str>, to: Option<&str>) -> Result<(), crate::Error> {
+    if [from, to]
+        .into_iter()
+        .flatten()
+        .any(|day| day_number(day.as_bytes()).is_none())
+        || matches!((from,to), (Some(lo), Some(hi)) if lo > hi)
+    {
+        return Err(crate::Error::Limit);
+    }
+    Ok(())
+}
+
 pub fn instant(timestamp: &str) -> Option<i64> {
     let s = timestamp.as_bytes();
     if s.len() < 20 || s[10] != b'T' || s[13] != b':' || s[16] != b':' {

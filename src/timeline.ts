@@ -1,4 +1,4 @@
-import { localDateKey as localDay, normalizeProjectKey as projectKey } from './audit/grouping.js'
+import { localDateKey as localDay } from './audit/grouping.js'
 import type { TimelineFileOptions, TimelineFileSource, TimelineFileResult } from './timeline-batch.js'
 export type {
   TimelineFileOptions,
@@ -295,58 +295,25 @@ function evidence(row: Row, decode: Decode, stats: Coverage, decoder?: import('.
   return { source, kind, payload: p, alias, at, calls }
 }
 
-function prepare(file: TimelineFile, options: TimelineOptions) {
-  const project = options.project ?? projectKey
-  const day = (s?: string | null) => (s ? (options.day ?? localDay)(s) : undefined)
-  const root = project(file.cwd)
-  const unknown = project()
-  const samples = file.samples.map((s) => {
-    const key = project(s.cwd ?? file.cwd)
-    const {
-      spanMs,
-      toolCallCount,
-      toolExecutionCount,
-      timedToolExecutionCount,
-      toolDurationMs,
-      timestamp,
-      model,
-      cwd: _,
-      ...usage
-    } = s
-    return {
-      day: day(timestamp),
-      project: key,
-      model,
-      timestamp,
-      usage: { ...usage, visibleOutput: Math.max(0, usage.output - usage.reasoningOutput) },
-      activity: { spanMs, toolCallCount, toolExecutionCount, timedToolExecutionCount, toolDurationMs }
-    }
-  })
-  const turns = file.turns.map((t) => ({
-    project: project(t.cwd ?? file.cwd),
-    day: day(t.startedAt ?? t.endedAt),
-    // The file-level model is a display hint, not evidence for an individual turn.
-    model: t.model,
-    firstResponseLatencyMs: t.firstResponseLatencyMs,
-    durationMs: t.durationMs,
-    requestCount: t.requestCount,
-    outputTokens: t.outputTokens
-  }))
-  return {
-    id: file.id,
-    size: file.size,
-    project: root,
-    unknown,
-    startedMs: instant(file.startedAt ?? undefined),
-    endedMs: instant(file.endedAt ?? undefined),
-    start: day(file.startedAt),
-    end: day(file.endedAt),
-    last: file.endedAt ?? file.startedAt,
-    total: file.total,
-    models: file.models,
-    samples,
-    turns
+// The host owns its local calendar and custom callbacks. Keep their
+// order stable without allocating a second set of point and usage objects.
+function prepare(file: TimelineFile, { project, day = localDay }: TimelineOptions) {
+  const projects = project ? [project(file.cwd), project()] : undefined
+  const days: (string | undefined)[] = []
+  const date = (t?: string | null) => days.push(t ? day(t) : undefined)
+  for (const s of file.samples) {
+    projects?.push(project!(s.cwd ?? file.cwd))
+    date(s.timestamp)
   }
+  for (const t of file.turns) {
+    projects?.push(project!(t.cwd ?? file.cwd))
+    date(t.startedAt ?? t.endedAt)
+  }
+  const startedMs = instant(file.startedAt ?? undefined)
+  const endedMs = instant(file.endedAt ?? undefined)
+  date(file.startedAt)
+  date(file.endedAt)
+  return { file, projects, days, startedMs, endedMs }
 }
 
 const iso = (ms: number | null) => (ms === null ? undefined : new Date(ms).toISOString())
@@ -405,22 +372,6 @@ export function timelineReport(id: string, a: TimelineAnalysis, sizeBytes: numbe
   }
 }
 
-function validateFilter(filter: TimelineFilter) {
-  for (const d of [filter.dateFrom, filter.dateTo])
-    if (
-      d !== undefined &&
-      (typeof d !== 'string' ||
-        !/^\d{4}-\d\d-\d\d$/.test(d) ||
-        !Number.isFinite(Date.parse(d)) ||
-        new Date(d).toISOString().slice(0, 10) !== d)
-    )
-      throw new SessionError('RESOURCE_LIMIT')
-
-  if (filter.dateFrom && filter.dateTo && filter.dateFrom > filter.dateTo)
-    throw new SessionError('RESOURCE_LIMIT')
-  return { ...baseFilter(filter), dateFrom: filter.dateFrom, dateTo: filter.dateTo }
-}
-
 /** Keep the index in one Worker. Analysis and cache restoration share the same query path. */
 export async function createTimeline(options: TimelineOptions = {}) {
   return openTimeline(options)
@@ -450,6 +401,23 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
   function command<T>(message: unknown): T {
     if (!store) throw new SessionError('DISPOSED')
     return store.timeline<T>(message)
+  }
+  let adapter: ReturnType<typeof bind> | undefined
+  function legacy() {
+    return (adapter ??= bind(legacyModule!, {}, 'database'))
+  }
+  function insert(file: TimelineFile, signal?: AbortSignal) {
+    const data = prepare(file, options)
+    if (signal) check(signal)
+    command<void>(legacyModule ? { put: legacy().timeline({ normalize: data }) } : { insert: data })
+  }
+  function validateFilter(filter: TimelineFilter) {
+    const { dateFrom, dateTo } = filter
+    for (const d of [dateFrom, dateTo])
+      if (d !== undefined && typeof d !== 'string') throw new SessionError('RESOURCE_LIMIT')
+    if (legacyModule && (dateFrom !== undefined || dateTo !== undefined))
+      legacy().timeline({ dates: [dateFrom, dateTo] })
+    return { ...baseFilter(filter), dateFrom, dateTo }
   }
   let writing = false
   function writable() {
@@ -615,9 +583,7 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
             events.length = count
             weight = priorWeight
             Object.assign(stats, prior)
-            const file = prepare(timelineFile(opts.sourceId!, answer), options)
-            check(signal)
-            command<void>({ put: file })
+            insert(timelineFile(opts.sourceId!, answer), signal)
             published = true
           }
           size = answer.sizeBytes
@@ -666,9 +632,7 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
           }).append(0, input, { signal, onProgress: (n) => opts.onProgress?.(index, n) })
           if (!a) throw new SessionError('NO_CODEX_RECORDS')
           const sizeBytes = source.sizeBytes ?? a.sizeBytes
-          const file = prepare({ ...timelineFile(id, a), size: sizeBytes }, options)
-          check(signal)
-          command<void>({ put: file })
+          insert({ ...timelineFile(id, a), size: sizeBytes }, signal)
           reports.push(timelineReport(id, a, sizeBytes))
         }
         return reports
@@ -701,11 +665,7 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
             if (!a) throw new SessionError('NO_CODEX_RECORDS')
             return compact(id, a)
           },
-          (entry) => {
-            const file = prepare(entry, options)
-            check(signal)
-            command<void>({ put: file })
-          }
+          (entry) => insert(entry, signal)
         )
       } catch (error) {
         if (error instanceof SessionError) throw error
@@ -721,7 +681,7 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
     put(file: TimelineFile) {
       writable()
       key(file.id)
-      command<void>({ put: prepare(file, options) })
+      insert(file)
     },
     query(filter: TimelineFilter = {}) {
       return command<TimelineMetrics>({ query: validateFilter(filter) })
@@ -742,6 +702,7 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
     dispose() {
       life.abort()
       store = undefined
+      adapter = undefined
     }
   }
 }

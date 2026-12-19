@@ -1163,3 +1163,48 @@ test('a provisional printed ID does not consume the matching script before the l
     db.dispose()
   }
 })
+
+test('flat snapshots retain grouping callback order, clamp visible output and reject malformed filters', async () => {
+  const seen = []
+  const db = await createTimeline({
+    project(cwd) {
+      seen.push(['project', cwd])
+      return cwd?.toLowerCase() ?? 'unknown'
+    },
+    day(timestamp) {
+      seen.push(['day', timestamp])
+      return timestamp.slice(0, 10)
+    }
+  })
+  try {
+    const file = timelineFile('custom', await db.analyze(bytes(context(), step(10))))
+    file.cwd = 'Base'
+    file.samples[0].cwd = 'Sample'
+    file.samples[0].visibleOutput = 900
+    file.samples[0].reasoningOutput = 21
+    file.turns[0].cwd = undefined
+    file.turns[0].startedAt = undefined
+    file.turns[0].endedAt = stamp(30)
+    db.put(file)
+    assert.deepEqual(seen, [
+      ['project', 'Base'],
+      ['project', undefined],
+      ['project', 'Sample'],
+      ['day', stamp(10)],
+      ['project', 'Base'],
+      ['day', stamp(30)],
+      ['day', stamp(0)],
+      ['day', stamp(10)]
+    ])
+    assert.equal(db.query().total.visibleOutput, 0)
+    assert.equal(db.query({ project: 'sample' }).activity.requestCount, 1)
+    assert.equal(db.query({ project: 'base' }).performance.turnCount, 1)
+    for (const date of ['2024-02-30', '1900-02-29', '2026-01-01T00:00:00Z', null, NaN, true]) {
+      assert.throws(() => db.storageRanking({ dateTo: date }), { code: 'RESOURCE_LIMIT' })
+      assert.throws(() => db.query({ dateFrom: date }), { code: 'RESOURCE_LIMIT' })
+    }
+    assert.deepEqual(db.query({ dateFrom: '2000-02-29' }).sourceIds, ['custom'])
+  } finally {
+    db.dispose()
+  }
+})

@@ -4,6 +4,8 @@
 
 多会话看板使用 `createTimeline()`，单文件详情使用 `/audit` 的 `analyzeDetail()`。应用负责选择文件和展示结果。SDK 通过公开接口完成计算，调用示例见[接口文档](api.md)。
 
+Rust 应用可通过 [原生读取器](native.md) 直接传入字节流。摘要与时间线不要求 JavaScript 运行时。开启 scripts 后使用 Oxc 解析复杂脚本并支持分页详情，开启 shell 后使用本机 Tree-sitter 语法库。下表列出的是 npm 使用的绑定路径。
+
 ## 15 项计算职责
 
 下表列出每项功能的实现位置和对应测试。Rust 路径以 `crates/session-core/src/` 为基准，测试名称对应 `tests/*.test.mjs` 或注明的检查脚本。
@@ -16,15 +18,15 @@
 | 04 响应性能 | timeline/calendar 解析含时区的标准时间，timeline/activity 和 timeline 关联回合、首响应、分位数、端到端速率 | 非标准格式、本地时间与显示 | timeline、inspection |
 | 05 步骤活动 | timeline/activity 裁剪并行区间，audit/tools 分配消息、推理条目和步骤工具 | 还原时间字符串和步骤引用 | timeline、audit |
 | 06 工具与进程 | audit/exec 识别直接字面量调用，静态展开复杂表达式并维护每个输入独立的辅助函数。timeline/activity 提取结果头和运行状态，配合 audit/results、audit/tools 关联续接、乱序结果、执行批次和预览 | Acorn 提供语法树，恢复对象引用 | audit、timeline |
-| 07 Shell | Tree-sitter WASM 生成语法树，audit/command 选择方言、分词、判断类别与子命令、识别管道和嵌套包装器、处理不完整脚本并生成摘要 | 加载语法、提取语法树范围和祖先 | audit、check-grammars.mjs |
+| 07 Shell | Tree-sitter WASM 生成语法树，audit/command 选择方言、分词、判断类别与子命令、识别管道和嵌套包装器、处理不完整脚本并生成摘要。audit/files 统计文件操作后执行命令筛选和诊断 | 加载语法、提取语法树范围和祖先 | audit、check-grammars.mjs |
 | 08 文件证据 | audit/files 与 patch 定位读取参数、展开路径、归并读写和移动、统计增删 | 还原来源引用，按区域设置排序 | audit、trace |
 | 09 轨迹 | audit/trajectory 按回合配对镜像、排序、建立父子关系并核对模型证据。audit/tools/detail 生成预览、附件数和跳转目标 | 按索引复用工具和步骤对象 | audit |
-| 10 搜索与下钻 | trace 和 audit/search 提取可见字段、对话分页、匹配、行号去重、目录索引和常驻分页 | 按字节切片、按需加载和取消查询 | trace、audit |
+| 10 搜索与下钻 | trace、audit/rows 和 audit/search 提取可见字段、对话分页、匹配、行号去重、目录索引和常驻分页 | 按字节切片、按需加载和取消查询 | trace、audit |
 | 11 多会话 | database 与 timeline 常驻索引、快照恢复、日期校验、默认项目键、模型日期筛选、项目主归属、分组和增量替换 | 输入版本、本地日历与自定义项目键，验证追加保证 | database、timeline、tail、refresh |
 | 12 文件存储 | database 与 timeline 分桶、P50/P95、大文件、前五/前十占用及七种排序 | 提供物理大小、选择筛选条件 | database、timeline |
 | 13 费用 | audit/pricing 分页核对累计与单步计数，匹配别名与上下文分档，按项目、日期与模型汇总步骤及费用 | 使用方传入价格与本地日期 | audit |
 | 14 媒体与原件归档 | media 和 media/archive 校验 Base64、提供可移植哈希、计算重复距离、跨文件复用、清单与还原校验。独立的 session-images 计算图片特征并校验 WebP 副本 | Node 默认以原生 SHA-256 增量计算摘要，按范围组装 Blob 并校对整文件摘要 | archive、images |
-| 15 精简副本 | session-wasm 计算输入指纹，audit/archive 提取预览和附件、配对、累计候选字节、处理脱敏和裁剪、保留原始数字、生成清单、核对工具关联、步骤、附件与空间分布 | 核对源版本、对照正文、按切片计划组装 JSONL 或 Markdown | audit |
+| 15 精简副本 | session-wasm 计算输入指纹，audit/rows 拼接跨页记录，audit/archive 提取预览和附件、配对、累计候选字节、处理脱敏和裁剪、保留原始数字、生成清单、核对工具关联、步骤、附件与空间分布 | 核对源版本、对照正文、按切片计划组装 JSONL 或 Markdown | audit |
 
 `npm run verify` 同时运行上述 SDK 测试、语法树对照、大流和安装包检查。安装包的 Worker 使用独立的时间线与详情搜索实例。多会话列表无需建立全文索引，搜索结束后应释放单独的索引。
 

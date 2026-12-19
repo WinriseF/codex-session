@@ -1,5 +1,7 @@
 import { auditEngine, smallEngine } from '../core.js'
-import type { CodexRecord, ScanImages } from '../record-utils.js'
+import { readBytes, readChunks, sliceOf } from '../../input.js'
+import type { ArchiveEdit } from '../../contracts.js'
+import type { CodexRecord } from '../record-utils.js'
 import type { SessionCompressionRecord as Entry, SessionCompressionRuleId as Rule } from '../types.js'
 import { defaults, type OutputOptions } from './rules.js'
 
@@ -41,23 +43,34 @@ export function processRecord(
   return { next, media, mediaBytes, longest, sensitive, preview: preview ?? undefined, metadataHasMedia }
 }
 
-/** @internal Byte ranges still belong to the immutable source Blob. */
-function imageMetadata(images?: ScanImages) {
-  return images && Array.from(images.values(), (v) => [v.type, v.bytes])
-}
-
-/** @internal The result is already serialized, including original number tokens. */
-export function rewriteRecord(
-  source: Uint8Array | string,
+/** @internal Never retain a shared engine across an asynchronous source read. */
+export async function rewriteRecord(
+  source: Blob,
   row: Entry,
   rules: Rule[],
   options: OutputOptions,
   keep?: number[],
-  images?: ScanImages
+  signal?: AbortSignal
 ) {
-  const reader = engine(source.length)
-  reader.audit({
-    records: { options: { rules, options, keep, fields: row.fields, images: imageMetadata(images) } }
-  })
-  return reader.record<string | undefined>('edit', source)
+  const settings = { records: { options: { rules, options, keep, fields: row.fields } } }
+  if (row.mediaBytes >= 65536) {
+    const reader = auditEngine()
+    reader.audit(settings)
+    for await (const page of readChunks(source, signal, true)) reader.record('editPart', page)
+    signal?.throwIfAborted()
+    const edit = reader.audit<ArchiveEdit>({ records: 'finishEdit' })
+    if (edit === 'unchanged') return
+    if (edit !== 'retry')
+      return new Blob(
+        edit.parts.map((p) =>
+          typeof p === 'string' ? p : sliceOf(source, { byteStart: p[0], byteEnd: p[1] })
+        )
+      )
+  }
+  const bytes = await readBytes(source)
+  signal?.throwIfAborted()
+  const reader = engine(bytes.length)
+  reader.audit(settings)
+  const text = reader.record<string | undefined>('edit', bytes)
+  return text === undefined ? undefined : new Blob([text])
 }

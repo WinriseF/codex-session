@@ -18,6 +18,7 @@ pub(super) enum Control {
     Check(Vec<plan::Candidate>),
     Commit(Vec<(u32, u64)>),
     Options(Options),
+    FinishEdit,
     Finish,
 }
 
@@ -26,6 +27,7 @@ pub(super) struct Records {
     scan: Option<Scanner>,
     plan: Option<plan::Plan>,
     settings: Options,
+    pub editor: archive::editor::Editor,
     expected: Option<Vec<String>>,
     pending: Vec<u8>,
 }
@@ -50,7 +52,15 @@ impl Records {
             Control::Commit(applied) => {
                 write_json(out, &self.plan.take().ok_or(Error::Limit)?.finish(applied)?)
             }
-            Control::Options(options) => self.settings = options,
+            Control::Options(options) => {
+                self.settings = options;
+                self.editor = Default::default();
+            }
+            Control::FinishEdit => {
+                let edit =
+                    std::mem::take(&mut self.editor).finish(std::mem::take(&mut self.settings))?;
+                write_json(out, &edit);
+            }
             Control::Finish => write_json(out, &self.scan.take().ok_or(Error::Limit)?.finish()),
         }
         Ok(())

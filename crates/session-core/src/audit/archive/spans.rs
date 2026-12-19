@@ -26,9 +26,8 @@ fn candidate(row: &Record) -> bool {
     }
 }
 
-fn image_at(text: &str, at: usize) -> Option<&str> {
+pub(super) fn image_at(text: &[u8], at: usize) -> Option<&str> {
     let before = text
-        .as_bytes()
         .get(..at)?
         .strip_suffix(b"\"")?
         .trim_ascii_end()
@@ -38,7 +37,7 @@ fn image_at(text: &str, at: usize) -> Option<&str> {
     if before.ends_with(b"\\") {
         return None;
     }
-    let head = text.as_bytes().get(at..at + 96)?;
+    let head = text.get(at..at + 96)?;
     let n = memchr::memchr(b',', head)?;
     let mime = str::from_utf8(&head[..n])
         .ok()?
@@ -66,7 +65,7 @@ fn project_images(row: &Record, source: &str) -> Option<(String, Options)> {
     let local = |offset: u64| usize::try_from(offset.checked_sub(row.location.byte_start)?).ok();
     for &(start, end) in &row.media_ranges {
         let (start, end) = (local(start)?, local(end)?);
-        let Some(mime) = image_at(source, start) else {
+        let Some(mime) = image_at(source.as_bytes(), start) else {
             continue;
         };
         let prefix = source.get(from..start)?;

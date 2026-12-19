@@ -1,9 +1,8 @@
 import type { ArchiveExport } from '../../contracts.js'
 // Adapted from the MIT reference. See vendor/README.md.
 import { SessionError } from '../../types.js'
-import { readBytes, readRange, sliceOf } from '../../input.js'
+import { readRange, sliceOf } from '../../input.js'
 import { assertSource } from '../jsonl-reader.js'
-import { projectImages, withImages } from '../images.js'
 import type {
   SessionCompressionScan,
   SessionCompressionRecord as Entry,
@@ -42,13 +41,8 @@ async function editedBody(
         sliceOf(file, { byteStart: range[1], byteEnd })
       ])
     : sliceOf(file, row.ref)
-  const bytes = await readBytes(source)
-  signal?.throwIfAborted()
-  const projected = row.mediaBytes >= 65536 ? projectImages(bytes, decoder) : undefined
-  const images = projected?.images
-  const after = rewriteRecord(projected?.small ?? bytes, row, selected, options, keep, images)
-  if (after === undefined) return
-  const body = images ? withImages(source, after, images) : new Blob([after])
+  const body = await rewriteRecord(source, row, selected, options, keep, signal)
+  if (!body) return
   if (selected.length === 1 && selected[0] === 'tool-outputs' && body.size >= row.byteSize) return
   return body
 }

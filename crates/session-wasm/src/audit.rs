@@ -273,6 +273,9 @@ pub extern "C" fn record_v2(len: usize, first: bool, last: bool, mode: u32) -> i
         STATE.with_borrow_mut(|state| {
             let part = b.input.get(..len).ok_or(Error::Limit)?;
             let records = &mut state.records;
+            if mode == 14 {
+                return records.editor.push(part);
+            }
             let data;
             let bytes = if first && last {
                 part

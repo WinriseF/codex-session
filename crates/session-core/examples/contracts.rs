@@ -53,6 +53,7 @@ fn main() {
     api.visit::<core::audit::archive::PageRow>();
     api.visit::<core::audit::archive::Totals>();
     api.visit::<core::audit::archive::Transform>();
+    api.visit::<core::audit::archive::editor::Edit>();
     api.visit::<core::audit::archive::Effect>();
     api.visit::<core::audit::archive::Output>();
     api.visit::<core::audit::archive::plan::Export>();

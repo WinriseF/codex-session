@@ -56,6 +56,7 @@ for (const name of [
   'adapt',
   'activity-analysis',
   'file-evidence',
+  'images',
   'process-tracker',
   'archive/preview',
   'tool-record',

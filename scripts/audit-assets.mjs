@@ -13,7 +13,6 @@ const modules = [
   'api-cost',
   'command-semantics',
   'core',
-  'images',
   'index',
   'jsonl-reader',
   'parser',

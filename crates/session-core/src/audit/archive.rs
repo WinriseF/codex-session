@@ -1,6 +1,7 @@
 //! Streaming compaction decisions. Scope mirror queues and duplicate payloads
 //! to a single turn. Only compare exact JSON strings, never preview hashes.
 pub mod checks;
+pub mod editor;
 mod media;
 pub mod plan;
 mod policy;

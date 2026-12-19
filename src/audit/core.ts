@@ -10,4 +10,4 @@ export function auditTask() {
   return auditEngine().audit
 }
 export const smallEngine = auditEngine()
-export const { audit: smallCommand, mediaText } = smallEngine
+export const { audit: smallCommand } = smallEngine

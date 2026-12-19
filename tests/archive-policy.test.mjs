@@ -134,3 +134,38 @@ it('raw and grouped archive events retain physical refs, shared results, continu
   )
   assert.ok(raw.every((e, i) => !e.parentId && !e.tool && e.refs[0] === rows[i].ref))
 })
+
+it('large edits stream a row without calling arrayBuffer on the whole image', async () => {
+  const first = 'data:image/png;base64,' + 'A'.repeat(131072)
+  const second = 'data:image/webp;base64,' + 'B'.repeat(131072)
+  const line = JSON.stringify({
+    type: 'compacted',
+    payload: { message: '跨页🌲', replacement_history: [{ image_url: first }, { image_url: second }] }
+  })
+  const file = new File([line], 'media.jsonl')
+  const scan = structuredClone(await scanSessionCompression(file))
+  const slice = file.slice.bind(file)
+  let streamed = false
+  file.slice = (...args) => {
+    const blob = slice(...args)
+    if (blob.size === file.size) {
+      const stream = blob.stream.bind(blob)
+      blob.stream = () => {
+        streamed = true
+        return stream()
+      }
+      blob.arrayBuffer = () => {
+        throw Error('full image read')
+      }
+    }
+    return blob
+  }
+  const edits = { plan: new Map([[1, ['inline-media']]]), keep: new Map([[1, [1]]]), options: defaults }
+  const { blob, report } = await prepare(file, scan, edits)
+  assert.ok(streamed)
+  assert.equal(report.outputBytes, blob.size)
+  const value = JSON.parse((await blob.text()).split('\n').at(-1))
+  assert.equal(value.payload.message, '跨页🌲')
+  assert.match(value.payload.replacement_history[0].image_url, /裁剪/)
+  assert.equal(value.payload.replacement_history[1].image_url, second)
+})

@@ -6,9 +6,79 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+
+// The low-level detail pages are the shared format before the JS layer
+// links object references, loads optional Shell grammars and sorts paths.
+async function packagedDetail(files, start) {
+  const { detailCollector } = await import('../dist/audit/projection.js')
+  const { openTimeline } = await import('../dist/timeline.js')
+  const stats = { digests: [], steps: 0, decoded: 0, records: 0, ms: performance.now() - start }
+  for (const [path, size, compression] of files) {
+    const t = performance.now()
+    const { refs, restored, job } = detailCollector(512 * 1024 ** 2)
+    const db = await openTimeline({}, job)
+    const input = createReadStream(path, { end: size - 1, highWaterMark: 1024 ** 2 })
+    const { summary, sizeBytes, ...metrics } = await db
+      .analyze({ input, compression }, { maxDiagnostics: 1024 })
+      .finally(() => db.dispose())
+    const run = job.completed.audit
+    const overview = run({ detail: 'finish' })
+    const pages = []
+    for (let page = run({ detail: 'page' }); page; page = run({ detail: 'page' })) pages.push(page)
+    const audit = run({ detail: 'files' })
+    stats.ms += performance.now() - t
+    stats.records += summary.recordCount
+    stats.decoded += summary.bytesRead
+    for (const page of pages) stats.steps += page.requests?.length ?? 0
+    const hashes = [
+      hash([sizeBytes, summary.bytesRead, summary.lineCount]),
+      hash(refs.map((r) => [r.line, r.byteStart, r.byteEnd])),
+      hash(metrics),
+      hash(overview),
+      hash(audit),
+      hashHelpers(restored)
+    ]
+    for (const page of pages) hashes.push(hash(page))
+    stats.digests.push(hash(hashes))
+  }
+  return stats
+}
+
+// serde_json::Value and the native helper map use UTF-8 key order. Keep
+// special numeric leaves distinct from ordinary JSON nulls.
+function hashHelpers(restored) {
+  const ordered = (v) => {
+    if (Array.isArray(v)) return '[' + v.map(ordered).join(',') + ']'
+    if (v === null || typeof v !== 'object') return JSON.stringify(v)
+    const keys = Object.keys(v).sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)))
+    return '{' + keys.map((k) => JSON.stringify(k) + ':' + ordered(v[k])).join(',') + '}'
+  }
+  const helpers = Object.create(null)
+  for (const [id, input] of restored) {
+    const special = []
+    function visit(v, path) {
+      if (v === undefined || (typeof v === 'number' && !Number.isFinite(v))) {
+        special.push([path, v === undefined ? 0 : Number.isNaN(v) ? 2 : Math.sign(v)])
+        return null
+      }
+      if (Array.isArray(v)) return v.map((x, i) => visit(x, [...path, i]))
+      if (v && typeof v === 'object')
+        return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, visit(x, [...path, k])]))
+      return v
+    }
+    helpers[id] = { input: visit(input, []), special }
+  }
+  return createHash('sha256').update(ordered(helpers)).digest('hex')
+}
+
 async function packaged(mode) {
   const files = JSON.parse(readFileSync(0, 'utf8'))
   const start = performance.now()
+  if (mode === 'detail') {
+    console.log(JSON.stringify(await packagedDetail(files, start)))
+    return
+  }
   const { createEngine, createTimeline } = await import('../dist/index.js')
   const reader =
     mode === 'summary'
@@ -28,7 +98,7 @@ async function packaged(mode) {
       stats.records += summary.recordCount
       stats.steps += summary.tokenUsage.steps.length
       stats.decoded += summary.bytesRead
-      stats.digests.push(createHash('sha256').update(JSON.stringify(result)).digest('hex'))
+      stats.digests.push(hash(result))
     }
   } finally {
     reader.dispose()
@@ -89,7 +159,7 @@ function run(root, rounds) {
       Number(/Maximum resident set size \(kbytes\):\s+(\d+)/.exec(p.stderr)?.[1]) * 1024
     return { ...JSON.parse(p.stdout), rss: Math.round(bytes / 1024 ** 2) }
   }
-  for (const mode of ['summary', 'opaque', 'timeline']) {
+  for (const mode of ['summary', 'opaque', 'timeline', 'detail']) {
     let reference
     const runs = { native: [], wasm: [] }
     for (let i = 0; i < rounds; i++) {

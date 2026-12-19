@@ -51,13 +51,6 @@ impl ActivityReader<'_> {
     ) -> Result<TimelineAnalysis, Error> {
         self.analyze_with(input, format, |_| ControlFlow::Continue(()))
     }
-    fn time(&self, text: &str) -> Option<i64> {
-        if text.is_empty() {
-            return None;
-        }
-        codex_session_core::timeline::calendar::instant(text)
-            .or_else(|| self.fallback?(text).filter(|n| n.unsigned_abs() <= 8_640_000_000_000_000))
-    }
     pub fn analyze_with<R: Read + Send>(
         &self,
         input: R,
@@ -86,8 +79,12 @@ impl ActivityReader<'_> {
                 }
                 let at = row["start"]
                     .as_str()
-                    .and_then(|s| self.time(s))
-                    .or_else(|| row["timestamp"].as_str().and_then(|s| self.time(s)));
+                    .and_then(|s| time(s, self.fallback))
+                    .or_else(|| {
+                        row["timestamp"]
+                            .as_str()
+                            .and_then(|s| time(s, self.fallback))
+                    });
                 patches.push(Patch::timestamp(at));
             }
             log.patch(patches)
@@ -105,13 +102,7 @@ impl ActivityReader<'_> {
             .token_usage
             .steps
             .iter()
-            .map(|step| {
-                let mut sample = Sample::from(step);
-                if sample.missing_timestamp() {
-                    sample.set_timestamp(step.timestamp.as_deref().and_then(|s| self.time(s)))
-                }
-                sample
-            })
+            .map(|step| sample(step, self.fallback))
             .collect();
         let activity = log.complete(samples, false, false)?;
         Ok(TimelineAnalysis {
@@ -120,4 +111,20 @@ impl ActivityReader<'_> {
             size_bytes: physical.source_bytes,
         })
     }
+}
+
+pub(crate) fn time(text: &str, fallback: Option<DateParser<'_>>) -> Option<i64> {
+    if text.is_empty() {
+        return None;
+    }
+    codex_session_core::timeline::calendar::instant(text)
+        .or_else(|| fallback?(text).filter(|n| n.unsigned_abs() <= 8_640_000_000_000_000))
+}
+
+pub(crate) fn sample(step: &codex_session_core::Step, fallback: Option<DateParser<'_>>) -> Sample {
+    let mut sample = Sample::from(step);
+    if sample.missing_timestamp() {
+        sample.set_timestamp(step.timestamp.as_deref().and_then(|s| time(s, fallback)))
+    }
+    sample
 }

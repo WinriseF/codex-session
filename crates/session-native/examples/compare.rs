@@ -46,6 +46,57 @@ struct Stats {
     ms: f64,
 }
 
+#[cfg(feature = "scripts")]
+fn check_detail(
+    input: impl Read + Send,
+    format: Compression,
+    stats: &mut Stats,
+    start: Instant,
+    time: &mut Duration,
+    size: u64,
+    options: Options,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use codex_session_native::detail::DetailReader;
+    let reader = DetailReader {
+        max_record_bytes: 512 << 20,
+        options: Options {
+            max_diagnostics: 1024,
+            ..options
+        },
+        ..DetailReader::default()
+    };
+    let mut detail = reader.analyze(input, format)?;
+    *time += start.elapsed();
+    if detail.source_bytes != size {
+        return Err("length".into());
+    }
+    stats.records += detail.locations.len() as u64;
+    stats.decoded += detail.decoded_bytes;
+    stats.steps += detail.step_count;
+    let refs: Vec<_> = detail
+        .locations
+        .iter()
+        .map(|loc| [loc.line, loc.byte_start, loc.byte_end])
+        .collect();
+    let mut hashes = vec![
+        fingerprint(&[size, detail.decoded_bytes, detail.line_count])?,
+        fingerprint(&refs)?,
+        fingerprint(&detail.metrics)?,
+        fingerprint(&detail.overview)?,
+        fingerprint(&detail.files)?,
+        fingerprint(&detail.resolved)?,
+    ];
+    loop {
+        let t = Instant::now();
+        let page = detail.page();
+        *time += t.elapsed();
+        let Some(page) = page else { break };
+        hashes.push(fingerprint(&page)?)
+    }
+    stats.digests.push(fingerprint(&hashes)?);
+    Ok(())
+}
+
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mode = std::env::args().nth(1).ok_or("mode")?;
     let manifest: Vec<(String, u64, String)> = serde_json::from_reader(io::stdin().lock())?;
@@ -68,6 +119,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             return Err("input".into());
         }
         let input = file.take(size);
+        #[cfg(feature = "scripts")]
+        if mode == "detail" {
+            check_detail(input, format, &mut stats, start, &mut time, size, options)?;
+            continue;
+        }
         let (digest, source, summary) = match mode.as_str() {
             "summary" => {
                 let file = summarize(input, format, options)?;

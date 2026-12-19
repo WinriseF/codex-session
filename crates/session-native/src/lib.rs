@@ -2,6 +2,8 @@
 //! traversal, filesystem discovery, JavaScript runtime or worker required.
 #![forbid(unsafe_code)]
 #![doc = include_str!("../../../docs/native.md")]
+#[cfg(feature = "scripts")]
+pub mod detail;
 mod input;
 mod timeline;
 pub use input::{Compression, Error, Options, Progress};

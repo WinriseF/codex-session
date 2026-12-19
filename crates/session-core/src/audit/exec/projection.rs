@@ -116,3 +116,34 @@ impl Execution {
             .collect::<Vec<_>>()
     }
 }
+
+#[cfg(feature = "native-js")]
+#[derive(Serialize)]
+pub struct StoredInput {
+    /// Undefined and non-finite leaves have JSON null placeholders.
+    pub input: serde_json::Value,
+    /// Paths to placeholders with the original value tag. 0 is undefined,
+    /// -1 and 1 are infinities and 2 is NaN.
+    pub special: Vec<Special>,
+}
+
+#[cfg(feature = "native-js")]
+impl Execution {
+    /// Transfer only values that the current record cannot reproduce.
+    pub fn into_stored(self) -> impl Iterator<Item = (usize, StoredInput)> {
+        self.calls
+            .into_iter()
+            .enumerate()
+            .filter(|(_, c)| c.from_store)
+            .map(|(ordinal, c)| {
+                (
+                    ordinal,
+                    StoredInput {
+                        input: serde_json::to_value(c.input)
+                            .expect("serializable projected helper argument"),
+                        special: c.special,
+                    },
+                )
+            })
+    }
+}

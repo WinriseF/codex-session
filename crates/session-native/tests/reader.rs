@@ -145,3 +145,39 @@ fn timeline_respects_literal_policy_and_explicit_date_fallback() {
         assert_eq!(value["opaqueExecs"], usize::from(tools == Tools::Opaque));
     }
 }
+
+#[cfg(feature = "scripts")]
+#[test]
+fn detail_pages_keep_decoded_references_and_do_not_publish_after_errors() {
+    use codex_session_native::detail::{DetailReader, Page};
+    let msg = b"{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":\"ok\"}}\r\n";
+    for format in [Compression::Plain, Compression::Gzip, Compression::Zstd] {
+        let bytes = [pack(META, format), pack(msg, format), pack(STEP, format)].concat();
+        let mut reader = DetailReader::default();
+        let mut output = reader.analyze(Single(&bytes), format).unwrap();
+        assert_eq!(output.locations.len(), 3);
+        assert_eq!(output.location(2).unwrap().byte_start, META.len() as u64);
+        assert!(output.location(0).is_none() && output.location(4).is_none());
+        assert_eq!(output.location(3).unwrap().byte_end, output.decoded_bytes);
+        assert_eq!(output.source_bytes, bytes.len() as u64);
+        assert_eq!(output.step_count, 1);
+        assert!(matches!(output.page(),Some(Page::Requests(r)) if r.len()==1));
+        assert!(matches!(output.page(),Some(Page::Trace(r)) if r.len()==2));
+        assert!(output.page().is_none());
+        assert_eq!(
+            reader
+                .analyze_with(Single(&bytes), format, |p| if p.decoded_bytes > 0 {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                })
+                .err(),
+            Some(Error::Cancelled)
+        );
+        reader.max_record_bytes = msg.len() - 3;
+        assert_eq!(
+            reader.analyze(Single(&bytes), format).err().unwrap().code(),
+            "RESOURCE_LIMIT"
+        );
+    }
+}

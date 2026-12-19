@@ -126,7 +126,7 @@ pub struct Journal {
     omit: HashMap<Text, bool>,
     decoded: HashMap<Text, Row>,
     notices: Vec<(Row, &'static str, String)>,
-    partial: bool,
+    partial: usize,
     limit: usize,
     files: Collector,
 }
@@ -459,8 +459,8 @@ impl Journal {
         } else {
             self.aliases.remove(&id);
         }
-        if data.partial() && !self.partial {
-            self.partial = true;
+        if data.partial() && self.partial == 0 {
+            self.partial = 1;
             self.notices
                 .push((seq, "EXEC_PARTIAL_INPUT", String::new()));
         }

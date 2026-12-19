@@ -32,7 +32,7 @@ export function parseCodexSession(
 ) {
   const run = engine.audit
   const { categories, diagnostics, inferred, meta, tokenUsage, turns, warnings } = run<Summary>({
-    detail: { finish: analysis.partialExecs }
+    detail: 'finish'
   })
   const samples: TokenUsageSample[] = []
   const tools: ToolActivity[] = [],

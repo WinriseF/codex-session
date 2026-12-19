@@ -6,6 +6,8 @@ mod calls;
 mod eval;
 mod projection;
 pub use eval::Execution;
+#[cfg(feature = "native-js")]
+pub use projection::StoredInput;
 mod state;
 mod statements;
 mod values;

@@ -294,7 +294,7 @@ fn runs(rows: &mut [Entry], graph: &Graph, tools: &[Activity]) -> Result<VecDequ
 }
 
 impl Journal {
-    fn diagnostics(&mut self, graph: &Graph, tools: &[Activity], partial: u32) -> Vec<Notice> {
+    fn diagnostics(&mut self, graph: &Graph, tools: &[Activity], partial: usize) -> Vec<Notice> {
         let mut notices = Vec::new();
         let mut add =
             |seq: Row, code: &'static str, message: String, process_id: Option<String>| {
@@ -360,12 +360,12 @@ impl Journal {
         notices
     }
 
-    pub fn finish(mut self, partial: u32) -> Result<(Report, Summary, Collector), Error> {
+    pub fn finish(mut self) -> Result<(Report, Summary, Collector), Error> {
         self.omit = Default::default();
         self.aliases = Default::default();
         let graph = self.join()?;
         let tools = activity(&self.rows, &graph.tools);
-        let diagnostics = self.diagnostics(&graph, &tools, partial);
+        let diagnostics = self.diagnostics(&graph, &tools, self.partial);
         let processes = runs(&mut self.rows, &graph, &tools)?;
         self.files.associate(|seq| row(&self.rows, seq).cwd.clone());
         for &(i, status) in &graph.reads {

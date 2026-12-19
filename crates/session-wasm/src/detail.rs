@@ -18,7 +18,7 @@ pub(super) enum Command {
     Start(usize),
     Next,
     Times(Vec<(u32, i64)>),
-    Finish(u32),
+    Finish,
     Page,
     Shell(Vec<Shell>),
     Files,
@@ -58,9 +58,9 @@ pub(super) fn command(
                 journal.fallback_time(seq, at)?;
             }
         }
-        Command::Finish(count) => {
+        Command::Finish => {
             let journal = t.stream.take().ok_or(Error::Limit)?.finish()?;
-            let (report, summary, files) = journal.finish(count)?;
+            let (report, summary, files) = journal.finish()?;
             t.report = Some(report);
             t.files = Some(files);
             write_json(out, &summary);

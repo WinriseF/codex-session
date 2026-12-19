@@ -296,6 +296,10 @@ impl Coverage {
 }
 
 impl Analysis {
+    pub(crate) fn partial_execs(&self) -> usize {
+        self.coverage.partial_execs
+    }
+
     /// Detail builds its own tool graph. Keep metrics and linkage counters.
     pub fn omit_executions(&mut self) {
         self.executions.clear();

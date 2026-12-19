@@ -16,7 +16,7 @@
 | 04 响应性能 | timeline/activity 和 timeline 关联回合、首响应、分位数、端到端速率 | 日期解析和显示 | timeline、inspection |
 | 05 步骤活动 | timeline/activity 裁剪并行区间，audit/tools 分配消息、推理条目和步骤工具 | 提交轻量标记并还原时间字符串 | timeline、audit |
 | 06 工具与进程 | audit/exec 识别直接字面量调用，静态展开复杂表达式并维护每个输入独立的辅助函数。timeline/activity 提取结果头和运行状态，配合 audit/tools 关联续接、乱序结果、执行批次 | Acorn 提供语法树，恢复打印的进程组和预览 | audit、timeline |
-| 07 Shell | Tree-sitter WASM 生成语法树，audit/command 分词、判断类别与子命令、识别嵌套包装器、处理不完整脚本 | 遍历树、选择方言、生成摘要 | audit、check-grammars.mjs |
+| 07 Shell | Tree-sitter WASM 生成语法树，audit/command 选择方言、分词、判断类别与子命令、识别管道和嵌套包装器、处理不完整脚本并生成摘要 | 加载语法、提取语法树范围和祖先 | audit、check-grammars.mjs |
 | 08 文件证据 | audit/files 与 patch 定位读取参数、展开路径、归并读写和移动、统计增删 | 还原 diff 原文、来源和显示顺序 | audit、trace |
 | 09 轨迹 | audit/trajectory 按回合配对镜像、排序、建立父子关系和核对压缩响应的模型证据 | 组装预览、附件和跳转目标 | audit |
 | 10 搜索与下钻 | trace 和 audit/search 按字段匹配、行号去重、三字节片段索引与常驻分页 | 选择可见字段、按字节切片和展示原文 | trace、audit |

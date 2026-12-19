@@ -7,6 +7,7 @@ pub mod database;
 pub mod media;
 pub mod patch;
 mod reader;
+mod text;
 pub mod timeline;
 pub mod trace;
 

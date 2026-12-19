@@ -79,3 +79,59 @@ describe('analyzeShellProcesses', () => {
     )
   })
 })
+
+describe('Shell grammar adapter', () => {
+  it('keeps UTF-16 ranges, nested order and shared pipeline context on cache reuse', async () => {
+    const text = 'echo 🧩; if true; then bash -c "git status; docker ps" | rg status; fi'
+    const first = process(text, 'bash')
+    const second = { ...first, id: 'another' }
+    await analyzeShellProcesses([first, second])
+    for (const p of [first, second]) {
+      const [, , shell, git, docker, rg] = p.analysis.commands
+      assert.equal(text.slice(shell.start, shell.end), shell.raw)
+      assert.equal(shell.start, text.indexOf('bash'))
+      assert.equal(shell.id, p.id + ':command:2')
+      assert.equal(git.summary, '查看工作区状态')
+      assert.equal(docker.summary, '查看容器状态')
+      assert.equal(git.parentId, shell.id)
+      assert.equal(docker.parentId, shell.id)
+      assert.equal(rg.parentId, undefined)
+      for (const c of [shell, git, docker, rg]) {
+        assert.equal(c.conditional, true)
+        assert.equal(c.inPipeline, true)
+      }
+    }
+  })
+  it('keeps quoted dialect hints opaque and detects multiline CMD syntax', async () => {
+    const rows = [
+      process('echo "Get-Item"'),
+      process('echo\noff'),
+      process('cat src/{a,b}.ts'),
+      process('Get-Item file')
+    ]
+    await analyzeShellProcesses(rows)
+    assert.deepEqual(
+      rows.map((r) => r.analysis.dialect),
+      ['generic', 'cmd', 'bash', 'powershell']
+    )
+  })
+  it('isolates a failed parser from later analyses and preserves direct argv', async () => {
+    const simple = process('git status', 'bash')
+    const multi = process('git status; docker ps', 'bash')
+    const direct = {
+      ...process('sh -c "git status"'),
+      executionMode: 'argv',
+      argv: ['sh', '-c', 'git status']
+    }
+    await analyzeShellProcesses([simple, multi, direct], new URL('./missing/', import.meta.url).href)
+    assert.equal(simple.analysis.status, 'partial')
+    assert.equal(multi.analysis.status, 'opaque')
+    assert.equal(direct.analysis.status, 'partial')
+    assert.deepEqual(
+      direct.analysis.commands.map((c) => c.name),
+      ['sh']
+    )
+    await analyzeShellProcesses([multi])
+    assert.equal(multi.analysis.status, 'complete')
+  })
+})

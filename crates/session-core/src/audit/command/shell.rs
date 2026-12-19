@@ -1,17 +1,16 @@
 //! Static shell interpretation. The host supplies syntax tree boundaries
-//! and renders localized summaries. Never run commands or expand variables.
+//! and the Rust engine interprets them. Never run commands or expand variables.
+mod session;
 use super::{Invocation, Token, classify, surrounded, tokenize};
 use serde::{Deserialize, Serialize};
+pub use session::{Answer, Job, Request};
 
-fn space(c: char) -> bool {
-    c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace())
-}
-
+use crate::text::space;
 fn unquote(s: &str) -> &str {
     let s = s.strip_prefix(['\'', '"']).unwrap_or(s);
     s.strip_suffix(['\'', '"']).unwrap_or(s)
 }
-pub(crate) fn normalize(s: &str) -> String {
+pub fn normalize(s: &str) -> String {
     let s = s.trim_matches(space);
     let s = s
         .strip_prefix(['@', '&'])

@@ -1,5 +1,8 @@
 //! Static command semantics. Never spawn a process or resolve a path.
+pub mod dialect;
+mod labels;
 pub mod shell;
+pub use labels::{summary, visible};
 use serde::{Deserialize, Serialize};
 const PACKAGE_COMMANDS: &[&str] = &["npm", "pnpm", "yarn", "bun", "pip", "pip3", "uv"];
 const BUILD_COMMANDS: &[&str] = &[

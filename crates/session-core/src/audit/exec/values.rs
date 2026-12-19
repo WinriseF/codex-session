@@ -34,14 +34,7 @@ pub(super) fn blocked(key: &str) -> bool {
     matches!(key, "__proto__" | "prototype" | "constructor")
 }
 
-pub(super) fn units(s: &str) -> usize {
-    s.encode_utf16().count()
-}
-
-pub(super) fn whitespace(c: char) -> bool {
-    c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace())
-}
-
+pub(super) use crate::text::{space as whitespace, units};
 pub(super) fn number_text(n: f64) -> String {
     ryu_js::Buffer::new().format(n).to_owned()
 }

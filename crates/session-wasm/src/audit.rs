@@ -37,8 +37,13 @@ enum Command {
     Breakdown(u64, Vec<archive::Size>),
     ToolPage(Vec<tools::Fact>, Vec<tools::Marker>),
     Tools(Vec<tools::Fact>, Vec<tools::Marker>),
-    Script(command::shell::Script),
-    Recover(String, String),
+    Shell(command::shell::Request),
+    Dialects(Vec<(String, Option<String>)>),
+    ShellPlan,
+    Normalize(String),
+    #[serde(rename = "commandSummary")]
+    Summary(String, Option<String>),
+    Visible(String, String),
     Classify(String),
     Subcommand(command::Invocation),
     Tokenize(String, String),
@@ -51,6 +56,8 @@ enum Command {
 struct State {
     search: Option<Search>,
     scan: archive::Scan,
+    shell: command::shell::Job,
+    dialects: command::dialect::Plan,
     pending: Vec<u8>,
     tool_pages: Vec<Vec<tools::Fact>>,
     markers: Vec<tools::Marker>,
@@ -132,8 +139,18 @@ pub extern "C" fn audit_v1(len: usize, first: bool, last: bool) -> i32 {
                     drop(pages);
                     write_json(out, &graph)
                 }
-                Command::Script(s) => write_json(out, &s.analyze()),
-                Command::Recover(s, d) => write_json(out, &command::shell::recover(&s, &d)),
+                Command::Shell(request) => write_json(out, &state.shell.request(request)?),
+                Command::Dialects(rows) => state.dialects.extend(rows)?,
+                Command::ShellPlan => {
+                    write_json(out, &std::mem::take(&mut state.dialects).finish())
+                }
+                Command::Normalize(name) => write_json(out, &command::shell::normalize(&name)),
+                Command::Summary(name, sub) => {
+                    write_json(out, &command::summary(&name, sub.as_deref()))
+                }
+                Command::Visible(name, category) => {
+                    write_json(out, &command::visible(&name, &category))
+                }
                 Command::Classify(name) => write_json(out, &command::classify(&name)),
                 Command::Subcommand(inv) => write_json(out, &inv.subcommand()),
                 Command::Tokenize(s, d) => {

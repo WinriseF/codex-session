@@ -32,6 +32,7 @@ struct Bridge {
     steps: std::vec::IntoIter<Step>,
     activity: Vec<codex_session_core::timeline::activity::Sample>,
     timed: usize,
+    sparse: bool,
     log: timeline::Activity,
     detail: Option<Box<detail::Task>>,
 }
@@ -47,6 +48,7 @@ thread_local! {
         steps: Default::default(),
         activity:Vec::new(),
         timed:0,
+        sparse:false,
         log:Default::default(),
         detail:None,
     });
@@ -59,6 +61,7 @@ fn start(task: Mode, v2: bool) -> *const u8 {
         b.activity = Vec::new();
         b.timed = 0;
         b.log = Default::default();
+        b.sparse = false;
         b.detail = None;
         b.task = Some(task);
         b.input.as_ptr()
@@ -155,13 +158,14 @@ pub extern "C" fn begin_activity_v1(samples: u32, diagnostics: u32, detail: bool
     start(Mode::Summary(Box::new(analyzer)), true)
 }
 
-// Enabled only for the bundled default decoder. A caller policy must
-// still see the untouched input even for literal-only programs.
+// Enable sparse host patches. Only the default decoder opts into literal
+// projection. Custom policies always receive the untouched input.
 #[unsafe(no_mangle)]
-pub extern "C" fn enable_literals_v1() {
+pub extern "C" fn configure_activity_v2(literals: bool) {
     BRIDGE.with_borrow_mut(|b| {
         if let Some(Mode::Summary(analyzer)) = &mut b.task {
-            analyzer.enable_literals();
+            analyzer.configure_activity(literals);
+            b.sparse = true;
         }
     });
 }
@@ -265,8 +269,9 @@ impl Bridge {
                     {
                         task.headers(&mut events)?;
                     }
-                    if !events.is_empty() {
-                        self.log.append(analyzer.take_activity(), false)?;
+                    let activity = analyzer.take_activity();
+                    if !activity.is_empty() {
+                        self.log.append(activity, false)?;
                     }
                     if !events.is_empty() {
                         write_json(&mut self.output, &events);
@@ -394,8 +399,10 @@ pub extern "C" fn next_steps() -> i32 {
     })
 }
 
-// One little-endian f64 per previous step, NaN for unknown. The host owns
-// Date.parse semantics. It never has to reconstruct or send the samples.
+// Legacy hosts send one f64 per step. After configure_activity_v2, only
+// unrecognized timestamps need Date.parse. Publish a count and the indexes
+// in the high word of each 8-byte slot, then consume the f64 replacements
+// in the same order. The page never crosses an await with a live JS view.
 #[unsafe(no_mangle)]
 pub extern "C" fn next_activity_steps_v1(previous: usize) -> i32 {
     respond(|b| {
@@ -403,7 +410,15 @@ pub extern "C" fn next_activity_steps_v1(previous: usize) -> i32 {
         if previous != page.len() || previous > CAPACITY / 8 {
             return Err(Error::Limit);
         }
-        for (sample, bytes) in page.iter_mut().zip(b.input.as_chunks::<8>().0) {
+        let sparse = b.sparse;
+        let pending = |sample: &codex_session_core::timeline::activity::Sample| {
+            !sparse || sample.missing_timestamp()
+        };
+        for (sample, bytes) in page
+            .iter_mut()
+            .filter(|s| pending(s))
+            .zip(b.input.as_chunks::<8>().0)
+        {
             let ms = f64::from_le_bytes(*bytes);
             if !ms.is_nan() && (ms.abs() > 8.64e15 || ms.fract() != 0.) {
                 return Err(Error::Limit);
@@ -412,6 +427,21 @@ pub extern "C" fn next_activity_steps_v1(previous: usize) -> i32 {
         }
         b.timed = b.activity.len();
         b.step_page(true);
+        if sparse {
+            let page = &b.activity[b.timed..];
+            if page.len() > CAPACITY / 8 {
+                return Err(Error::Limit);
+            }
+            let mut count = 0;
+            for (index, sample) in page.iter().enumerate() {
+                if pending(sample) {
+                    b.input[count * 8 + 4..count * 8 + 8]
+                        .copy_from_slice(&(index as u32).to_le_bytes());
+                    count += 1;
+                }
+            }
+            b.input[..4].copy_from_slice(&(count as u32).to_le_bytes());
+        }
         Ok(())
     })
 }

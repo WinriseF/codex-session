@@ -43,6 +43,19 @@ pub struct Record {
 }
 
 impl Record {
+    pub(crate) fn projected(location: Location, kind: String, payload: Value) -> Self {
+        Self {
+            location,
+            kind: Some(kind),
+            diagnostic: None,
+            timestamp: None,
+            history: None,
+            media_ranges: vec![],
+            fields: FieldValue::projected(payload, selection::Scope::Payload),
+            payload: OnceLock::new(),
+        }
+    }
+
     /// Borrow selected scalar strings without materializing a JSON payload.
     pub fn payload_type(&self) -> Option<&str> {
         self.fields["type"].as_str()

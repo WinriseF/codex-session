@@ -2,7 +2,7 @@
 // postorder tree of data nodes only. No program from a log is ever run.
 import { parse } from './acorn.js'
 import type { AnyNode } from 'acorn'
-import type { Alias } from './tool-handles.js'
+export type Alias = 'id' | 'sid' | 'number' | 'outputThenId'
 import type { bind } from './wasm.js'
 
 export type DecodedToolCall = {
@@ -177,10 +177,11 @@ export class ExecDecoder {
     private engine: Engine,
     private diagnostics = true,
     private provisional = false,
-    private fast = true
+    private fast = true,
+    private trackAliases = false
   ) {}
   fork() {
-    const copy = new ExecDecoder(this.engine, this.diagnostics, true, this.fast)
+    const copy = new ExecDecoder(this.engine, this.diagnostics, true, this.fast, this.trackAliases)
     copy.aliases = new Map(this.aliases)
     return copy
   }
@@ -191,6 +192,7 @@ export class ExecDecoder {
   }
   decode(source: string, id: string): ExecDecodeResult {
     const result = this.read(source, id)
+    if (!this.trackAliases) return result
     if (result.sessionAlias && id.length <= 256 && this.aliases.size < 128)
       this.aliases.set(id, result.sessionAlias)
     else this.aliases.delete(id)

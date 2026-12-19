@@ -1098,3 +1098,68 @@ test('native literal calls preserve handle namespaces and match custom decoding'
     custom.dispose()
   }
 })
+
+test('sparse step timestamps preserve offsets, host-local dates and unknown times across pages', async () => {
+  const db = await createTimeline()
+  const stamps = [
+    '2026-02-28T23:00:00.000012Z',
+    '2026-02-28T17:00:00.123-06:00',
+    '2026-03-01T07:00:01.5+08:00',
+    '2026-02-28T23:00:02',
+    'Sat, 28 Feb 2026 23:00:03 GMT',
+    'missing',
+    undefined,
+    '2026-02-28T23:00:05.000Z'
+  ]
+  const rows = Array.from({ length: 521 }, (_, i) => {
+    const timestamp = stamps[i % stamps.length]
+    return [
+      { ...JSON.parse(context(0, 't' + i)), timestamp },
+      { ...JSON.parse(event(0, 'task_started', { turn_id: 't' + i, started_at: timestamp })), timestamp },
+      { ...JSON.parse(step(0, 't' + i)), timestamp },
+      { ...JSON.parse(event(0, 'task_complete', { turn_id: 't' + i })), timestamp }
+    ]
+  }).flat()
+  const encoded = (rows) => bytes(...rows.map((r) => JSON.stringify(r)))
+  try {
+    const actual = await db.analyze(encoded(rows))
+    const normalized = rows.map((r) => {
+      const t = Date.parse(r.timestamp)
+      const canonical = Number.isFinite(t) ? new Date(t).toISOString() : undefined
+      return {
+        ...r,
+        timestamp: canonical,
+        payload: { ...r.payload, started_at: r.payload.started_at && canonical }
+      }
+    })
+    const expected = await db.analyze(encoded(normalized))
+    assert.equal(actual.requests.length, 521)
+    assert.deepEqual(actual.requests, expected.requests)
+    assert.deepEqual(actual.turns, expected.turns)
+    assert.equal(actual.turns.find((t) => t.id === 't1').start, Date.parse(stamps[1]))
+    assert.equal(actual.turns.find((t) => t.id === 't3').start, Date.parse(stamps[3]))
+  } finally {
+    db.dispose()
+  }
+})
+
+test('a provisional printed ID does not consume the matching script before the line commits', async () => {
+  const db = await createTimeline()
+  const live = db.follow('stream')
+  try {
+    const first = bytes(
+      context(),
+      execRow('run', "const r = await tools.exec_command({cmd:'sample'}); text(r.session_id)"),
+      result(2, 'run', 'Script completed\n321')
+    )
+    await live.append(0, first)
+    await live.append(live.bytesRead, Buffer.alloc(0))
+    const suffix = bytes('', call(3, 'more', 'write_stdin', '{"session_id":321}'), step(5))
+    const final = await live.append(live.bytesRead, suffix)
+    assert.deepEqual(final, await db.analyze(Buffer.concat([first, suffix]), { sourceId: 'stream' }))
+    assert.equal(final.unlinkedContinuations, 0)
+  } finally {
+    live.dispose()
+    db.dispose()
+  }
+})

@@ -187,7 +187,7 @@ The built-in decoder keeps scalars and string patterns per input and evicts the 
 
 `partialExecs` counts outer scripts that identify tools through stored helpers with unresolved string interpolations. Affected arguments stay unknown. These scripts are excluded from `opaqueExecs`. Detail reports one `EXEC_PARTIAL_INPUT` diagnostic at the first occurrence. When a command prints output followed by its session ID, the completion header, output and numeric ID must occupy three separate blocks.
 
-A namespaced cell ID identifies a script. A shell session ID identifies a process. A shared result can be linked to its batch without proving any child succeeded. The same missing task may affect both `unlinkedContinuations` and `unlinkedResults`. Inspect `summary.tokenUsage.complete` independently. Refresh existing caches and include `tool-handles.js` when deploying individual assets.
+A namespaced cell ID identifies a script. A shell session ID identifies a process. A shared result can be linked to its batch without proving any child succeeded. The same missing task may affect both `unlinkedContinuations` and `unlinkedResults`. Inspect `summary.tokenUsage.complete` independently. Refresh existing caches and deploy the matching JavaScript and WASM assets together.
 
 A model filter includes only turns with that model in response statistics. Turns with no model remain in the unfiltered totals. Rebuild older TimelineFile caches from source. Timeline and audit share explicit tool durations, including zero, and ignore unrelated metadata. Step totals clip execution intervals to step boundaries.
 

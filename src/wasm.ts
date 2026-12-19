@@ -38,7 +38,7 @@ interface Binding {
   history_page_v1?(): number
   begin_detail?(samples: number, diagnostics: number): number
   literal_calls_v1?(len: number): number
-  enable_literals_v1?(): void
+  configure_activity_v2?(literals: number): void
   begin_activity_v1?(samples: number, diagnostics: number, detail: number): number
   begin_events?(samples: number, diagnostics: number): number
   begin_combined?(samples: number, diagnostics: number): number
@@ -350,8 +350,13 @@ export function bind(
       if (previous) {
         if (previous.length * 8 > capacity) throw new SessionError('RESOURCE_LIMIT')
         const data = new DataView(wasm.memory.buffer, ptr, previous.length * 8)
-        for (let i = 0; i < previous.length; i++) {
-          const t = previous[i].timestamp
+        const sparse = !!wasm.configure_activity_v2
+        const count = sparse ? data.getUint32(0, true) : previous.length
+        if (count > previous.length) throw new SessionError('WASM_RUNTIME')
+        for (let i = 0; i < count; i++) {
+          const index = sparse ? data.getUint32(i * 8 + 4, true) : i
+          if (index >= previous.length) throw new SessionError('WASM_RUNTIME')
+          const t = previous[index].timestamp
           data.setFloat64(i * 8, t ? Date.parse(t) : NaN, true)
         }
       }
@@ -497,7 +502,7 @@ export function bind(
   return {
     capacity,
     literalCalls,
-    enableLiterals: wasm.enable_literals_v1,
+    configureActivity: wasm.configure_activity_v2,
     exec<T>(bytes: Uint8Array) {
       if (!wasm.exec_v1) throw new SessionError('WASM_INIT')
       return binary<T>(bytes, wasm.exec_v1) as T

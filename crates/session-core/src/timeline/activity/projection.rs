@@ -1,6 +1,6 @@
 //! Convert validated reader fields directly into activity evidence. Only
 //! host date parsing and exec syntax projection need JS.
-use super::{Event, Kind};
+use super::{Event, Kind, bindings::Alias};
 use crate::{Location, Record, reader::FieldValue};
 use serde::{Deserialize, Serialize};
 
@@ -33,7 +33,7 @@ pub struct Host {
     #[serde(skip_serializing_if = "off")]
     literal: bool,
     #[serde(skip_serializing_if = "off")]
-    truncated: bool,
+    pub(super) truncated: bool,
     #[serde(skip_serializing_if = "off")]
     pub(super) result: bool,
     #[serde(skip_serializing_if = "off")]
@@ -65,6 +65,7 @@ pub struct Patch(
     #[serde(default)] Option<String>,
     #[serde(default)] Option<Vec<String>>,
     #[serde(default)] bool,
+    #[serde(default)] Option<Alias>,
 );
 
 impl Event {
@@ -110,6 +111,7 @@ impl Event {
             host.sub = row.payload_type().map(str::to_owned);
         }
         let mut e = Self {
+            binding: super::bindings::Binding::pending(),
             source: row.location,
             kind,
             at: None,
@@ -202,14 +204,44 @@ impl Event {
         Some((e, host))
     }
 
+    /// Avoid materializing a host event when all its information is
+    /// available in the reader. Unknown dates still go through Date.parse.
+    pub(crate) fn local(&mut self, host: &mut Host, detail: bool) {
+        let stamp = host
+            .start
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or(host.timestamp.as_deref());
+        self.at = stamp.and_then(crate::timeline::calendar::instant);
+        let date_fallback = stamp.is_some_and(|s| !s.is_empty()) && self.at.is_none();
+        if !date_fallback && !detail {
+            host.timestamp = None;
+            host.start = None;
+        }
+        if !detail {
+            self.binding.script = host.exec.is_some();
+            if let Some(last) = host.tail.take() {
+                self.binding.printed(&last, host.numeric, host.can_run);
+            }
+        }
+        self.binding.needs_patch = date_fallback
+            || host.truncated
+            || host.exec.is_some()
+            || host.input.is_some()
+            || detail && host.result;
+    }
+    pub fn needs_patch(&self) -> bool {
+        self.binding.needs_patch
+    }
     pub fn patch(
         &mut self,
-        Patch(at, calls, handle, sessions, can_run): Patch,
+        Patch(at, calls, handle, sessions, can_run, alias): Patch,
     ) -> Result<(), crate::Error> {
         if at.is_some_and(|ms| ms.unsigned_abs() > 8_640_000_000_000_000) {
             return Err(crate::Error::Limit);
         }
-        self.at = at;
+        self.at = self.at.or(at);
+        self.binding.alias = alias;
         if let Some(calls) = calls {
             self.calls = calls;
         }
@@ -242,7 +274,8 @@ impl Event {
         .flatten()
         .map(String::len)
         .sum::<usize>();
-        144 + strings
+        144 + self.binding.bytes()
+            + strings
             + self
                 .names
                 .iter()

@@ -1,6 +1,7 @@
 //! Per-file timeline facts are replaceable. Only derived metrics cross the
 //! worker boundary on repeated queries. Dates use the caller's local calendar.
 pub mod activity;
+pub mod calendar;
 use crate::database::{RankedFile, Storage as StorageMetrics, StorageStats, rank_files};
 use crate::{Counts, Error, MAX_SAFE, checked_sum};
 use activity::Activity;

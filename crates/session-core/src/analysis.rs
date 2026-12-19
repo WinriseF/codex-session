@@ -93,6 +93,7 @@ struct SummaryAnalysis {
     detail: bool,
     native: Option<Vec<Event>>,
     literals: bool,
+    inline: bool,
 }
 
 // Detail consumers need only these fields from metadata and counters.
@@ -137,12 +138,21 @@ impl Analysis for SummaryAnalysis {
         }
         if let Some(events) = self.events.as_mut() {
             if let Some(activity) = self.native.as_mut() {
-                let mut host = if let Some((event, host)) =
+                let mut host = if let Some((mut event, mut host)) =
                     Event::project(row, self.detail, self.literals)
                 {
+                    if self.inline {
+                        event.local(&mut host, self.detail);
+                    }
+                    let needed = event.needs_patch();
                     activity.push(event);
+                    if !needed && !self.detail {
+                        return self.ledger.observe(row, diagnostics, self.max_samples);
+                    }
                     let mut value = serde_json::to_value(host).expect("serializable host fields");
-                    value["activity"] = serde_json::Value::Bool(true);
+                    if needed {
+                        value["activity"] = serde_json::Value::Bool(true);
+                    }
                     value
                 } else if self.detail {
                     serde_json::json!({"source":row.location,"timestamp":row.timestamp(),"kind":row.kind,"sub":row.payload_type()})
@@ -349,8 +359,9 @@ impl Analyzer {
         self.reader.history_page()
     }
 
-    pub fn enable_literals(&mut self) {
-        self.state.analysis.literals = true;
+    pub fn configure_activity(&mut self, literals: bool) {
+        self.state.analysis.literals = literals;
+        self.state.analysis.inline = true;
     }
     pub fn enable_activity(&mut self) {
         self.state.analysis.native = Some(Vec::new());
@@ -380,6 +391,7 @@ impl Analyzer {
             detail: false,
             native: None,
             literals: false,
+            inline: false,
             events: (selection == Selection::Timeline).then(Vec::new),
             measurements: (selection == Selection::Combined).then(Box::default),
         };

@@ -1,4 +1,7 @@
 //! Correlate evidence by source order. Timestamps affect intervals, never pairing.
+mod bindings;
+pub mod legacy;
+pub use bindings::Bindings;
 pub(crate) mod output;
 pub mod projection;
 use crate::audit::tools::{command, continuation, leaf};
@@ -6,33 +9,44 @@ use crate::{Error, Location, checked_sum};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Event {
+    #[serde(skip)]
+    binding: bindings::Binding,
     source: Location,
     kind: Kind,
+    #[serde(skip_serializing_if = "Option::is_none")]
     at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     turn: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     cwd: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     first: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     duration: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     call: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     names: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     handle: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     cell: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sessions: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     calls: Vec<(String, Option<String>)>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     web: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     running: bool,
 }
 
-#[derive(Debug, Deserialize, PartialEq, Eq, Copy, Clone)]
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Copy, Clone)]
 #[serde(rename_all = "camelCase")]
 enum Kind {
     Context,
@@ -68,12 +82,15 @@ impl From<crate::Step> for Sample {
             model: step.model,
             output: step.usage.output,
             reasoning: step.usage.reasoning_output,
-            at: None,
+            at: step.timestamp.as_deref().and_then(super::calendar::instant),
         }
     }
 }
 
 impl Sample {
+    pub fn missing_timestamp(&self) -> bool {
+        self.at.is_none()
+    }
     pub fn set_timestamp(&mut self, milliseconds: Option<i64>) {
         self.at = milliseconds;
     }

@@ -3,7 +3,7 @@ use codex_session_core::{
     Error,
     timeline::{
         File, Filter, Order, Timeline,
-        activity::{Event, Sample, analyze_mode, projection::Patch},
+        activity::{Bindings, Event, Sample, analyze_mode, projection::Patch},
     },
 };
 use serde::Deserialize;
@@ -12,6 +12,8 @@ use std::cell::RefCell;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum Command {
+    Legacy(Vec<codex_session_core::timeline::activity::legacy::Row>),
+    LegacyHeaders(codex_session_core::timeline::activity::legacy::Headers),
     EventPage(Vec<Event>),
     Patch(Vec<Patch>),
     Complete {
@@ -43,6 +45,7 @@ const PAGE: usize = 1024;
 const EVENT_BUDGET: usize = 48 << 20;
 #[derive(Default)]
 pub(super) struct Activity {
+    bindings: Bindings,
     pages: Vec<Vec<Event>>,
     count: usize,
     patched: usize,
@@ -71,18 +74,26 @@ impl Activity {
         Ok(())
     }
     fn patch(&mut self, patches: Vec<Patch>) -> Result<(), Error> {
-        for patch in patches {
-            if self.patched >= self.count {
-                return Err(Error::Limit);
-            }
+        let mut patches = patches.into_iter();
+        while self.patched < self.count {
             let event = &mut self.pages[self.patched / PAGE][self.patched % PAGE];
-            self.bytes -= event.retained_bytes();
-            event.patch(patch)?;
-            self.bytes += event.retained_bytes();
+            let retained = event.retained_bytes();
+            if event.needs_patch() {
+                let Some(patch) = patches.next() else {
+                    break;
+                };
+                event.patch(patch)?;
+            }
+            self.bindings
+                .apply(event, self.patched >= self.count - self.provisional);
+            self.bytes = self.bytes - retained + event.retained_bytes();
             if self.bytes > EVENT_BUDGET {
                 return Err(Error::Limit);
             }
             self.patched += 1;
+        }
+        if patches.len() != 0 {
+            return Err(Error::Limit);
         }
         Ok(())
     }
@@ -122,8 +133,22 @@ pub extern "C" fn timeline_v2(len: usize, first: bool, last: bool) -> i32 {
             };
             let out = &mut bridge.output;
             match cmd {
+                Command::Legacy(rows) => {
+                    let mut truncated = 0;
+                    let events: Vec<_> = rows
+                        .into_iter()
+                        .filter_map(|row| {
+                            let (event, cut) = row.project()?;
+                            truncated += usize::from(cut);
+                            Some(serde_json::to_string(&event).expect("serializable legacy event"))
+                        })
+                        .collect();
+                    write_json(out, &(events, truncated))
+                }
+                Command::LegacyHeaders(fields) => write_json(out, &fields.resolve()),
                 Command::Patch(patches) => bridge.log.patch(patches)?,
                 Command::Complete { detail, live } => {
+                    bridge.log.patch(Vec::new())?;
                     if bridge.log.count != bridge.log.patched
                         || bridge.timed != bridge.activity.len()
                         || bridge.steps.len() != 0

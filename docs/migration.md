@@ -13,7 +13,7 @@
 | 01 输入 | reader 分块校验、定位、恢复。浏览器 zstd.wasm 解码 | 流、取消、Blob 原始长度校验、Gzip 和 Node 原生 Zstd | sdk、compression |
 | 02 元数据 | analysis 提取身份、模型、项目目录、继承关系和记录构成 | 输入身份与错误提示 | inspection、sdk |
 | 03 用量 | analysis/usage 对账、累计回退、可见输出与未分配差额 | 将步骤映射到旧字段 | differential、sdk |
-| 04 响应性能 | timeline/activity 和 timeline 关联回合、首响应、分位数、端到端速率 | 日期解析和显示 | timeline、inspection |
+| 04 响应性能 | timeline/calendar 解析含时区的标准时间，timeline/activity 和 timeline 关联回合、首响应、分位数、端到端速率 | 非标准格式、本地时间与显示 | timeline、inspection |
 | 05 步骤活动 | timeline/activity 裁剪并行区间，audit/tools 分配消息、推理条目和步骤工具 | 还原时间字符串和步骤引用 | timeline、audit |
 | 06 工具与进程 | audit/exec 识别直接字面量调用，静态展开复杂表达式并维护每个输入独立的辅助函数。timeline/activity 提取结果头和运行状态，配合 audit/results、audit/tools 关联续接、乱序结果、执行批次和预览 | Acorn 提供语法树，恢复对象引用 | audit、timeline |
 | 07 Shell | Tree-sitter WASM 生成语法树，audit/command 选择方言、分词、判断类别与子命令、识别管道和嵌套包装器、处理不完整脚本并生成摘要 | 加载语法、提取语法树范围和祖先 | audit、check-grammars.mjs |

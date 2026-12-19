@@ -31,7 +31,7 @@ export async function serveSdk(root, worker, html) {
     'timeline.js',
     'timeline-batch.js',
     'timeline-worker.js',
-    'tool-handles.js',
+    ...(existsSync(join(root, 'tool-handles.js')) ? ['tool-handles.js'] : []),
     'exec.js',
     'acorn.js',
     'archive.js',

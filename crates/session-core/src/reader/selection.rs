@@ -258,6 +258,30 @@ impl std::ops::Index<&str> for FieldValue {
 }
 
 impl FieldValue {
+    // Old private readers returned a JSON projection. Normalize that
+    // bounded vocabulary without retaining arbitrary input property names.
+    pub(super) fn projected(value: Value, scope: Scope) -> Self {
+        let Value::Object(object) = value else {
+            return Self::Scalar(value);
+        };
+        let mut fields = Fields::default();
+        for (key, child) in object {
+            let name = match key.as_str() {
+                "_numericTail" if child == true => "_numericTail",
+                "_truncated" if child == true => "_truncated",
+                "sessionId" => "sessionId",
+                "cellId" => "cellId",
+                _ => match scope.select(&key, Selection::Timeline) {
+                    Some(known) => known,
+                    None => continue,
+                },
+            };
+            let field = Self::projected(child, scope.child(name));
+            fields.insert(name, field);
+        }
+        Self::Object(fields)
+    }
+
     pub fn get(&self, key: &str) -> Option<&Self> {
         let Self::Object(fields) = self else {
             return None;

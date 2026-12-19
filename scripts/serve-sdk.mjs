@@ -13,7 +13,7 @@ export async function serveSdk(root, worker, html) {
   for (const file of [
     ...auditAssets,
     // A comparison build may predate the native detail journal.
-    ...['activity-analysis', 'file-evidence', 'process-tracker']
+    ...['activity-analysis', 'file-evidence', 'process-tracker', 'archive/preview']
       .map((name) => 'audit/' + name + '.js')
       .filter((file) => existsSync(join(root, file))),
     'index.js',

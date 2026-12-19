@@ -28,6 +28,7 @@ interface Binding {
   detail_body_v1?(len: number, first: number, last: number, seq: number, at: number): number
   audit_v1?: PageWriter
   exec_v1?: PageWriter
+  record_v1?(len: number, first: number, last: number, mode: number, seq: number, size: number): number
   timeline_v1?: PageWriter
   timeline_v2?: PageWriter
   message_page_v1?(len: number, last: number): number
@@ -261,13 +262,13 @@ export function bind(
   const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
   let sequence = 0
 
-  function readResult<T>(length: number): T | undefined {
+  function readResult<T>(length: number, raw = false): T | undefined {
     if (!length) return
     // Allocations may have grown memory and detached the previous view.
     const bytes = new Uint8Array(wasm.memory.buffer, wasm.output(), Math.abs(length))
     const text = decoder.decode(bytes)
     if (length < 0) throw new SessionError(text as ErrorCode)
-    return JSON.parse(text) as T
+    return (raw ? text : JSON.parse(text)) as T
   }
   function literalCalls(source: string) {
     if (
@@ -394,15 +395,38 @@ export function bind(
     if (json.length > 64 * 1024 ** 2) throw new SessionError('RESOURCE_LIMIT')
     return readResult<T>(writePages(json, entry)) as T
   }
-  function detailBody<T>(data: Uint8Array, sequence: number, at = NaN) {
-    if (!wasm.detail_body_v1) throw new SessionError('WASM_INIT')
-    for (let start = 0; start < data.length; start += capacity) {
+  // Binary entry points consume one page at a time. Empty bodies still
+  // have a final page (for example a damaged compaction row).
+  function binary<T>(data: Uint8Array, entry: PageWriter, raw = false) {
+    let start = 0
+    for (;;) {
       const page = data.subarray(start, start + capacity)
       new Uint8Array(wasm.memory.buffer, ptr, page.length).set(page)
       const last = start + page.length === data.length
-      const size = wasm.detail_body_v1(page.length, +(start === 0), +last, sequence, at)
-      if (last || size < 0) return readResult<T>(size)
+      const size = entry(page.length, +(start === 0), +last)
+      if (last || size < 0) return readResult<T>(size, raw)
+      start += page.length
     }
+  }
+  function detailBody<T>(data: Uint8Array, sequence: number, at = NaN) {
+    const entry = wasm.detail_body_v1
+    if (!entry) throw new SessionError('WASM_INIT')
+    return binary<T>(data, (len, first, last) => entry(len, first, last, sequence, at))
+  }
+  function record<T>(
+    op: 'scan' | 'process' | 'edit' | 'withoutMedia',
+    data: Uint8Array | string,
+    sequence = 0,
+    size = 0
+  ) {
+    const entry = wasm.record_v1
+    if (!entry) throw new SessionError('WASM_INIT')
+    const mode = { scan: 1, process: 2, edit: 3, withoutMedia: 4 }[op]
+    return binary<T>(
+      typeof data === 'string' ? encoder.encode(data) : data,
+      (len, first, last) => entry(len, first, last, mode, sequence, size),
+      op === 'edit'
+    ) as T
   }
   function searchField(line: number, text: string) {
     const entry = wasm.search_field_v1
@@ -465,15 +489,9 @@ export function bind(
     enableLiterals: wasm.enable_literals_v1,
     exec<T>(bytes: Uint8Array) {
       if (!wasm.exec_v1) throw new SessionError('WASM_INIT')
-      for (let offset = 0; offset < bytes.length; offset += capacity) {
-        const part = bytes.subarray(offset, offset + capacity)
-        new Uint8Array(wasm.memory.buffer, ptr, part.length).set(part)
-        const last = offset + part.length === bytes.length
-        const length = wasm.exec_v1(part.length, +(offset === 0), +last)
-        if (last || length < 0) return readResult<T>(length) as T
-      }
-      throw new SessionError('WASM_RUNTIME')
+      return binary<T>(bytes, wasm.exec_v1) as T
     },
+    record,
     fingerprint,
     feed,
     nextSteps,

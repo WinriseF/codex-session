@@ -1,5 +1,13 @@
 //! Streaming compaction decisions. Scope mirror queues and duplicate payloads
 //! to a single turn. Only compare exact JSON strings, never preview hashes.
+mod media;
+mod preview;
+mod rows;
+mod transform;
+pub use media::without_inline;
+pub use rows::{Projection, Scanner};
+pub use transform::{Options, Transform, edit, process};
+
 use super::trajectory::{Kind, Turns};
 use crate::{Error, checked_sum};
 use serde::{Deserialize, Serialize};

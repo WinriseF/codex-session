@@ -10,6 +10,7 @@
 - Move static exec expansion, lexical bindings, stored helpers and process alias detection into Rust. Acorn supplies syntax for scripts outside the literal subset. Keep custom decoding policies and UTF-16 ranges.
 - Project selected detail rows, interpret tool output, link trace events and assemble file evidence in Rust. Reuse the timeline instance and return linked objects in pages.
 - Select shell dialects, resolve nested command context, generate labels and recover incomplete scripts in Rust. Keep Tree-sitter language loading optional.
+- Scan and rewrite archive records in Rust using original numeric tokens and stable attachment indices. End bounded previews on complete Unicode characters.
 - Add opt-in local reconciliation and move synthetic parser regressions to the SDK.
 
 ## 0.2.0 · 2026-12-18

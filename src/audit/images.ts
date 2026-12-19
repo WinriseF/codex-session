@@ -1,11 +1,5 @@
 import { mediaText } from './core.js'
-import {
-  parseCompactionRecord,
-  recordPayload,
-  type CodexRecord,
-  type RecordEnvelope,
-  type ScanImages
-} from './record-utils.js'
+import { recordPayload, type CodexRecord, type ScanImages } from './record-utils.js'
 
 // All offsets are local to one source row. Display projections can drop
 // hidden images. Editing and rule accounting must preserve their ranges.
@@ -80,7 +74,7 @@ export function compactImages(
 export function projectImages(bytes: Uint8Array<ArrayBuffer>, decoder: TextDecoder, ranges?: number[]) {
   const images: ScanImages = new Map()
   const small = compactImages(bytes, decoder, images, ranges)
-  if (small !== undefined) return { record: parseCompactionRecord(small), images }
+  if (small !== undefined) return { small, images }
 }
 
 // Only complete unescaped ASCII URLs are projected. JSON.stringify leaves
@@ -96,34 +90,6 @@ export function withImages(source: Blob, json: string, images: ScanImages) {
   }
   parts.push(json.slice(cursor))
   return new Blob(parts)
-}
-
-/** @internal Only use this projection for rule accounting and previews. */
-export function parseScan(
-  bytes: Uint8Array<ArrayBuffer>,
-  decoder: TextDecoder,
-  row: RecordEnvelope,
-  kind: string,
-  sub: string | null,
-  ranges?: number[]
-) {
-  if (
-    ranges &&
-    bytes.length >= 65536 &&
-    (kind === 'compacted' || (kind === 'response_item' && (sub === 'message' || sub?.endsWith('_output'))))
-  ) {
-    const projected = projectImages(bytes, decoder, ranges)
-    if (projected) {
-      const { record, images } = projected
-      const p = recordPayload(record)
-      // Duplicate developer records and context fields require the full JSON.
-      if (p.type !== 'thread_settings_applied' && !(p.type === 'message' && p.role === 'developer')) {
-        row.scanImages = images
-        return record
-      }
-    }
-  }
-  return parseCompactionRecord(decoder.decode(bytes))
 }
 
 /** @internal Decode a Rust-validated row for a display projection. */

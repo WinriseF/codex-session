@@ -28,7 +28,7 @@ const modules = [
   'trajectory-reader',
   'trajectory',
   'types',
-  ...['export', 'gzip', 'preview', 'records', 'rules', 'scan', 'transform', 'validation'].map(
+  ...['export', 'gzip', 'records', 'rules', 'scan', 'transform', 'validation'].map(
     (name) => 'archive/' + name
   )
 ]

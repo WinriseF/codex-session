@@ -6,6 +6,7 @@ mod detail;
 mod exec;
 mod index;
 mod media;
+mod records;
 mod timeline;
 
 use codex_session_core::{Analyzer, Error, Inspector, Reader, Step, Summary};

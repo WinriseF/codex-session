@@ -34,6 +34,18 @@ pub(crate) fn number(n: f64) -> String {
     ryu_js::Buffer::new().format(n).to_owned()
 }
 
+pub(crate) fn quoted_len(s: &str) -> usize {
+    let mut n = s.len() + 2;
+    for b in s.bytes() {
+        n += match b {
+            b'"' | b'\\' | 8 | 9 | 10 | 12 | 13 => 1,
+            0..=31 => 5,
+            _ => 0,
+        };
+    }
+    n
+}
+
 pub(crate) fn array_index(key: &str) -> u32 {
     if key.is_empty()
         || key.len() > 10
@@ -163,6 +175,35 @@ impl<'s> Value<'s> {
             Self::Object(_) => "[object Object]".into(),
             Self::Array(a) => join(a, ","),
             _ => self.extract().into_owned(),
+        }
+    }
+    pub fn object_mut(&mut self) -> Option<&mut Fields<'s>> {
+        match self {
+            Self::Object(map) => Some(map),
+            _ => None,
+        }
+    }
+    // Byte count of compact, lossless JSON. Avoid allocating a serialized
+    // replacement history just to decide how many bytes it can remove.
+    pub fn exact_len(&self) -> usize {
+        match self {
+            Self::Missing => 0,
+            Self::Null | Self::Bool(true) => 4,
+            Self::Bool(false) => 5,
+            Self::Number(s) => s.len(),
+            Self::Text(s) => quoted_len(s),
+            Self::Array(a) => {
+                2 + a.len().saturating_sub(1) + a.iter().map(Self::exact_len).sum::<usize>()
+            }
+            Self::Object(map) => {
+                let mut len = 2;
+                for (key, value) in map {
+                    if !value.missing() {
+                        len += usize::from(len > 2) + quoted_len(key) + 1 + value.exact_len()
+                    }
+                }
+                len
+            }
         }
     }
     pub fn stringify(&self, pretty: bool, exact: bool) -> String {

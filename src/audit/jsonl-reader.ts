@@ -40,7 +40,8 @@ export async function visitJsonlFile(
   visit: (record: RecordEnvelope) => void,
   progress?: Progress,
   signal?: AbortSignal,
-  body?: (row: Header) => boolean
+  body?: (row: Header) => boolean,
+  project?: (header: Header, data: Uint8Array<ArrayBuffer>) => void
 ) {
   const headers = bind(await loadModule({}), {}, body ? 'headers' : 'compaction')
   const scheduler = createScheduler()
@@ -48,13 +49,13 @@ export async function visitJsonlFile(
     records = 0
   const sink = recordSink(
     (e) => {
-      if (!e.record) diagnosticCount++
+      if (e.parseError) diagnosticCount++
       visit(e)
       records++
     },
     512 * 1024 ** 2,
     body ?? (() => true),
-    body ? 'search' : 'scan'
+    project ?? 'search'
   )
   const notify = (bytesRead: number) => progress?.({ bytesRead, records, diagnostics: diagnosticCount })
   function feed(bytes?: Uint8Array): undefined {

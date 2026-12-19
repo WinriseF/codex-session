@@ -1398,3 +1398,35 @@ test('a metadata field beyond the timeline projection still scopes evidence to t
   assert.equal(a.result.fileAudit.reads[0].path, cwd + '/file.rs')
   assert.equal(a.result.fileAudit.reads[0].occurrences[0].sourceRef.line, 3)
 })
+
+test('archive previews stop before a split surrogate and edits retain the complete original', async () => {
+  const content = 'a'.repeat(319) + '🧩'
+  const file = new File([JSON.stringify(msg(content))], 'unicode.jsonl')
+  const scan = await scanSessionCompression(file)
+  assert.equal(scan.rows[0].detail, 'a'.repeat(319) + '…')
+  const out = await prepare(file, scan, { plan: new Map(), keep: new Map(), options: defaults })
+  assert.equal(out.blob, file)
+  assert.equal(JSON.parse(await out.blob.text()).payload.content[0].text, content)
+})
+
+test('record transformation keeps dictionary prototypes, attachment order and JSON metadata', () => {
+  const value = JSON.parse(
+    '{"type":"response_item","payload":{"type":"function_call_output","items":[{"__proto__":{"x":1},"image_url":"data:image/png;base64,YQ=="}],"output":"before data:audio/ogg;base64,Yg== end","password":"protected"}}'
+  )
+  const found = []
+  const result = processRecord(value, {
+    rules: ['redact', 'inline-media'],
+    keep: [0],
+    previewIndex: 0,
+    collect: (v) => found.push(v)
+  })
+  assert.equal(Object.getPrototypeOf(result.next), Object.prototype)
+  assert.equal(Object.getPrototypeOf(result.next.items[0]), null)
+  assert.equal(result.next.items[0].__proto__.x, 1)
+  assert.deepEqual(found, ['data:image/png;base64,YQ==', 'data:audio/ogg;base64,Yg=='])
+  assert.equal(result.preview, found[0])
+  assert.equal(result.next.items[0].image_url, found[0])
+  assert.equal(result.next.password, '[已隐藏]')
+  assert.equal(value.payload.password, 'protected')
+  assert.match(result.next.output, /before .*已裁剪.* end/)
+})

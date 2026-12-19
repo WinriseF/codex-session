@@ -1,7 +1,7 @@
 import { limit } from '../wasm.js'
 import { SessionError, type IndexRecord } from '../types.js'
 import type { RecordEnvelope } from './record-utils.js'
-import { parseBody, parseScan } from './images.js'
+import { parseBody } from './images.js'
 
 // Browser Web IDL may reject resizable views in TextDecoder and Blob.
 // Copy only a requested record in that case, never a skipped history.
@@ -25,7 +25,7 @@ export function recordSink(
   visit: (row: RecordEnvelope) => void,
   maxRecordBytes: number,
   wanted: (header: Header) => boolean,
-  mode: 'search' | 'scan' | ((row: Header, bytes: Uint8Array<ArrayBuffer>) => void)
+  mode: 'search' | ((row: Header, bytes: Uint8Array<ArrayBuffer>) => void)
 ) {
   const max = limit(maxRecordBytes, 512 * 1024 ** 2)
   const decoder = new TextDecoder('utf-8', { fatal: true })
@@ -90,11 +90,7 @@ export function recordSink(
         }
         const view = direct ? (bytes as Uint8Array<ArrayBuffer>) : fixed(bytes)
         if (typeof mode === 'function') mode(row, view)
-        else
-          e.record =
-            mode === 'scan'
-              ? parseScan(view, decoder, e, type, payloadType, row.mediaRanges)
-              : parseBody(view, decoder, type, payloadType)
+        else e.record = parseBody(view, decoder, type, payloadType)
       }
       visit(e)
     }

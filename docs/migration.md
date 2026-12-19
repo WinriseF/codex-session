@@ -24,7 +24,7 @@
 | 12 文件存储 | database 与 timeline 分桶、P50/P95、大文件、前五/前十占用及七种排序 | 提供物理大小、选择筛选条件 | database、timeline |
 | 13 费用 | audit/pricing 匹配别名与上下文分档，按项目、日期与模型汇总步骤及费用 | 使用方传入价格，SDK 验证输入 | audit |
 | 14 媒体与原件归档 | media 和 media/archive 校验 Base64、提供可移植哈希、计算重复距离、跨文件复用、清单与还原校验。独立的 session-images 计算图片特征并校验 WebP 副本 | Node 默认以原生 SHA-256 增量计算摘要，按范围组装 Blob 并校对整文件摘要 | archive、images |
-| 15 精简副本 | session-wasm 计算输入指纹，audit/archive 配对、判断规则、累计候选字节、生成预设、核对工具拓扑与空间分布 | 核对源版本、保留选择和数字原文、改写、对照正文、导出 JSONL 或 Markdown | audit |
+| 15 精简副本 | session-wasm 计算输入指纹，audit/archive 提取预览和附件、配对、累计候选字节、处理脱敏和裁剪、保留原始数字、核对工具拓扑与空间分布 | 核对源版本、应用选择、对照正文、组装 JSONL 或 Markdown | audit |
 
 `npm run verify` 同时运行上述 SDK 测试、语法树对照、大流和安装包检查。安装包的 Worker 使用独立的时间线与详情搜索实例。多会话列表无需建立全文索引，搜索结束后应释放单独的索引。
 

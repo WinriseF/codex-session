@@ -29,8 +29,7 @@ enum Command {
     FinishSearch,
     Pricing(pricing::Pricing),
     Grouping(pricing::Grouping),
-    Compaction(u64, Vec<archive::Record>),
-    RuleStats,
+    Records(super::records::Control),
     Catalog,
     Preset(bool, Vec<(u32, Vec<archive::Rule>)>),
     Links(Vec<archive::Link>, Vec<archive::Link>),
@@ -52,7 +51,7 @@ enum Command {
 #[derive(Default)]
 struct State {
     search: Option<Search>,
-    scan: archive::Scan,
+    records: super::records::Records,
     shell: command::shell::Job,
     dialects: command::dialect::Plan,
     pending: Vec<u8>,
@@ -91,12 +90,9 @@ pub extern "C" fn audit_v1(len: usize, first: bool, last: bool) -> i32 {
                 }
                 Command::Grouping(g) => write_json(out, &g.group()?),
                 Command::Pricing(p) => write_json(out, &p.estimate()),
-                Command::RuleStats => write_json(out, state.scan.stats()),
+                Command::Records(cmd) => state.records.control(cmd, out)?,
                 Command::Catalog => write_json(out, &archive::catalog()),
                 Command::Preset(deep, rows) => write_json(out, &archive::preset(deep, rows)),
-                Command::Compaction(threshold, rows) => {
-                    write_json(out, &state.scan.push(threshold, rows)?)
-                }
                 Command::Links(a, b) => write_json(out, &archive::compare_links(a, b)),
                 Command::Breakdown(size, rows) => write_json(out, &archive::breakdown(size, rows)?),
                 Command::Detail(cmd) => super::detail::command(&mut bridge.detail, cmd, out)?,
@@ -142,6 +138,34 @@ pub extern "C" fn search_field_v1(len: usize, line: f64, last: bool) -> i32 {
                 .as_mut()
                 .ok_or(Error::Limit)?
                 .push(line as u64, bytes, last)
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn record_v1(
+    len: usize,
+    first: bool,
+    last: bool,
+    mode: u32,
+    seq: u32,
+    size: u32,
+) -> i32 {
+    respond(|b| {
+        STATE.with_borrow_mut(|state| {
+            let part = b.input.get(..len).ok_or(Error::Limit)?;
+            let records = &mut state.records;
+            let data;
+            let bytes = if first && last {
+                part
+            } else {
+                let Some(message) = records.accept(part, first, last)? else {
+                    return Ok(());
+                };
+                data = message;
+                data.as_slice()
+            };
+            records.record(bytes, mode, seq, u64::from(size), &mut b.output)
         })
     })
 }

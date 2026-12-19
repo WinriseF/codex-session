@@ -210,7 +210,7 @@ export type DetailJob = {
   connect(engine: ReturnType<typeof bind>): void
   completed?: ReturnType<typeof bind>
 }
-export type DetailPage = (data: Uint8Array | undefined, rows: DetailRow[]) => void
+type DetailPage = (data: Uint8Array | undefined, rows: DetailRow[]) => void
 export function bind(
   module: WebAssembly.Module,
   options: Options,

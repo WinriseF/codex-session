@@ -1,4 +1,5 @@
 // Adapted from the MIT reference. See vendor/README.md.
+import { auditTask, smallCommand } from './core.js'
 import type { CommandCategory, ShellDialect } from './types.js'
 
 export type CommandToken = {
@@ -8,13 +9,10 @@ export type CommandToken = {
   dynamic: boolean
 }
 
-import { auditTask, smallCommand } from './core.js'
 type Flags = {
   category: CommandCategory
   read: boolean
   search: boolean
-  visibility: 'show' | 'hide' | 'category'
-  simple: boolean
 }
 const cache = new Map<string, Flags>()
 function flags(name: string) {

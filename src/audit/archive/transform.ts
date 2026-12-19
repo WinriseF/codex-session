@@ -54,7 +54,7 @@ export function processRecord(
 }
 
 /** @internal Byte ranges still belong to the immutable source Blob. */
-export function imageMetadata(images?: ScanImages) {
+function imageMetadata(images?: ScanImages) {
   return images && Array.from(images.values(), (v) => [v.type, v.bytes])
 }
 

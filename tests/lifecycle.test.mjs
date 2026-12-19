@@ -1,7 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { setImmediate as tick } from 'node:timers/promises'
-import { createEngine } from '../dist/index.js'
+import { createEngine, decodeInput, indexedRecords } from '../dist/index.js'
+import {
+  conversationPages,
+  createTraceReader,
+  extractEvent,
+  searchTools,
+  searchTrace
+} from '../dist/audit/index.js'
 
 const row = new TextEncoder().encode('{"type":"event_msg"}\n')
 
@@ -100,5 +107,89 @@ test('empty chunks still allow a timer to cancel a producer', async () => {
     await assert.rejects(engine.summarize(empty(), { signal: ctrl.signal }), { code: 'ABORTED' })
   } finally {
     clearTimeout(timer)
+  }
+})
+
+test('producer failures stay private and distinct from invalid compressed data', async () => {
+  const failed = { name: 'SessionError', code: 'INPUT_READ', message: 'INPUT_READ' }
+  const bad = {
+    [Symbol.asyncIterator]() {
+      return this
+    },
+    async next() {
+      throw new Error('private contents')
+    },
+    return() {
+      return new Promise(() => {})
+    }
+  }
+  for (const compression of ['none', 'gzip', 'zstd'])
+    await assert.rejects(Array.fromAsync(decodeInput({ input: bad, compression })), failed)
+  await assert.rejects(searchTools(bad, 'x'), failed)
+  await assert.rejects(searchTrace(bad, 'x'), failed)
+  await assert.rejects(Array.fromAsync(conversationPages(bad)), failed)
+  await assert.rejects(extractEvent(bad, { refs: [{ line: 1, byteStart: 0, byteEnd: 1 }] }), failed)
+  const broken = new Blob([row])
+  broken.stream = () => {
+    throw new Error('private path')
+  }
+  await assert.rejects(Array.fromAsync(decodeInput(broken)), failed)
+  async function* wrongType() {
+    yield 'private contents'
+  }
+  await assert.rejects(Array.fromAsync(conversationPages(wrongType())), failed)
+})
+
+test('a failed indexed read neither exposes a JSON excerpt nor poisons retries', async () => {
+  const file = new Blob([row])
+  const [record] = await Array.fromAsync(indexedRecords(file))
+  const failed = { code: 'INPUT_READ', message: 'INPUT_READ' }
+  file.slice = () => new Blob([row.subarray(0, -1)])
+  await assert.rejects(record.read(), failed)
+  file.slice = () => new Blob(['secret'.padEnd(row.length)])
+  await assert.rejects(record.read(), failed)
+  file.slice = () => ({ size: row.length, arrayBuffer: async () => new ArrayBuffer(1) })
+  await assert.rejects(record.read(), failed)
+  delete file.slice
+  assert.deepEqual(await record.read(), { type: 'event_msg' })
+})
+
+test('cancelling a pending query releases only its wait on the shared trace index', async () => {
+  const data = Buffer.from('{"type":"event_msg","payload":{"type":"user_message","message":"visible"}}')
+  const file = new File([data], 'trace.jsonl')
+  let finish
+  const stream = new ReadableStream({
+    start(controller) {
+      finish = () => {
+        controller.enqueue(data)
+        controller.close()
+      }
+    }
+  })
+  let reads = 0
+  file.stream = () => {
+    reads++
+    return stream
+  }
+  const reader = createTraceReader(file)
+  const cancel = new AbortController()
+  const abandoned = reader.search('first', cancel.signal)
+  const remaining = reader.search('visible')
+  try {
+    await tick()
+    assert.ok(stream.locked)
+    cancel.abort()
+    await assert.rejects(Promise.race([abandoned, tick()]), { name: 'AbortError' })
+    assert.ok(stream.locked)
+  } finally {
+    finish()
+  }
+  try {
+    assert.deepEqual(await remaining, [1])
+    assert.deepEqual(await reader.search('missing'), [])
+    assert.equal(reads, 1)
+    assert.equal(stream.locked, false)
+  } finally {
+    reader.dispose()
   }
 })

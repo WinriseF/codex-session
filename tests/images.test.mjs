@@ -109,6 +109,10 @@ test('only the selected image range is needed, including escaped slashes', async
   assert.deepEqual(await analyzeInlineImage(blob, ref), await analyzeImage(png))
   await assert.rejects(analyzeInlineImage(blob, { ...ref, binaryBytes: 0 }), { code: 'INVALID_IMAGE' })
   assert.equal(await blob.slice(3).text(), line + '\r\n')
+  blob.slice = () => {
+    throw new Error('private path')
+  }
+  await assert.rejects(analyzeInlineImage(blob, ref), { code: 'INPUT_READ', message: 'INPUT_READ' })
 })
 test('reject malformed, oversized and aborted inputs', async () => {
   for (const input of [

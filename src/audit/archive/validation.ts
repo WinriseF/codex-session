@@ -1,5 +1,6 @@
 // Adapted from the MIT reference. See vendor/README.md.
 import { auditEngine } from '../core.js'
+import { readBytes, readRange, sliceOf } from '../../input.js'
 import type { CachedEdit, Edits } from './export.js'
 import { estimateApiCost, type PriceCatalog } from '../api-cost.js'
 import type { SourceRef, SessionParseResult, SessionCompressionRecord as Entry } from '../types.js'
@@ -30,10 +31,7 @@ export async function compareAudit(
     return [a.length, b.length, i === a.length && i === b.length ? null : i]
   }
   const text = async (file: File, ref: SourceRef) =>
-    reader.record<string>(
-      'message',
-      new Uint8Array(await file.slice(ref.byteStart, ref.byteEnd).arrayBuffer())
-    )
+    reader.record<string>('message', await readRange(file, ref))
   const messages = await bodies(
     (r) => r.trajectory.filter((e) => e.kind === 'user' || e.kind === 'assistant'),
     async (a, b) =>
@@ -47,10 +45,19 @@ export async function compareAudit(
     async (a, b) => {
       const src = a.sourceRefs[0],
         dest = b.sourceRefs[0]
-      return (
-        (await source.slice(src.byteStart, src.byteEnd).text()) ===
-        (await output.slice(dest.byteStart, dest.byteEnd).text())
-      )
+      const left = sliceOf(source, src)
+      const right = sliceOf(output, dest)
+      if (left.size !== right.size) return false
+      // Inline attachments can make a single call hundreds of MiB.
+      const page = 1024 ** 2
+      for (let start = 0; start < left.size; start += page) {
+        signal?.throwIfAborted()
+        const range = { byteStart: start, byteEnd: Math.min(start + page, left.size) }
+        const l = left.size <= page ? await readBytes(left) : await readRange(left, range)
+        const r = right.size <= page ? await readBytes(right) : await readRange(right, range)
+        for (let j = 0; j < l.length; j++) if (l[j] !== r[j]) return false
+      }
+      return true
     }
   )
   function pages(group: string, read: (r: SessionParseResult) => unknown[]) {
@@ -106,14 +113,11 @@ export async function compareMedia(
     reader.audit({
       records: { options: { rules: edits.plan.get(row.sequence), keep: edits.keep.get(row.sequence) } }
     })
-    reader.record(
-      'retained',
-      new Uint8Array(await source.slice(row.ref.byteStart, row.ref.byteEnd).arrayBuffer())
-    )
+    reader.record('retained', await readRange(source, row.ref))
     signal.throwIfAborted()
     const count = reader.record<number | null>(
       'compareMedia',
-      edit.body ? new Uint8Array(await edit.body.arrayBuffer()) : new Uint8Array()
+      edit.body ? await readBytes(edit.body) : new Uint8Array()
     )
     signal.throwIfAborted()
     if (count === null) throw new Error('第 ' + row.line + ' 行的附件与保留计划不一致，已停止导出')

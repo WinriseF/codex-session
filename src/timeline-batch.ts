@@ -1,7 +1,7 @@
 // One resident writer and at most one helper. No raw timeline events cross threads.
 import { describe } from './compression.js'
 import { key } from './database.js'
-import { check, combineSignals } from './input.js'
+import { check, combineSignals, readRange } from './input.js'
 import { limits, limit } from './wasm.js'
 import { SessionError, type EncodedInput, type ErrorCode, type ManyOptions, type Summary } from './types.js'
 import {
@@ -80,10 +80,9 @@ function fileStream(blob: Blob, signal: AbortSignal) {
         check(signal)
         const end = Math.min(offset + 512 * 1024, blob.size)
         if (end > offset) {
-          const data = await blob.slice(offset, end).arrayBuffer()
+          const data = await readRange(blob, { byteStart: offset, byteEnd: end })
           check(signal)
-          if (data.byteLength !== end - offset) throw new SessionError('INPUT_READ')
-          controller.enqueue(new Uint8Array(data))
+          controller.enqueue(data)
           offset = end
         }
         if (offset === blob.size) controller.close()

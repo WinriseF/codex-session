@@ -1,5 +1,6 @@
 import type { SourceRef, TraceEvent } from './types.js'
-import { decodeInput, SessionError } from '../index.js'
+import { combineSignals, decodeInput, readChunks, readRange, sliceOf, waitFor } from '../input.js'
+import { SessionError } from '../types.js'
 import { auditTask } from './core.js'
 import { describe } from '../compression.js'
 import { analyzeDetail } from './index.js'
@@ -9,11 +10,9 @@ import { searchTrace, inspectTrace, createTraceIndex, type TraceIndex } from './
 export async function* commandInput(file: File, refs: SourceRef[]) {
   const chunkSize = 1024 * 1024
   for (let i = 0; i < refs.length; i += 64) {
-    const batch = new Blob(
-      refs.slice(i, i + 64).flatMap((ref) => [file.slice(ref.byteStart, ref.byteEnd), '\n'])
-    )
+    const batch = new Blob(refs.slice(i, i + 64).flatMap((ref) => [sliceOf(file, ref), '\n']))
     for (let start = 0; start < batch.size; start += chunkSize) {
-      yield new Uint8Array(await batch.slice(start, start + chunkSize).arrayBuffer())
+      yield await readRange(batch, { byteStart: start, byteEnd: Math.min(start + chunkSize, batch.size) })
     }
   }
 }
@@ -33,7 +32,7 @@ export async function extractEvent(
   let offset = 0,
     i = 0
   if (plan.size)
-    for await (const chunk of chunks) {
+    for await (const chunk of readChunks(chunks)) {
       const limit = offset + chunk.length
       while (i < plan.spans.length) {
         const [start, end] = plan.spans[i]
@@ -91,7 +90,7 @@ export function createTraceReader(file: File, options: { maxBytes?: number } = {
   const life = new AbortController()
   return {
     async search(query: string, cancel?: AbortSignal) {
-      const signal = cancel ? AbortSignal.any([life.signal, cancel]) : life.signal
+      const signal = combineSignals(life.signal, cancel)
       signal.throwIfAborted()
       if (describe(file).compression !== 'none') return searchTrace(file, query, signal)
       index ??= createTraceIndex(file, { ...options, signal: life.signal }).catch((error) => {
@@ -101,7 +100,9 @@ export function createTraceReader(file: File, options: { maxBytes?: number } = {
         }
         return undefined
       })
-      const resident = await index
+      // The index belongs to the reader. Abandon only this caller's wait.
+      const pending = index
+      const resident = await (cancel ? waitFor(() => pending, signal) : pending)
       signal.throwIfAborted()
       if (!resident) return searchTrace(file, query, signal)
       const lines: number[] = []

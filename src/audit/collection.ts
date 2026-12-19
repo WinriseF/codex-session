@@ -41,7 +41,7 @@ export type SessionCollectionFilters = {
   projectKey?: string
   model?: string
 }
-export type Timeline = Awaited<ReturnType<typeof createTimeline>>
+type Timeline = Awaited<ReturnType<typeof createTimeline>>
 export const emptyCoverage: ParseCoverage = {
   opaqueExecs: 0,
   partialExecs: 0,
@@ -169,7 +169,7 @@ export function collectionQuery(db: Timeline, index: UsageIndex) {
   }
 }
 export type Bucket = Totals & { model: string; project: string; day?: string }
-export const empty = (): Totals => ({
+const empty = (): Totals => ({
   steps: 0,
   tokens: 0,
   input: 0,

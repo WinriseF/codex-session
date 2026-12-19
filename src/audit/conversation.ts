@@ -1,4 +1,5 @@
 import { bind, loadModule } from '../wasm.js'
+import { readChunks } from '../input.js'
 
 import type { ConversationPage } from '../contracts.js'
 export type { ConversationMessage, ConversationPage } from '../contracts.js'
@@ -13,7 +14,7 @@ export async function* conversationPages(
     throw new RangeError('Invalid page limits')
   const reader = bind(await loadModule({}), {}, 'database')
   reader.audit({ conversation: [pageBytes, pageSize] })
-  for await (const chunk of chunks) {
+  for await (const chunk of readChunks(chunks)) {
     for (let start = 0; start < chunk.length;) {
       const part = chunk.subarray(start, start + reader.capacity)
       const result = reader.conversation(part)

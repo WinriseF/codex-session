@@ -2,7 +2,7 @@ import type * as Native from './contracts.js'
 // CSAR1 stores immutable byte ranges. No entry name is used as a path.
 // Hashes detect corruption. They do not authenticate an untrusted producer.
 import { bind, loadModule, limit } from './wasm.js'
-import { check, createScheduler, pump } from './input.js'
+import { check, createScheduler, inputError, pump, readRange, sliceOf } from './input.js'
 import { SessionError, type WasmSource } from './types.js'
 
 interface Options {
@@ -94,8 +94,7 @@ async function scanner(options: Options) {
       if (!result) throw new SessionError('WASM_RUNTIME')
       return result
     } catch (e) {
-      if (e instanceof SessionError) throw e
-      throw new SessionError(e instanceof WebAssembly.RuntimeError ? 'WASM_RUNTIME' : 'INPUT_READ')
+      throw inputError(e)
     }
   }
   return { scan, archive: engine.archive }
@@ -120,7 +119,7 @@ export async function createArchive(inputs: readonly ArchiveSource[], options: O
     if (typeof id !== 'string' || !id.length || id.length > 4096 || /[\uD800-\uDFFF]/u.test(id)) invalid()
     archive({ add: id })
     const ranges = await scan<[number, number][]>(blob, 'archive')
-    for (const [from, to] of ranges) parts.push(blob.slice(from, to))
+    for (const [from, to] of ranges) parts.push(sliceOf(blob, { byteStart: from, byteEnd: to }))
   }
   const { prefix, ...stats } = archive<Package>('finish')
   const blob = new Blob([prefix, ...parts], { type: 'application/octet-stream' })
@@ -136,12 +135,13 @@ export async function restoreArchive(
   const { scan, archive: command } = await scanner(options)
   if (options.signal) check(options.signal)
   const headerSize = MAGIC.length + 8 + 64
-  const header = await archive.slice(0, headerSize).text()
+  if (archive.size < headerSize) invalid()
+  const header = new TextDecoder().decode(await readRange(archive, { byteStart: 0, byteEnd: headerSize }))
   if (!header.startsWith(MAGIC) || !/^[0-9a-f]{72}$/.test(header.slice(MAGIC.length))) invalid()
   const size = Number.parseInt(header.slice(MAGIC.length, MAGIC.length + 8), 16)
   if (size > MAX_MANIFEST || size + headerSize > archive.size) invalid()
   const payloadStart = headerSize + size
-  const data = await archive.slice(headerSize, payloadStart).arrayBuffer()
+  const data = await readRange(archive, { byteStart: headerSize, byteEnd: payloadStart })
   let raw: string
   try {
     raw = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data)
@@ -155,7 +155,7 @@ export async function restoreArchive(
   const parts = plan.lengths.map((length) => {
     const start = offset
     offset += length
-    return archive.slice(start, offset)
+    return sliceOf(archive, { byteStart: start, byteEnd: offset })
   })
   const restored: ArchiveSource[] = []
   for (const file of plan.files) {

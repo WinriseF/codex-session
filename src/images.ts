@@ -1,5 +1,6 @@
 // Optional pixel path. Nothing in the archive reader loads or invokes it.
 import { SessionError, type WasmSource } from './types.js'
+import { check, readRange } from './input.js'
 import { limit, moduleLoader } from './wasm.js'
 import type { ImageOccurrence } from './archive.js'
 
@@ -24,9 +25,6 @@ export type PixelReport = ImageSignature & { webp?: Uint8Array<ArrayBuffer>; sav
 
 function invalid(): never {
   throw new SessionError('INVALID_IMAGE')
-}
-function check(signal?: AbortSignal) {
-  if (signal?.aborted) throw new SessionError('ABORTED')
 }
 
 /** Static PNG, JPEG or WebP bytes or straight-alpha 8-bit RGBA. The optional copy is verified
@@ -85,7 +83,7 @@ export async function analyzeInlineImage(blob: Blob, image: ImageOccurrence, opt
   if (end <= start) invalid()
   limit(end - start, 2 * Math.ceil(maxInput / 3) * 4 + 128)
   limit(image.binaryBytes, maxInput)
-  const url = (await blob.slice(start, end).text()).replaceAll('\\/', '/')
+  const url = new TextDecoder().decode(await readRange(blob, image)).replaceAll('\\/', '/')
   check(options.signal)
   const comma = url.indexOf(',')
   if (

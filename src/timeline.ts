@@ -9,7 +9,7 @@ export type {
 } from './timeline-batch.js'
 import { filter as baseFilter, key, page } from './database.js'
 import { bind, limit, loadModule, type DetailJob } from './wasm.js'
-import { check, combineSignals, createScheduler, pump } from './input.js'
+import { check, combineSignals, createScheduler, inputError, pump } from './input.js'
 import {
   SessionError,
   type Input,
@@ -362,8 +362,7 @@ export async function openTimeline(options: TimelineOptions, detail?: DetailJob)
           return answer
         } catch (e) {
           release()
-          if (e instanceof SessionError) throw e
-          throw new SessionError(e instanceof WebAssembly.RuntimeError ? 'WASM_RUNTIME' : 'INPUT_READ')
+          throw inputError(e)
         } finally {
           if (live) writing = false
           active = false

@@ -5,7 +5,7 @@ import { auditTask } from './core.js'
 import type { ProcessRun, ShellAnalysis, ShellDialect } from './types.js'
 
 type ParserDialect = Exclude<ShellDialect, 'generic'>
-export const SHELL_WASM_PATH = new URL('./', import.meta.url).href
+const SHELL_WASM_PATH = new URL('./', import.meta.url).href
 
 const GRAMMAR_FILES: Record<ParserDialect, string> = {
   powershell: 'tree-sitter-pwsh.wasm',

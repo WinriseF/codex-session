@@ -4,6 +4,8 @@
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
     "declaration": true,
     "stripInternal": true,
     "lib": ["ES2023", "ES2024.ArrayBuffer", "DOM"],

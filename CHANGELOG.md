@@ -23,6 +23,7 @@
 - Add a workspace-only native Rust adapter for bounded JSONL, Gzip and Zstd streams with progress, cancellation, summaries and timeline evidence. Share the same event log as the browser reader.
 - The native `scripts` feature supports complex exec evidence using Oxc and the shared static interpreter. Expose a native paged detail reader with source references, resolved helper arguments and file evidence. The optional native `shell` feature uses pinned Tree-sitter grammars. Both runtimes use the same Rust batch planner, file evidence and diagnostics.
 - Add opt-in local reconciliation and move synthetic parser regressions to the SDK.
+- Report source read failures without exposing provider messages. Validate referenced byte ranges, compare retained tool calls in bounded pages and keep inspection previews on Unicode boundaries. Allow one trace query to stop waiting for a shared index independently.
 
 ## 0.2.0 · 2026-12-18
 

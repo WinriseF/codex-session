@@ -1,6 +1,7 @@
 import type { ArchiveExport } from '../../contracts.js'
 // Adapted from the MIT reference. See vendor/README.md.
 import { SessionError } from '../../types.js'
+import { readBytes, readRange, sliceOf } from '../../input.js'
 import { assertSource } from '../jsonl-reader.js'
 import { projectImages, withImages } from '../images.js'
 import type {
@@ -19,7 +20,7 @@ export type Edits = { plan: Plan; options: OutputOptions; keep: Map<number, numb
 export type CachedEdit = { key: string; body: Blob | null }
 export type Prepared = { blob: Blob; report: SessionCompressionReport; sizes: Map<number, number> }
 export async function readRow(file: Blob, row: Entry) {
-  return file.slice(row.ref.byteStart, row.ref.byteEnd).text()
+  return decoder.decode(await readRange(file, row.ref))
 }
 
 const decoder = new TextDecoder()
@@ -36,9 +37,12 @@ async function editedBody(
   const range = !keep?.length && selected.includes('compaction-history') && historyRange(file, row)
   const { byteStart, byteEnd } = row.ref
   const source = range
-    ? new Blob([file.slice(byteStart, range[0]), file.slice(range[1], byteEnd)])
-    : file.slice(byteStart, byteEnd)
-  const bytes = new Uint8Array(await source.arrayBuffer())
+    ? new Blob([
+        sliceOf(file, { byteStart, byteEnd: range[0] }),
+        sliceOf(file, { byteStart: range[1], byteEnd })
+      ])
+    : sliceOf(file, row.ref)
+  const bytes = await readBytes(source)
   signal?.throwIfAborted()
   const projected = row.mediaBytes >= 65536 ? projectImages(bytes, decoder) : undefined
   const images = projected?.images
@@ -62,10 +66,9 @@ export async function prepare(
   const { plan, keep } = edits
   const options = { ...edits.options }
   const first = scan.rows[0]
-  const bom =
-    !!first &&
-    first.ref.byteStart >= 3 &&
-    new Uint8Array(await file.slice(0, 3).arrayBuffer()).join(',') === '239,187,191'
+  const prefix =
+    first && first.ref.byteStart >= 3 ? await readRange(file, { byteStart: 0, byteEnd: 3 }) : undefined
+  const bom = prefix?.[0] === 0xef && prefix[1] === 0xbb && prefix[2] === 0xbf
   const run = auditEngine().audit
   run({
     records: {
@@ -119,9 +122,9 @@ export async function prepare(
   }
   signal?.throwIfAborted()
   const { manifest, parts, report } = run<ArchiveExport>({ records: { commit: [...sizes] } })
-  const slices: BlobPart[] = bom ? [file.slice(0, 3), manifest] : [manifest]
+  const slices: BlobPart[] = bom ? [prefix, manifest] : [manifest]
   for (const [start, end, seq] of parts) {
-    if (start < end) slices.push(file.slice(start, end))
+    if (start < end) slices.push(sliceOf(file, { byteStart: start, byteEnd: end }))
     if (seq) slices.push(staged.get(seq)!.body!)
   }
   const blob = manifest ? new Blob(slices, { type: 'application/x-ndjson;charset=utf-8' }) : file
@@ -140,10 +143,7 @@ export async function conversation(file: File, events: TraceEvent[], signal?: Ab
     signal?.throwIfAborted()
     if (event.kind !== 'assistant' && event.kind !== 'user') continue
     const ref = event.refs[0]
-    const text = reader.record<string>(
-      'markdown',
-      new Uint8Array(await file.slice(ref.byteStart, ref.byteEnd).arrayBuffer())
-    )
+    const text = reader.record<string>('markdown', await readRange(file, ref))
     if (event.turn !== turn) {
       turn = event.turn
       parts.push('\n## Turn ' + turn + '\n')

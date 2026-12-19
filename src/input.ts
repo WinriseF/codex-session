@@ -2,11 +2,10 @@ import { limit, type bind } from './wasm.js'
 import { decode, describe } from './compression.js'
 import { SessionError, type Input, type RawInput } from './types.js'
 
-// Cancel pending reads even when upstream stops producing chunks. A rejected
-// iterator.return() on an abandoned producer must not hide the original error.
-function next<T>(read: () => Promise<T>, signal: AbortSignal): Promise<T> {
+// Stop waiting even when a producer stalls. A shared operation may outlive this caller.
+export function waitFor<T>(read: () => Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
-    const stop = () => reject(new SessionError('ABORTED'))
+    const stop = () => reject(signal.reason)
     if (signal.aborted) return stop()
     signal.addEventListener('abort', stop, { once: true })
     Promise.resolve()
@@ -27,31 +26,79 @@ function byteReader(source: ReadableStream<Uint8Array>) {
   }
 }
 
-async function* chunks(input: RawInput, signal: AbortSignal, reuse = false): AsyncGenerator<Uint8Array> {
-  if (input instanceof Uint8Array) {
-    yield input
-    return
+// Never surface raw reader errors, which may contain a path or private bytes.
+// Preserve SDK failure codes across compression and the public streaming APIs.
+export function inputError(error: unknown) {
+  if (error instanceof SessionError) return error
+  return new SessionError(error instanceof WebAssembly.RuntimeError ? 'WASM_RUNTIME' : 'INPUT_READ')
+}
+
+type ByteRange = { byteStart: number; byteEnd: number }
+
+// Blob.slice silently clamps invalid bounds. A source reference must
+// retrieve exactly the bytes recorded during indexing, including on disk.
+export function sliceOf(blob: Blob, range: ByteRange) {
+  try {
+    const { byteStart, byteEnd } = range
+    if (
+      !Number.isSafeInteger(byteStart) ||
+      !Number.isSafeInteger(byteEnd) ||
+      byteStart < 0 ||
+      byteEnd < byteStart ||
+      byteEnd > blob.size
+    )
+      throw new SessionError('INPUT_READ')
+    const slice = blob.slice(byteStart, byteEnd)
+    if (slice.size !== byteEnd - byteStart) throw new SessionError('INPUT_READ')
+    return slice
+  } catch (error) {
+    throw inputError(error)
   }
-  // Check the physical bytes at their source, before any decompression.
-  // A truncated stream can still end on a perfectly valid JSONL boundary.
-  let remaining = input instanceof Blob ? input.size : undefined
-  const source = input instanceof Blob ? input.stream() : input
-  const byob =
-    reuse && remaining !== undefined && remaining >= 1024 ** 2 && 'getReader' in source
-      ? byteReader(source)
-      : undefined
-  const reader = !byob && 'getReader' in source ? source.getReader() : undefined
-  const iterator =
-    !byob && !reader && Symbol.asyncIterator in source ? source[Symbol.asyncIterator]() : undefined
-  if (!byob && !reader && !iterator) throw new SessionError('INPUT_READ')
-  let buffer = byob ? new Uint8Array(1024 ** 2) : undefined
+}
+
+export async function readRange(blob: Blob, range: ByteRange) {
+  return readBytes(sliceOf(blob, range))
+}
+
+export async function readBytes(part: Blob) {
+  try {
+    const bytes = new Uint8Array(await part.arrayBuffer())
+    if (bytes.byteLength !== part.size) throw new SessionError('INPUT_READ')
+    return bytes
+  } catch (error) {
+    throw inputError(error)
+  }
+}
+
+/** @internal Only borrow a page until the next read. */
+export async function* readChunks(
+  input: RawInput | Iterable<Uint8Array>,
+  signal?: AbortSignal,
+  reuse = false
+): AsyncGenerator<Uint8Array> {
+  let byob: ReadableStreamBYOBReader | undefined
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+  let iterator: AsyncIterator<Uint8Array> | Iterator<Uint8Array> | undefined
   let complete = false
   try {
+    if (input instanceof Uint8Array) {
+      yield input
+      return
+    }
+    // An apparently valid JSONL prefix can still be a truncated Blob.
+    let remaining = input instanceof Blob ? input.size : undefined
+    const source = input instanceof Blob ? input.stream() : input
+    if ('getReader' in source) {
+      if (reuse && remaining !== undefined && remaining >= 1024 ** 2) byob = byteReader(source)
+      if (!byob) reader = source.getReader()
+    } else {
+      iterator = Symbol.asyncIterator in source ? source[Symbol.asyncIterator]() : source[Symbol.iterator]()
+    }
+    let buffer = byob ? new Uint8Array(1024 ** 2) : undefined
+    const read = (): Promise<IteratorResult<Uint8Array>> =>
+      byob ? byob.read(buffer!) : reader ? reader.read() : Promise.resolve(iterator!.next())
     while (true) {
-      const part = await next<IteratorResult<Uint8Array>>(
-        () => (byob ? byob.read(buffer!) : reader ? reader.read() : iterator!.next()),
-        signal
-      )
+      const part = await (signal ? waitFor(read, signal) : read())
       if (part.done) {
         complete = true
         if (remaining !== undefined && remaining !== 0) throw new SessionError('INPUT_READ')
@@ -65,12 +112,16 @@ async function* chunks(input: RawInput, signal: AbortSignal, reuse = false): Asy
       yield part.value
       if (byob) buffer = new Uint8Array(part.value.buffer as ArrayBuffer)
     }
+  } catch (error) {
+    check(signal)
+    throw inputError(error)
   } finally {
     if (!complete) {
       void (reader ?? byob)?.cancel().catch(() => {})
+      // A stalled or rejected return must not mask cancellation or read failure.
       if (iterator)
         void Promise.resolve()
-          .then(() => iterator.return?.())
+          .then(() => iterator?.return?.())
           .catch(() => {})
     }
     if (byob) byob.releaseLock()
@@ -84,8 +135,8 @@ export function combineSignals(lifetime: AbortSignal, external?: AbortSignal) {
   return external ? AbortSignal.any([lifetime, external]) : lifetime
 }
 
-export function check(signal: AbortSignal) {
-  if (signal.aborted) throw new SessionError('ABORTED')
+export function check(signal?: AbortSignal) {
+  if (signal?.aborted) throw new SessionError('ABORTED')
 }
 
 export function createScheduler(bytesRead = 0) {
@@ -129,7 +180,7 @@ export async function* pump(
   // Keep both sides of the decoder responsive to progress and cancellation.
   async function* counted() {
     try {
-      for await (const chunk of chunks(source.input, upstream)) {
+      for await (const chunk of readChunks(source.input, upstream)) {
         scheduler.sourceBytes += chunk.length
         check(signal)
         yield chunk
@@ -140,7 +191,7 @@ export async function* pump(
       throw new SessionError('INPUT_READ')
     }
   }
-  const stream = compressed ? decode(counted(), source, signal) : chunks(source.input, signal, true)
+  const stream = compressed ? decode(counted(), source, signal) : readChunks(source.input, signal, true)
   try {
     for await (const chunk of stream) {
       if (scheduler.bytesRead - initial + chunk.length > max) throw new SessionError('RESOURCE_LIMIT')
@@ -172,28 +223,11 @@ export async function* decodeInput(
   input: Input,
   options: { signal?: AbortSignal } = {}
 ): AsyncGenerator<Uint8Array<ArrayBuffer>> {
-  for await (const bytes of decodedViews(input, options)) yield new Uint8Array(bytes)
-}
-
-// Borrow only until the next iteration. Consumers must copy data before
-// retaining it, especially pages backed by a reusable Zstd decoder.
-export async function* decodedViews(
-  input: Input,
-  options: { signal?: AbortSignal; onSourceBytes?: (n: number) => void }
-) {
   const stop = new AbortController()
   const signal = combineSignals(stop.signal, options.signal)
   const source = describe(input)
   const max = limit(source.maxDecodedBytes ?? Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER)
-  async function* counted() {
-    let bytes = 0
-    for await (const part of chunks(source.input, signal)) {
-      bytes += part.length
-      options.onSourceBytes?.(bytes)
-      yield part
-    }
-  }
-  const raw = options.onSourceBytes ? counted() : chunks(source.input, signal)
+  const raw = readChunks(source.input, signal)
   const stream = source.compression === 'none' ? raw : decode(raw, source, signal)
   let bytes = 0
   try {
@@ -202,7 +236,7 @@ export async function* decodedViews(
       check(signal)
       bytes += part.length
       if (bytes > max) throw new SessionError('RESOURCE_LIMIT')
-      yield part
+      yield new Uint8Array(part)
     }
     check(signal)
   } finally {

@@ -1,5 +1,13 @@
 import { bind, limit, limits, loadModule } from './wasm.js'
-import { check, combineSignals, createScheduler, pump, decodeInput as decoded } from './input.js'
+import {
+  check,
+  combineSignals,
+  createScheduler,
+  inputError,
+  pump,
+  readRange,
+  decodeInput as decoded
+} from './input.js'
 import {
   SessionError,
   type Batch,
@@ -93,8 +101,7 @@ function createRunner(module: WebAssembly.Module, tail?: TailState) {
       // A failing source may already have supplied a partial suffix. Never
       // permit a retry on an instance whose committed offset is uncertain.
       if (tail) dispose()
-      if (error instanceof SessionError) throw error
-      throw new SessionError(error instanceof WebAssembly.RuntimeError ? 'WASM_RUNTIME' : 'INPUT_READ')
+      throw inputError(error)
     } finally {
       active = false
     }
@@ -273,14 +280,23 @@ export async function* indexedRecords(
           base = start
         if (byteStart < base || byteEnd > base + bytes.length) {
           base = byteStart
-          bytes = new Uint8Array(await blob.slice(base, Math.max(byteEnd, base + 1024 ** 2)).arrayBuffer())
+          bytes = await readRange(blob, {
+            byteStart,
+            byteEnd: Math.min(blob.size, Math.max(byteEnd, base + 1024 ** 2))
+          })
           check(signal)
           if (bytes.length <= 1024 ** 2) {
             start = base
             window = bytes
           }
         }
-        return JSON.parse(decoder.decode(bytes.subarray(byteStart - base, byteEnd - base)))
+        try {
+          return JSON.parse(decoder.decode(bytes.subarray(byteStart - base, byteEnd - base)))
+        } catch {
+          // Never expose JSON.parse excerpts from a replaced input.
+          window = new Uint8Array()
+          throw new SessionError('INPUT_READ')
+        }
       }
     }
   }
@@ -329,7 +345,6 @@ export async function inspectTrace(
     check(signal)
     return result
   } catch (e) {
-    if (e instanceof SessionError) throw e
-    throw new SessionError(e instanceof WebAssembly.RuntimeError ? 'WASM_RUNTIME' : 'INPUT_READ')
+    throw inputError(e)
   }
 }

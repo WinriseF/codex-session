@@ -504,3 +504,24 @@ test('usage pages require recorded evidence, retain unattributed gaps and invali
     assert.equal(group.priced, total >= 2050 ? 1025 : 0)
   }
 })
+
+test('inspection validates whole references and truncates at character boundaries', async () => {
+  const limit = 256 * 1024
+  const prefix = 'x'.repeat(limit - 1)
+  const text = prefix + '🌏'
+  const input = new File([text], 'trace.jsonl')
+  const ref = { line: 1, byteStart: 0, byteEnd: input.size }
+  const event = { kind: 'compact', refs: [ref], resolvedInput: text }
+  const inspected = await inspectTrace(input, event)
+  assert.ok(inspected.raw === prefix + '\n… 内容过长，已截断')
+  assert.ok(inspected.input === inspected.raw)
+  for (const invalid of [
+    { byteStart: -1 },
+    { byteStart: 0.5 },
+    { byteEnd: input.size + 1 },
+    { byteEnd: NaN }
+  ])
+    await assert.rejects(inspectTrace(input, { ...event, refs: [{ ...ref, ...invalid }] }), {
+      code: 'INPUT_READ'
+    })
+})

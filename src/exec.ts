@@ -2,10 +2,11 @@
 // postorder tree of data nodes only. No program from a log is ever run.
 import { parse } from './acorn.js'
 import type { AnyNode } from 'acorn'
-export type Alias = 'id' | 'sid' | 'number' | 'outputThenId'
 import type { bind } from './wasm.js'
 
-export type DecodedToolCall = {
+type Alias = 'id' | 'sid' | 'number' | 'outputThenId'
+
+type DecodedToolCall = {
   id: string
   ordinal: number
   name: string

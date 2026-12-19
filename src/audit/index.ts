@@ -6,18 +6,17 @@ import { commandStats } from './metrics.js'
 import { estimateApiCost, type PriceCatalog } from './api-cost.js'
 
 import { openTimeline } from '../timeline.js'
-import { SessionError, type Options, type Input, type TimelineAnalysis } from '../index.js'
+import { SessionError, type Options, type Input } from '../types.js'
+import { readBytes } from '../input.js'
 import { describe } from '../compression.js'
 import { limit } from '../wasm.js'
-import { processRecord } from './archive/transform.js'
 import type { SessionParseResult, SessionCompressionRecord } from './types.js'
 import { detailCollector } from './projection.js'
 import { parseCodexSession, finishFiles, optional } from './parser.js'
-import { decodeExecSource } from './projection.js'
 import { auditEngine, smallEngine } from './core.js'
 
 export type * from './types.js'
-export { decodeExecSource }
+export { decodeExecSource } from './projection.js'
 export function visibleMessage(text: string) {
   const reader = text.length > 16384 ? auditEngine() : smallEngine
   return reader.record<{ role: 'assistant' | 'user'; text: string; mirror: boolean } | undefined>(
@@ -199,5 +198,13 @@ export async function previewEdit(
   const format = (value: string) =>
     value.length < 100000 && row.kind !== 'invalid' ? reader.record<string>('pretty', value) : value
   const before = format(text)
-  return { before, after: !edit ? before : edit.body ? format(await edit.body.text()) : undefined, image }
+  return {
+    before,
+    after: !edit
+      ? before
+      : edit.body
+        ? format(new TextDecoder().decode(await readBytes(edit.body)))
+        : undefined,
+    image
+  }
 }

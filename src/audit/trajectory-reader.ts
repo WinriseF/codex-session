@@ -2,6 +2,7 @@
 import { auditEngine } from './core.js'
 import { SessionError, type Input } from '../types.js'
 import { limit } from '../wasm.js'
+import { readRange, sliceOf } from '../input.js'
 import { decodeExecSource } from './projection.js'
 import { visitJsonlFile } from './jsonl-reader.js'
 import type { TraceEvent } from './types.js'
@@ -51,7 +52,9 @@ export async function createTraceIndex(
 
 const FIELD_LIMIT = 256 * 1024
 function bounded(text: string) {
-  return text.length > FIELD_LIMIT ? text.slice(0, FIELD_LIMIT) + '\n… 内容过长，已截断' : text
+  if (text.length <= FIELD_LIMIT) return text
+  const end = text.codePointAt(FIELD_LIMIT - 1)! > 0xffff ? FIELD_LIMIT - 1 : FIELD_LIMIT
+  return text.slice(0, end) + '\n… 内容过长，已截断'
 }
 
 export async function inspectTrace(file: File, event: TraceEvent) {
@@ -63,10 +66,12 @@ export async function inspectTrace(file: File, event: TraceEvent) {
   const attachments: string[] = []
   for (const ref of event.refs) {
     if (event.kind === 'compact' && ref.byteEnd - ref.byteStart > FIELD_LIMIT) {
-      raw = (await file.slice(ref.byteStart, ref.byteStart + FIELD_LIMIT).text()) + '\n… 内容过长，已截断'
+      const prefix = await readRange(sliceOf(file, ref), { byteStart: 0, byteEnd: FIELD_LIMIT })
+      // A byte limit can fall inside a UTF-8 character. Drop only that fragment.
+      raw = new TextDecoder().decode(prefix, { stream: true }) + '\n… 内容过长，已截断'
       continue
     }
-    const bytes = new Uint8Array(await file.slice(ref.byteStart, ref.byteEnd).arrayBuffer())
+    const bytes = await readRange(file, ref)
     const value = reader.record<Inspection>('inspect', bytes)
     attachments.push(...value.attachments.slice(0, 100 - attachments.length))
     if (value.message && !message) message = bounded(value.message)

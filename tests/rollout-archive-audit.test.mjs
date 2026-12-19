@@ -146,3 +146,24 @@ it('跨页关联与诊断定位使用完整序号，样本字段顺序不改变�
     ]
   )
 })
+
+it('大工具调用按页核对，能检出最后一页的等长替换', async () => {
+  const large = 'a'.repeat(1024 * 1024)
+  const source = file([call({ arguments: large + 'x' })])
+  const output = file([call({ arguments: large + 'y' })])
+  const before = await parse(source)
+  const after = await parse(output)
+  for (const input of [source, output]) {
+    const slice = input.slice.bind(input)
+    input.slice = (...args) => {
+      const body = slice(...args)
+      body.arrayBuffer = () => assert.fail('cannot read a multi-page tool call at once')
+      body.text = () => assert.fail('cannot decode a multi-page tool call at once')
+      return body
+    }
+  }
+  const result = await compareAudit(before, source, after, output)
+  const check = result.find((c) => c.label === '工具调用原文')
+  assert.equal(check.equal, false)
+  assert.equal(check.difference, 1)
+})

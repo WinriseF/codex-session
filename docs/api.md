@@ -23,7 +23,7 @@ ESM 包 `@winrisef/codex-session` 包含类型声明和预编译 WASM。可在�
 
 输入支持 `Uint8Array`、`Blob` / `File`、`ReadableStream<Uint8Array>` 和 `AsyncIterable<Uint8Array>`。不接受会自动打开的路径、目录或远程 URL。调用方负责把 Node.js 文件和网络数据变成字节流。
 
-读取 `Blob` 或 `File` 时，SDK 在解压前按 `size` 核对实际输入字节数。发现短读或多读时返回 `INPUT_READ`，同一来源已保存的统计保持不变。流式接口可能已输出部分结果，请等迭代成功结束再保存。外部传入的 `sizeBytes` 仅用于存储统计。
+读取 `Blob` 或 `File` 时，SDK 在解压前按 `size` 核对实际输入字节数。读取器出错、字节数不符或按引用读取时发生越界和短读，均返回 `INPUT_READ`，不转发底层错误中的路径或正文。压缩数据本身损坏时返回 `DECOMPRESSION_FAILED`。同一来源已保存的统计保持不变。流式接口可能已输出部分结果，请等迭代成功结束再保存。外部传入的 `sizeBytes` 仅用于存储统计。
 
 在 Node.js 上读取超大文件时，优先使用 `createReadStream`。若需要随机访问，用 `stat` 核对文件长度与 `Blob.size`，尤其是超过 4 GiB 的文件。若两者不符，换用能提供完整长度的数据源。SDK 无法从截短且长度声明同样错误的输入推断原文件大小。
 
@@ -40,7 +40,7 @@ ESM 包 `@winrisef/codex-session` 包含类型声明和预编译 WASM。可在�
 ## 流式解压
 
 - 具名 File 使用 `.jsonl.gz`、`.jsonl.zst` 自动识别。普通字节流显式传入 `{ input: stream, compression: 'zstd', maxDecodedBytes: 1024 ** 3 }`。也可选择 `gzip`，已解压但保留原文件名时用 `none`。解压上限按每次输入的解码字节数计算，默认 JS 安全整数上限。
-- Node 24 优先使用原生 Zstd，每路使用 1 MiB 输出缓冲区。大文件可用 `createReadStream(path, { highWaterMark: 1024 * 1024 })` 减少读请求。浏览器按需加载 `zstd.wasm`，也可在输入描述中用 `zstdWasm` 指定可信 URL、字节或模块来强制使用独立解码器。Zstd 支持连续帧，窗口上限 8 MiB，无外部字典。Gzip 依赖平台的 `DecompressionStream`。
+- Node 24 优先使用原生 Zstd，每个输出块为 2 MiB，可预读两个输出块。大文件可用 `createReadStream(path, { highWaterMark: 1024 * 1024 })` 减少读请求。浏览器按需加载 `zstd.wasm`，也可在输入描述中用 `zstdWasm` 指定可信 URL、字节或模块来强制使用独立解码器。Zstd 支持连续帧，窗口上限 8 MiB，无外部字典。Gzip 依赖平台的 `DecompressionStream`。
 - 进度、索引和追加偏移均指向已解压字节。压缩文件不能按这些偏移直接切片。数据库默认统计读到的原始输入大小，外部已解压时可显式传入 `sizeBytes`。每次追加须提供独立完整的压缩流，不能跨调用截断压缩帧。
 - 解压失败返回 `DECOMPRESSION_FAILED`，超预算返回 `RESOURCE_LIMIT`。扫描时此前的批次可能已发出，需要完整性保证的调用方应在迭代成功结束后再提交。摘要和常驻库在流结束并验证通过后才返回或替换。
 
@@ -364,5 +364,5 @@ try {
 - `/analytics` 提供 tokenMetrics、chartSamples、commandRows、mergeFiles、filterFiles、indexTrace 和 matchEvents。已解析的补丁可直接读取 normalizedPatch，片段保留原 diff。
 - `/audit` 与包根均导出 `conversationPages(decodeInput(file), pageBytes?, pageSize?)` 顺序返回可见对话片段及物理行号。首次迭代按需加载随包 WASM。默认每页 4 MiB 或 12 条，跳过超过 512 KiB 的行。每条最多展示 2048 个 UTF-16 单元并保留完整字符。调用方可随时终止迭代。
 - 在 `/audit` 中用 `searchFile({file,query,mode},{key,cache,signal})` 搜索 messages、tools 或 files。key 使用目录内唯一键。默认不保留索引，可选传入同一目录的 `new SearchCache(bytes)`，支持 clear 和按 versionOf 生成的版本集合 prune。命中总数与每份最多 20 个物理行号分开返回。工具搜索跳过超过 1 MiB 的行。身份筛选使用 `/analytics` 的 matchesIdentity。
-- 详情使用 `createTraceReader(file)`、`reader.search(query,signal)` 和 `reader.dispose()`，压缩数据流式查询，普通文件索引超出预算时回退扫描。用 `inspectEvent(file,event,signal?)` 按引用查看压缩或普通文件。用 `exportCommands(file,commandSources(result.activity.tools))` 获取静态命令数组。commandSources 位于 `/analytics`。
+- 详情使用 `createTraceReader(file)`、`reader.search(query,signal)` 和 `reader.dispose()`，压缩数据流式查询，普通文件索引超出预算时回退扫描。取消一次查询会立即结束该次等待，其他查询仍可共用正在构建的索引。释放读取器会同时停止建索引。用 `inspectEvent(file,event,signal?)` 按引用查看压缩或普通文件。用 `exportCommands(file,commandSources(result.activity.tools))` 获取静态命令数组。commandSources 位于 `/analytics`。
 - 归档按需使用 `openSessionFile(file,signal?)` 创建解码快照。`/analytics` 中的 archiveEvents、filterArchive、editArchive、archiveSelection 与 `/audit` 中的 prepare、previewEdit、verifyPrepared 使用相同规则。更换输入要丢弃旧计划和编辑缓存。原件导出与裁剪副本分别处理。

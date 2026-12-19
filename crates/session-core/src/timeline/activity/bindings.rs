@@ -2,12 +2,13 @@
 //! corresponding script. Record aliases when script patches are committed,
 //! then use them at most once in physical order, even across page boundaries.
 use super::{Event, Kind};
-use crate::{audit::results::printed_alias, text::units};
-use serde::Deserialize;
+use crate::{
+    audit::{exec::Decoded, results::printed_alias},
+    text::units,
+};
 use std::collections::HashMap;
 
-#[derive(Copy, Clone, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Alias {
     Id,
     Sid,
@@ -34,27 +35,12 @@ pub(super) struct Binding {
     printed: Option<Box<Candidate>>,
 }
 
-#[derive(Default, Clone, Copy, Debug)]
-pub(super) enum Decoded {
-    #[default]
-    Ordinary,
-    Opaque,
-    Known,
-    Partial,
-}
-
 impl Binding {
-    pub(super) fn resolve(&mut self, known: bool, partial: bool, alias: Option<&str>) {
+    pub(super) fn resolve(&mut self, decoded: Decoded, alias: Option<&str>) {
         if matches!(self.decoded, Decoded::Ordinary) {
             return;
         }
-        self.decoded = if partial {
-            Decoded::Partial
-        } else if known {
-            Decoded::Known
-        } else {
-            Decoded::Opaque
-        };
+        self.decoded = decoded;
         self.alias = match alias {
             Some("number") => Some(Alias::Number),
             Some("id") => Some(Alias::Id),

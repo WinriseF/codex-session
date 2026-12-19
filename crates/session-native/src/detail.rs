@@ -101,10 +101,9 @@ impl Task<'_> {
             let execution = self.decoder.native(&script.source, true, false)?;
             self.log
                 .attach(script.sequence, |event| event.execution(&execution))?;
-            self.stream.journal().decoded(&execution)?;
-            for (ordinal, value) in execution.into_stored() {
-                self.resolved
-                    .insert(format!("{}:{ordinal}", script.id), value);
+            let keys = self.stream.journal().decoded(&execution)?;
+            for (key, (_, value)) in keys.into_iter().zip(execution.into_stored()) {
+                self.resolved.insert(key.to_string(), value);
             }
             pending = self.stream.resume(&mut self.log)?;
         }

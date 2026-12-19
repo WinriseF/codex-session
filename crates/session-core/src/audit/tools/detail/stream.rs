@@ -1,7 +1,7 @@
 //! Stream validated bodies into the journal. If the grammar frontend needs
 //! the input buffer, defer only later selected records on the same page.
 //! The grammar response must be joined before any subsequent output.
-use super::{Header, Journal, Row, Text};
+use super::{Header, Journal, Row};
 use crate::{Error, Location, audit::fragments::Fragments, timeline::activity::Log};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -9,7 +9,6 @@ use std::collections::VecDeque;
 #[derive(Serialize)]
 pub struct Script {
     pub sequence: u32,
-    pub id: Text,
     pub source: String,
 }
 
@@ -118,10 +117,9 @@ impl Journal {
     ) -> Result<Option<Script>, Error> {
         let source = std::str::from_utf8(bytes).map_err(|_| Error::Limit)?;
         if let Some(hint) = self.body(seq, source, omit_images)? {
-            if let Some((id, source)) = hint.exec {
+            if let Some(source) = hint.exec {
                 return Ok(Some(Script {
                     sequence: seq,
-                    id,
                     source,
                 }));
             }

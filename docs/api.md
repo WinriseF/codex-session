@@ -326,7 +326,7 @@ console.log(result.tokenUsage.total.total, result.trajectory.length, coverage)
 
 - `analyzeDetail(input, options)` 单次消费输入，保留选中字段、轨迹与工具关系。需要正文的单行默认最多 64 MiB，可用 maxRecordBytes 调至 512 MiB，超限返回 RESOURCE_LIMIT。压缩流按输入描述声明 compression，建议指定 maxDecodedBytes。source.size 统计原始输入字节，记录位置相对解压数据。内存随记录数和保留字段增长。
 - `parseDetail(file, options)` 在同一次读取中将实际解析的字节独立保存为可随机读取的 snapshot，源文件后续变更不影响下钻。默认解压上限 8 GiB，读取正文时单行上限 512 MiB。以该快照调用 `searchTrace(snapshot, query)`、`inspectTrace(snapshot, event)` 和 `conversation(snapshot, result.trajectory)`。这里的 inspectTrace 与包根入口同名，参数不同。
-- 两个入口都返回 result 和 coverage。检查 truncatedFields、opaqueExecs、partialExecs、unlinkedContinuations 和 unlinkedResults。静态识别有上限，未知状态不能当作执行成功。默认启用 Bash、PowerShell 和 CMD 分析，按需加载本地 Tree-sitter 资源。shellBaseUrl 可指定以斜杠结尾的可信资源目录。设置 shell 为 false 可跳过命令语法解析及相关文件推断。
+- 两个入口都返回 result 和 coverage。检查 truncatedFields、opaqueExecs、partialExecs、unlinkedContinuations 和 unlinkedResults。详情按实际解码的正文统计 `opaqueExecs` 和 `partialExecs`。当 `JSON_FIELD_LIMIT` 导致时间线跳过整条记录而详情能从原文恢复时，这些计数可能不同。重复使用调用 ID 仍会产生诊断，轨迹中的预览和辅助函数参数按各自的来源记录关联。静态识别有上限，未知状态不能当作执行成功。默认启用 Bash、PowerShell 和 CMD 分析，按需加载本地 Tree-sitter 资源。shellBaseUrl 可指定以斜杠结尾的可信资源目录。设置 shell 为 false 可跳过命令语法解析及相关文件推断。
 - `estimateApiCost(result.tokenUsage, catalog, fallbackModel)` 按调用方提供的 PriceCatalog 估算费用。用量不完整、模型缺价或无法对账时返回 undefined。
 - `scanSessionCompression(file)` 返回的 `sourceFingerprint` 绑定扫描时的文件内容。`prepare(file, scan, edits)` 对同一不可变 File 复用指纹，重新打开文件后流式校验。指纹缺失、文件变化或行范围越界时抛出 `SOURCE_MISMATCH`。请重新扫描并基于新行生成编辑计划。旧版扫描缓存需要重建一次。
 - 精简改写与重复判断保留 JSON 数字原文，包括大整数、高精度小数和负零。运行时缺少保留原文所需的 JSON 接口时，涉及这些数字的操作会抛出 `UNSAFE_INTEGER`。

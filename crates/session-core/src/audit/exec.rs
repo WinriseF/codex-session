@@ -14,6 +14,27 @@ mod values;
 use serde::{Serialize, Serializer, ser::SerializeMap};
 pub use state::{Decoder, Reply, Request};
 
+#[derive(Default, Clone, Copy, Debug)]
+pub(crate) enum Decoded {
+    #[default]
+    Ordinary,
+    Opaque,
+    Known,
+    Partial,
+}
+
+impl Execution {
+    pub(crate) fn classification(&self) -> Decoded {
+        if self.partial {
+            Decoded::Partial
+        } else if !self.calls.is_empty() || self.tool_free {
+            Decoded::Known
+        } else {
+            Decoded::Opaque
+        }
+    }
+}
+
 #[derive(Serialize, Debug)]
 pub struct Call<'a> {
     name: &'a str,

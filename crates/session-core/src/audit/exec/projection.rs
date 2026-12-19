@@ -63,7 +63,7 @@ fn no_special(items: &&[Special]) -> bool {
 }
 #[derive(Serialize)]
 struct Restored<'a> {
-    ordinal: usize,
+    key: &'a str,
     input: &'a Value,
     #[serde(skip_serializing_if = "no_special")]
     special: &'a [Special],
@@ -75,12 +75,6 @@ impl Execution {
             .iter()
             .map(|c| (c.name.to_string(), c.input.handle()))
             .collect()
-    }
-    pub(crate) fn partial(&self) -> bool {
-        self.partial
-    }
-    pub(crate) fn tool_free(&self) -> bool {
-        self.tool_free
     }
     pub(crate) fn alias(&self) -> Option<&'static str> {
         self.session_alias
@@ -103,13 +97,13 @@ impl Execution {
         })
     }
 
-    pub fn stored(&self) -> impl Serialize + '_ {
+    pub fn stored<'a>(&'a self, keys: &'a [std::rc::Rc<str>]) -> impl Serialize + 'a {
         self.calls
             .iter()
-            .enumerate()
-            .filter(|(_, c)| c.from_store)
-            .map(|(ordinal, c)| Restored {
-                ordinal,
+            .filter(|c| c.from_store)
+            .zip(keys)
+            .map(|(c, key)| Restored {
+                key,
                 input: &c.input,
                 special: &c.special,
             })

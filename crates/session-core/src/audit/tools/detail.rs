@@ -14,16 +14,18 @@ use crate::{
     Error,
     audit::{
         document::Value,
+        exec::Decoded,
         files::evidence::Collector,
         results::{self, Identifiers, ResultData},
         trajectory::Kind,
     },
     text::units,
+    timeline::activity::Coverage,
 };
 use serde::Serialize;
 use serde_json::Value as Header;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     rc::Rc,
 };
 
@@ -62,7 +64,7 @@ struct Descriptor {
     handles: Identifiers,
     children: Vec<Descriptor>,
     synthetic: bool,
-    stored: bool,
+    stored: Option<Text>,
 }
 impl Descriptor {
     fn needs_output(&self) -> bool {
@@ -124,9 +126,9 @@ pub struct Journal {
     pending: Option<Row>,
     aliases: HashMap<Text, String>,
     omit: HashMap<Text, bool>,
-    decoded: HashMap<Text, Row>,
+    stored_keys: HashSet<Text>,
     notices: Vec<(Row, &'static str, String)>,
-    partial: usize,
+    coverage: Coverage,
     limit: usize,
     files: Collector,
 }
@@ -134,7 +136,7 @@ pub struct Journal {
 #[derive(Default)]
 pub struct Hint {
     pub session_id: Option<String>,
-    pub exec: Option<(Text, String)>,
+    pub exec: Option<String>,
     pub native: Vec<(String, Option<String>)>,
 }
 
@@ -327,11 +329,10 @@ impl Journal {
                     input.or(&p["action"]),
                 );
                 desc.synthetic = synthetic;
-                if sub == "custom_tool_call"
-                    && name.eq_ignore_ascii_case("exec")
-                    && let Some(script) = input.text()
-                {
+                let exec = sub == "custom_tool_call" && name.eq_ignore_ascii_case("exec");
+                if exec && let Some(script) = input.text() {
                     if let Some(calls) = crate::audit::exec::direct(script) {
+                        self.coverage.observe_exec(Decoded::Known);
                         let mut native = Vec::with_capacity(calls.len());
                         for (ordinal, call) in calls.iter().enumerate() {
                             let entry = call.activity();
@@ -352,7 +353,6 @@ impl Journal {
                             ));
                             native.push(entry);
                         }
-                        self.decoded.insert(id.clone(), seq);
                         self.aliases.remove(&id);
                         if !id.is_empty() && !id.contains(':') {
                             self.omit.entry(id.clone()).or_insert_with(|| {
@@ -366,12 +366,17 @@ impl Journal {
                     } else {
                         self.pending = Some(seq);
                         hint = Some(Hint {
-                            exec: Some((id.clone(), script.to_owned())),
+                            exec: Some(script.to_owned()),
                             ..Hint::default()
                         });
                     }
-                } else if !synthetic && !id.is_empty() && !id.contains(':') {
-                    self.omit.entry(id).or_insert(false);
+                } else {
+                    if exec {
+                        self.coverage.observe_exec(Decoded::Opaque);
+                    }
+                    if !synthetic && !id.is_empty() && !id.contains(':') {
+                        self.omit.entry(id).or_insert(false);
+                    }
                 }
                 Body::Call(Box::new(desc))
             }
@@ -444,13 +449,13 @@ impl Journal {
 
     // One physical exec is allowed to contribute at most one batch. Store
     // only the compact command, path, handle and preview for each child.
-    pub fn decoded(&mut self, data: &crate::audit::exec::Execution) -> Result<(), Error> {
+    pub fn decoded(&mut self, data: &crate::audit::exec::Execution) -> Result<Vec<Text>, Error> {
         let seq = self.pending.take().ok_or(Error::Limit)?;
         let Body::Call(outer) = &mut self.rows[seq as usize - 1].body else {
             return Err(Error::Limit);
         };
         let id = outer.call_id.clone().ok_or(Error::Limit)?;
-        self.decoded.insert(id.clone(), seq);
+        let mut keys = Vec::new();
         if let Some(alias) = data.alias()
             && units(&id) <= 256
             && self.aliases.len() < 128
@@ -459,8 +464,9 @@ impl Journal {
         } else {
             self.aliases.remove(&id);
         }
-        if data.partial() && self.partial == 0 {
-            self.partial = 1;
+        let decoded = data.classification();
+        self.coverage.observe_exec(decoded);
+        if matches!(decoded, Decoded::Partial) && self.coverage.partial_execs == 1 {
             self.notices
                 .push((seq, "EXEC_PARTIAL_INPUT", String::new()));
         }
@@ -478,7 +484,19 @@ impl Journal {
                 &input,
                 &input,
             );
-            d.stored = stored;
+            if stored {
+                // Call IDs in a log need not be unique. Keep the original
+                // child key for the first input. A normal key always ends in
+                // ":ordinal", so a sequence suffix cannot shadow another key.
+                let key = d.call_id.as_ref().ok_or(Error::Limit)?;
+                let key = if self.stored_keys.insert(key.clone()) {
+                    key.clone()
+                } else {
+                    format!("{key}#{seq}").into()
+                };
+                keys.push(key.clone());
+                d.stored = Some(key);
+            }
             outer.children.push(d);
         }
         if !id.is_empty() && !id.contains(':') {
@@ -486,6 +504,6 @@ impl Journal {
                 .entry(id)
                 .or_insert_with(|| outer.children.len() != 1 || !outer.children[0].needs_output());
         }
-        Ok(())
+        Ok(keys)
     }
 }

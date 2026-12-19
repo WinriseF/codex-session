@@ -29,7 +29,7 @@ assert_eq!(timeline.summary.record_count, 2);
 - `summarize_with` 和 `ActivityReader::analyze_with` 向回调提供按页进度，回调返回 `ControlFlow::Break(())` 时停止，正在阻塞的读取仍需要由宿主解除。出错和中止均不发布部分结果。
 - `Tools::Opaque` 等价于时间线的 `decodeExec: false`。`Tools::Literals` 只展开能完整静态确认的字面量调用。启用 Cargo 可选特性 `scripts` 后，`Tools::Static` 成为默认值，非字面量脚本由 Oxc 提供语法树，调用同一 Rust 静态解释器。脚本最多 262,144 个 UTF-16 码元。进入原生递归语法解析前，ASCII 标点和可连续使用的前缀与运算关键字合计最多 8,192 个，字符串内部也保守计数。无法确认的脚本保留外层调用并计入 `opaqueExecs`。明确时区的标准时间戳由 Rust 解析，非标准时间可通过 `fallback` 指定解释，默认保留未知值。
 
-启用 `scripts` 时，`detail::DetailReader` 还提供详情。它在同一遍读取中生成元数据、工具图、请求关联、进程、文件证据和消息轨迹。`Detail::page` 依次取出工具、请求、进程和轨迹。页内使用从 1 开始的记录编号，`Detail::location` 返回解压后字节位置。跨记录辅助函数的参数保留在 `resolved`，特殊值由路径和标记表示。单条入选正文上限默认 64 MiB，最多 512 MiB，跳过的历史快照可以更大。`DetailReader::analyze_with` 支持进度和取消。
+启用 `scripts` 时，`detail::DetailReader` 还提供详情。它在同一遍读取中生成元数据、工具图、请求关联、进程、文件证据和消息轨迹。`Detail::page` 依次取出工具、请求、进程和轨迹。页内使用从 1 开始的记录编号，`Detail::location` 返回解压后字节位置。跨记录辅助函数的参数保留在 `resolved`，特殊值由路径和标记表示。轨迹页的 `stored` 字段提供对应的键。首次出现时使用子调用 ID，重复键在末尾追加 `#` 和从 1 开始的记录编号。单条入选正文上限默认 64 MiB，最多 512 MiB，跳过的历史快照可以更大。`DetailReader::analyze_with` 支持进度和取消。
 
 启用 `shell` 会同时启用 `scripts`。构建时需要 C 编译器，运行时无需 Node。`DetailReader` 默认启用 Bash、PowerShell 和 CMD 语法，可将 `shell` 设置为 false 关闭。`Detail::shell` 保存与原始进程逐条对应的分析结果和额外诊断，可直接序列化。文件证据在过滤隐藏命令之前统计。单独分析命令时可用 `shell::analyze`，它保留全部命令。原生语法入口限制每段脚本最多 4,194,304 个 UTF-16 码元、100 万个语法节点和 25 万个命令节点，语法分析还有 50 万次进度回调的工作上限，超限返回 `RESOURCE_LIMIT`。SDK 使用 Tree-sitter 0.26.12，按 UTF-16 位置输出命令范围。
 

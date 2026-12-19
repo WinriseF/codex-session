@@ -63,3 +63,47 @@ fn unknown_calls_and_excessive_nesting_stay_opaque() {
     assert_eq!(value["opaqueExecs"], 0);
     assert_eq!(value["executions"][0]["names"], json!(["exec_command"]));
 }
+
+#[test]
+fn recovered_and_repeated_scripts_preserve_physical_evidence() {
+    use codex_session_native::detail::DetailReader;
+    let exec = |script: &str, cwd: &str| {
+        json!({"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"batch","input":script,"cwd":cwd}}).to_string()
+    };
+    let large = "x".repeat(70000);
+    let data = [
+        exec("store('read','path=>tools.read_file({path})')", "/"),
+        exec("eval(load('read'))('first.txt')", "/"),
+        exec("eval(load('read'))('second.txt')", &large),
+        exec("unknown()", &large),
+        exec(
+            "store('run', `async cmd=>tools.exec_command({cmd:'ROOT=${load('missing')} '+cmd})`)",
+            "/",
+        ),
+        exec("eval(load('run'))('cat unknown')", &large),
+    ]
+    .join("\n");
+    let detail = DetailReader::default()
+        .analyze(data.as_bytes(), Compression::Plain)
+        .unwrap();
+    assert_eq!(detail.resolved["batch:0"].input["path"], "first.txt");
+    assert_eq!(detail.resolved["batch:0#3"].input["path"], "second.txt");
+    let metrics = serde_json::to_value(detail.metrics).unwrap();
+    assert_eq!(metrics["execCount"], 6);
+    assert_eq!(metrics["opaqueExecs"], 1);
+    assert_eq!(metrics["partialExecs"], 1);
+    let overview = serde_json::to_value(detail.overview).unwrap();
+    let notice = overview["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["code"] == "EXEC_PARTIAL_INPUT")
+        .unwrap();
+    assert_eq!(notice["sourceRef"], 6);
+    assert!(
+        notice["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("有 1 条 exec")
+    );
+}

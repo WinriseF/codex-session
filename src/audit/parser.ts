@@ -73,7 +73,7 @@ export function parseCodexSession(
           refs: tool?.sourceRefs ?? e.refs.map(ref)
         }
         if (tool) {
-          if (e.stored) event.resolvedInput = restored.get(tool.callId!)
+          if (e.stored) event.resolvedInput = restored.get(e.stored)
           event.tool = tool
           event.parentId = e.parentId
         } else if (e.step !== undefined) event.step = requests[e.step]

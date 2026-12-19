@@ -155,7 +155,7 @@ function tree(source: string, flags: number, ops: Layout, page: Uint8Array) {
   return page.subarray(0, offset)
 }
 
-type Stored = Pick<Site, 'input' | 'special'> & { ordinal: number }
+type Stored = Pick<Site, 'input' | 'special'> & { key: string }
 function restore(site: Pick<Site, 'input' | 'special'>) {
   let input: any = site.input
   for (const [path, marker] of site.special ?? []) {
@@ -219,10 +219,9 @@ export class ExecDecoder {
       ...(sessionAlias && { sessionAlias })
     }
   }
-  project(source: string, seq: number, id?: string, stored?: Map<string, unknown>) {
+  project(source: string, seq: number, stored?: Map<string, unknown>) {
     const values = this.request(source, seq)
-    if (Array.isArray(values) && stored)
-      for (const value of values) stored.set(id + ':' + value.ordinal, restore(value))
+    if (Array.isArray(values) && stored) for (const value of values) stored.set(value.key, restore(value))
   }
   private request(source: string, seq = 0): Reply | Stored[] | undefined {
     const limit = () => {

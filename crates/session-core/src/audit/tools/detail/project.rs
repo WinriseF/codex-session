@@ -208,7 +208,7 @@ pub(super) fn describe(
         handles: Identifiers::structured(value),
         children: vec![],
         synthetic: false,
-        stored: false,
+        stored: None,
     }
 }
 

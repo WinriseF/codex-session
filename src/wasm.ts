@@ -202,7 +202,7 @@ type DetailRow = {
   activity?: boolean
   missing?: boolean
   timestamp?: string
-  script?: { id: string; sequence: number; source: string }
+  script?: { sequence: number; source: string }
 }
 
 export type DetailJob = {

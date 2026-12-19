@@ -6,7 +6,10 @@ pub mod legacy;
 pub use bindings::Bindings;
 pub(crate) mod output;
 pub mod projection;
-use crate::audit::tools::{command, continuation, leaf};
+use crate::audit::{
+    exec::Decoded,
+    tools::{command, continuation, leaf},
+};
 use crate::{Error, Location, checked_sum};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -275,17 +278,15 @@ pub struct Analysis {
 )]
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Coverage {
+pub(crate) struct Coverage {
     truncated_fields: usize,
     exec_count: usize,
     opaque_execs: usize,
-    partial_execs: usize,
+    pub(crate) partial_execs: usize,
 }
 impl Coverage {
-    fn observe(&mut self, event: &Event) {
-        use bindings::Decoded;
-        self.truncated_fields += usize::from(event.binding.truncated);
-        match event.binding.decoded {
+    pub(crate) fn observe_exec(&mut self, decoded: Decoded) {
+        match decoded {
             Decoded::Ordinary => return,
             Decoded::Opaque => self.opaque_execs += 1,
             Decoded::Partial => self.partial_execs += 1,
@@ -296,8 +297,12 @@ impl Coverage {
 }
 
 impl Analysis {
-    pub(crate) fn partial_execs(&self) -> usize {
-        self.coverage.partial_execs
+    // Detail may recover scripts whose selected fields exceeded the timeline
+    // budget. Use its complete script counts, retaining the projection warnings.
+    pub(crate) fn detail_execs(&mut self, detail: &Coverage) {
+        self.coverage.exec_count = detail.exec_count;
+        self.coverage.opaque_execs = detail.opaque_execs;
+        self.coverage.partial_execs = detail.partial_execs;
     }
 
     /// Detail builds its own tool graph. Keep metrics and linkage counters.
@@ -533,7 +538,8 @@ pub fn analyze_mode(
         while let Some(e) =
             events_iter.next_if(|e| step.is_none_or(|s| e.source.sequence <= s.sequence))
         {
-            coverage.observe(e);
+            coverage.truncated_fields += usize::from(e.binding.truncated);
+            coverage.observe_exec(e.binding.decoded);
             if matches!(e.kind, Context | Start | End)
                 && let Some(id) = e.turn.as_deref()
             {

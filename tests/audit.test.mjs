@@ -1586,3 +1586,73 @@ test('detail resumes nonliteral scripts in order and preserves source key order 
     assert.deepEqual(await detail(parts()), expected)
   }
 })
+
+test('detail counts recovered execs once even when selected fields exceed the timeline limit', async () => {
+  const exec = (call_id, input, cwd) => item('custom_tool_call', { name: 'exec', call_id, input, cwd })
+  const init = exec(
+    'init',
+    "store('run', `async cmd=>tools.exec_command({cmd:'ROOT=${load('missing')} '+cmd})`)"
+  )
+  const large = 'x'.repeat(70000)
+  for (const paths of [[large], ['/repo', large], [large, large]]) {
+    const data = bytes(
+      context,
+      init,
+      ...paths.map((cwd, i) => exec('partial' + i, "eval(load('run'))('cat unknown')", cwd)),
+      exec('unknown', 'unknown()', large),
+      exec('literal', "tools.read_file({path:'demo'})", large)
+    )
+    const { result, coverage } = await analyzeDetail(data, { shell: false })
+    const notices = result.diagnostics.filter((d) => d.code === 'EXEC_PARTIAL_INPUT')
+    assert.equal(notices.length, 1)
+    assert.equal(notices[0].sourceRef.line, 3)
+    assert.ok(notices[0].message.startsWith('有 ' + paths.length + ' 条 exec'))
+    assert.equal(coverage.partialExecs, paths.length)
+    assert.equal(coverage.opaqueExecs, 1)
+    assert.equal(result.processes.length, 0)
+  }
+})
+
+test('reused exec IDs preserve the preview, helper input and trace parent of each physical call', async () => {
+  const exec = (input) => item('custom_tool_call', { name: 'exec', call_id: 'batch', input })
+  const source = new File(
+    [
+      bytes(
+        context,
+        exec("store('read','path=>tools.read_file({path})')"),
+        exec("eval(load('read'))('first.txt')"),
+        exec("eval(load('read'))('second.txt')"),
+        exec("tools.exec_command({cmd:'last'})")
+      )
+    ],
+    'trace.jsonl'
+  )
+  const { result } = await analyzeDetail(source, { shell: false })
+  const batches = result.trajectory.filter((e) => e.kind === 'tool')
+  const nested = result.trajectory.filter((e) => e.kind === 'subtool')
+  assert.deepEqual(
+    batches.slice(1).map((e) => e.preview),
+    ['read_file', 'read_file', 'exec_command']
+  )
+  assert.deepEqual(
+    nested.map((e) => [e.refs[0].line, e.preview]),
+    [
+      [3, 'first.txt'],
+      [4, 'second.txt'],
+      [5, 'last']
+    ]
+  )
+  assert.deepEqual(
+    nested.map((e) => e.parentId),
+    batches.slice(1).map((e) => e.id)
+  )
+  assert.deepEqual(
+    nested.map((e) => e.resolvedInput),
+    [{ path: 'first.txt' }, { path: 'second.txt' }, undefined]
+  )
+  for (const event of nested.slice(0, 2)) {
+    const body = await inspectTrace(source, event)
+    assert.deepEqual(JSON.parse(body.input), event.resolvedInput)
+  }
+  assert.ok(result.diagnostics.some((d) => d.code === 'DUPLICATE_TOOL_CALL'))
+})

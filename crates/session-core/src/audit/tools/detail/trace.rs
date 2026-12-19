@@ -11,7 +11,6 @@ use crate::{
 };
 use indexmap::IndexSet;
 use serde::Serialize;
-use std::collections::HashMap;
 
 #[cfg_attr(
     feature = "bindings",
@@ -40,8 +39,8 @@ pub struct Trace {
     step: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     parent_id: Option<Text>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    stored: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stored: Option<Text>,
 }
 
 fn name(names: &mut IndexSet<Text>, value: &Option<Text>) -> Option<u32> {
@@ -157,56 +156,42 @@ impl Journal {
             .map(|(seq, i)| (seq, names[i as usize].clone()))
             .collect();
         let mut events = Vec::new();
-        let mut ids = HashMap::<Text, Text>::new();
+        let mut ids = vec![None::<Text>; tools.len()];
         for node in planner.finish() {
             let row = &self.rows[node.seq as usize - 1];
             let mut id = format!("line-{}", row.line);
             let mut kind = "model";
             let mut refs = vec![node.seq];
             let mut parent_id = None;
-            let mut stored = false;
+            let mut stored = None;
             let mut step = node.step;
             let text = if let Some(index) = node.tool {
                 let tool = &tools[index as usize];
                 let link = &graph.tools[index as usize];
-                let mut desc = row.description(link.child);
-                let parent = tool.continuation_target_id.clone().or_else(|| {
-                    tool.parent_call_id
-                        .as_ref()
-                        .filter(|s| !s.is_empty())
-                        .map(|s| format!("tool-{s}").into())
+                // Graph indexes identify the actual row, even if a later
+                // script reuses a call ID. Children immediately follow their batch.
+                let desc = row.description(link.child);
+                let parent = link.target.or_else(|| {
+                    let ordinal = link.child?;
+                    tool.parent_call_id.as_ref().filter(|id| !id.is_empty())?;
+                    (index as usize).checked_sub(ordinal + 1)
                 });
-                if let (Some(parent), Some(n)) = (&tool.parent_call_id, link.child)
-                    && let Some(seq) = self.decoded.get(parent)
-                {
-                    let batch = self.rows[*seq as usize - 1].description(None);
-                    desc = batch
-                        .children
-                        .get(n)
-                        .unwrap_or_else(|| row.description(None));
-                }
-                stored = desc.stored;
+                stored = desc.stored.clone();
                 kind = if parent.is_some() { "subtool" } else { "tool" };
                 id.push('-');
                 id.push_str(&tool.id);
                 refs.clear();
-                parent_id = parent.and_then(|key| ids.get(&key).cloned());
+                parent_id = parent.and_then(|i| ids[i].clone());
                 step = None;
-                let batch = tool
-                    .call_id
-                    .as_ref()
-                    .filter(|s| !s.is_empty())
-                    .and_then(|id| self.decoded.get(id))
-                    .map(|n| self.rows[*n as usize - 1].description(None));
-                if let Some(batch) = batch.filter(|d| !d.children.is_empty()) {
-                    let names: IndexSet<_> = batch
+                if !desc.children.is_empty() {
+                    let names: IndexSet<_> = desc
                         .children
                         .iter()
                         .map(|child| child.name.as_str())
                         .collect();
                     let mut summary = names.into_iter().collect::<Vec<_>>().join(" · ");
-                    if batch.children.len() > 1 {
-                        summary.push_str(&format!("  /  {} 个子调用", batch.children.len()));
+                    if desc.children.len() > 1 {
+                        summary.push_str(&format!("  /  {} 个子调用", desc.children.len()));
                     }
                     preview(&summary)
                 } else {
@@ -284,7 +269,7 @@ impl Journal {
             };
             let id: Text = id.into();
             if let Some(index) = node.tool {
-                ids.insert(tools[index as usize].id.clone(), id.clone());
+                ids[index as usize] = Some(id.clone());
             }
             events.push(Trace {
                 id,

@@ -29,8 +29,8 @@ pub extern "C" fn exec_v1(len: usize, first: bool, last: bool, seq: u32) -> i32 
                 {
                     bridge.log.attach(seq, |event| event.execution(batch))?;
                     if let Some(task) = &mut bridge.detail {
-                        task.journal()?.decoded(batch)?;
-                        write_json(&mut bridge.output, &batch.stored());
+                        let keys = task.journal()?.decoded(batch)?;
+                        write_json(&mut bridge.output, &batch.stored(&keys));
                     }
                 } else {
                     write_json(&mut bridge.output, &reply);

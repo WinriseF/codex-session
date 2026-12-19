@@ -1,6 +1,7 @@
 //! Convert validated reader fields directly into activity evidence. Only
 //! host date parsing and exec syntax projection need JS.
-use super::{Event, Kind, bindings::Decoded};
+use super::{Event, Kind};
+use crate::audit::exec::Decoded;
 use crate::{Location, Record, reader::FieldValue};
 use serde::{Deserialize, Serialize};
 
@@ -284,7 +285,14 @@ impl Event {
         }
         self.at = self.at.or(at);
         if let Some(calls) = calls {
-            self.binding.resolve(!calls.is_empty(), false, None);
+            self.binding.resolve(
+                if calls.is_empty() {
+                    Decoded::Opaque
+                } else {
+                    Decoded::Known
+                },
+                None,
+            );
             self.calls = calls;
         }
         if let Some(id) = handle {
@@ -309,17 +317,13 @@ impl Event {
 
     pub fn execution(&mut self, data: &crate::audit::exec::Execution) {
         let calls = data.activity();
-        self.binding.resolve(
-            !calls.is_empty() || data.tool_free(),
-            data.partial(),
-            data.alias(),
-        );
+        self.binding.resolve(data.classification(), data.alias());
         if !calls.is_empty() {
             self.calls = calls
         }
     }
     pub fn literal(&mut self, calls: Vec<(String, Option<String>)>) {
-        self.binding.resolve(true, false, None);
+        self.binding.resolve(Decoded::Known, None);
         self.calls = calls;
     }
     pub fn process_id(&mut self, id: String) {

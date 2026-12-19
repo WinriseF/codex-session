@@ -31,7 +31,7 @@ export function detailCollector(max = 64 * 1024 ** 2, snapshot?: Blob[]) {
       }
       let script = rows[0]?.script
       while (script) {
-        exec.project(script.source, script.sequence, script.id, restored)
+        exec.project(script.source, script.sequence, restored)
         script = engine.audit<typeof script | undefined>({ detail: 'next' })
       }
       const times: number[][] = []

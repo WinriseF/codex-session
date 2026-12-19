@@ -337,7 +337,7 @@ impl Journal {
     }
 
     pub fn activity(&mut self, analysis: &mut Analysis) -> Result<(), Error> {
-        self.partial = analysis.partial_execs();
+        analysis.detail_execs(&self.coverage);
         if self.samples.len() != analysis.requests.len() {
             return Err(Error::Limit);
         }

@@ -59,7 +59,7 @@ The SDK checks workflow runs on main pushes, pull requests and manual dispatch. 
 
 发布前运行 `npm whoami` 和 `npm access list collaborators @winrisef/codex-session` 核实身份和写权限。核对 `package.json`、锁文件、中英文 README、API 文档、变更记录和 Git 标签的版本。按[验收顺序](docs/validation.md#开发版验收顺序)检查两种构建，最后保留默认 SIMD 产物。
 
-用 `npm pack --ignore-scripts` 生成要发布的 tarball，核对清单和摘要。按[发布包对照](docs/validation.md#发布包对照)离线安装候选版与正式版，比较四个入口和同一批文件的处理结果。
+用 `npm pack --ignore-scripts` 生成要发布的 tarball，核对清单和摘要。按[发布包对照](docs/validation.md#发布包对照)离线安装上一正式版和待发布版，比较四个入口和相同输入的导入、筛选及排名结果。按原始记录核验变更后的详情和文件证据。
 
 正式版使用 `npm publish --dry-run --access public --tag latest "$TARBALL"` 演练，候选版将渠道换成 `next`。推送提交和对应的 `v<版本>` 标签后，用同一份 tarball 发布到选定渠道。正式版发布后核对 `latest`，候选版发布后确认 `next` 指向本次版本且 `latest` 仍为原稳定版。
 

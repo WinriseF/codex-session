@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.1 · 2026-12-20
 
 - Include async assistant messages and user questions from paginated history in detail views, searches and exports. Keep ordinary response mirrors out of the message count.
 - Use matching MCP completion records to recover direct tool outcomes without adding calls. Conflicts stay unknown.

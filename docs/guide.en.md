@@ -4,7 +4,7 @@
 
 ## Upgrading from the stable release
 
-To upgrade from 0.2.0, install `@winrisef/codex-session@0.3.0`. The four entry points match the 0.3.0 release candidate. Deploy all static SDK files together, including `session.wasm`, the module Workers and the shell grammars. Discard derived timeline, detail and search caches and reimport the original inputs.
+To upgrade from 0.2.0 or 0.3.0, install `@winrisef/codex-session@0.3.1`. The four entry points match 0.3.0. Deploy all static SDK files together, including `session.wasm`, the module Workers and the shell grammars. Discard derived timeline, detail and search caches and reimport the original inputs.
 
 The root, `/audit` and `/images` entries remain available. The new [standalone analytics](#standalone-analytics) entry works on existing data. When migrating a dashboard, use the SDK's returned tool and process IDs, check `pricingConflict` before displaying costs and verify the final edited Blob before export.
 
@@ -173,21 +173,21 @@ Keep source access, cache invalidation, local time, price tables and presentatio
 
 ## Measurements
 
-On December 20, 2026, we ran `0.3.0` on an Apple M6 with 89 local session files totaling 4.18 GiB. The largest file was 2.79 GiB. Each row reports the median of five runs.
+On December 20, 2026, we ran `0.3.1` on an Apple M6 with 90 local session files totaling 4.21 GiB. The largest file was 2.79 GiB. Each row reports the median of five runs.
 
 | Task | Runtime | Time | Throughput | Peak RSS |
 | --- | --- | ---: | ---: | ---: |
-| Import and first query | Chrome 159 Worker | 5.41 s | 791 MiB/s | 353 MiB |
-| Import and first query | Node.js 24 | 6.01 s | 712 MiB/s | 209 MiB |
-| Single-file detail | Chrome 159 Worker | 6.14 s | 465 MiB/s | 426 MiB |
-| Single-file detail | Node.js 24 | 4.72 s | 606 MiB/s | 430 MiB |
-| Single-file path search | Node.js 24 | 4.45 s | 642 MiB/s | 280 MiB |
+| Import and first query | Chrome 159 Worker | 5.56 s | 774 MiB/s | 355 MiB |
+| Import and first query | Node.js 24 | 6.11 s | 705 MiB/s | 207 MiB |
+| Single-file detail | Chrome 159 Worker | 6.30 s | 454 MiB/s | 430 MiB |
+| Single-file detail | Node.js 24 | 4.84 s | 591 MiB/s | 425 MiB |
+| Single-file path search | Node.js 24 | 4.56 s | 627 MiB/s | 281 MiB |
 
 Chrome used `timeline.importFiles` with one helper Worker. Node.js imported files sequentially. We measured throughput using bytes on disk and sampled Chrome renderer memory through the end of analysis. Node.js reported peak process RSS. Both detail tests used `analyzeDetail`. The path search used `searchFile` with the query `src/`.
 
 ### Resident queries
 
-After import, Node.js ran ten rounds of four queries in **8 ms**. Each round requested a full summary and filtered by file size, project and date. The average was **0.2 ms per query** without reopening the files. Fetching the first two pages of each of seven file rankings 500 times took **19 ms** for 7,000 calls, down from 22 ms in the release candidate.
+After import, Node.js ran ten rounds of four queries in **9 ms**. Each round requested a full summary and filtered by file size, project and date. The average was **0.225 ms per query** without reopening the files. Fetching the first two pages of each of seven file rankings 500 times took **20 ms** for 7,000 calls.
 
 [Benchmark scripts and settings](validation.md#版本性能实测)
 
@@ -213,7 +213,7 @@ Auto mode tries one helper for two or more files totaling at least 8 MiB unless 
 
 For sequential import, use `await timeline.import([{sourceId, input}])`. Each successful source replaces its previous revision. Concurrent writes during import or append fail with ENGINE_BUSY. The compact per-file reports distinguish usage completeness from opaque or truncated tool data. Query storage and request a page with `timeline.storageRanking({dateFrom, offset, limit})` using the same filters. A later suffix that invalidates the only provisional record removes the follower's previous totals.
 
-`inspectTrace(input, {query, maxMatches})` searches nonempty user and assistant messages by lowercase substring, including event mirrors as separate physical records. It returns locations, never message bodies. The default page holds up to 1,000 hits. Check matchingMessages, invalidRecords and truncatedRecords. It also returns explicit read_file calls with unambiguous structured success results and successful `patch_apply_end` changes. The development build also reads completed `FileChange` items and async assistant messages from paginated logs. In detail reports, MCP completion records supply the status of a unique direct call with a matching turn, call ID, server and tool name. Rebuild file reports and path indexes after upgrading from 0.3.0. File evidence is independent of the query. Treat paths as untrusted labels.
+`inspectTrace(input, {query, maxMatches})` searches nonempty user and assistant messages by lowercase substring, including event mirrors as separate physical records. It returns locations, never message bodies. The default page holds up to 1,000 hits. Check matchingMessages, invalidRecords and truncatedRecords. It also returns explicit read_file calls with unambiguous structured success results and successful `patch_apply_end` changes. Version 0.3.1 also reads completed `FileChange` items and async assistant messages from paginated logs. In detail reports, MCP completion records supply the status of a unique direct call with a matching turn, call ID, server and tool name. Rebuild file reports and path indexes after upgrading from 0.3.0. File evidence is independent of the query. Treat paths as untrusted labels.
 
 `indexedRecords(blob)` reads headers from decoded JSONL and exposes a lazy read method. `scanImages(blob)` fingerprints literal inline Base64 image URLs under recognized media keys, with separate raw and binary hashes. `createArchive([{id, blob}])` shares identical URL strings within or across files. It preserves all bytes including malformed lines. `restoreArchive(blob)` checks the manifest and each reconstructed file before returning Blob objects. Default output budget is 16 GiB. IDs are opaque, untrusted labels. Integrity checks do not authenticate the author. Archives contain private data and apply no redaction, encryption or image transcoding.
 
@@ -238,7 +238,7 @@ Use `@winrisef/codex-session/audit` (ESM with top-level await) or the static mod
 - `analyzeDetail(input, options)` consumes one stream. Rust emits both timeline events and record locations in one pass. The SDK keeps projected records and a JS evidence graph. The default body limit per needed record is 64 MiB, adjustable via maxRecordBytes up to 512 MiB. Set maxDecodedBytes on untrusted input. Offsets refer to decoded JSONL and source.size counts physical bytes.
 - `parseDetail(file, options)` also keeps a decoded snapshot for searchTrace, inspectTrace and conversation export. It defaults to 8 GiB decoded and allows 512 MiB per requested body. The audit inspectTrace accepts a snapshot and a trace event.
 - `commandStats.count` counts visible commands. Successful and failed counts apply once per process with visible commands. Interruptions count as failures. With `shell: false` the command count is zero and outcomes cover all processes.
-- In the development build, reuse the same `File` object for repeated searches with a `SearchCache`. Reopening a file creates a separate index even when its metadata matches. Old path names only match records that contain them.
+- In 0.3.1, reuse the same `File` object for repeated searches with a `SearchCache`. Reopening a file creates a separate index even when its metadata matches. Old path names only match records that contain them.
 - `searchFile({file, query, mode: 'files'})` requests file evidence only. `exportCommands(file, commandSources(result.activity.tools))` extracts static commands in order. Import `commandSources` from `/analytics`. Inspect one event with `inspectEvent(file, event)` to combine its references in the supplied order, with up to 100 attachments.
 - Call `searchTrace(snapshot, query)` once or `await createTraceIndex(snapshot, {maxBytes})` for repeated searches. The latter retains lowercase visible fields in a separate WASM instance. The default trigram strategy prunes candidate groups within the budget and verifies exact matches. Fields totaling less than 256 KiB, insufficient space, queries shorter than three UTF-8 bytes or `strategy: 'linear'` use sequential matching. Each `index.search(query, {offset, limit})` returns `{total, lines}` in source order. The default page holds 100 lines, up to 10,000. The logical index budget defaults to 96 MiB and is capped at 512 MiB. Call `index.dispose()` when done.
 - Check result.diagnostics and coverage for unknowns, truncation and unmatched calls. Keep the bundled Bash, PowerShell and CMD grammars as `.wasm.gz` alongside `web-tree-sitter.wasm`. Set shell to false to omit shell inference or supply a trusted absolute shellBaseUrl ending in a slash. Use a Worker for large files.

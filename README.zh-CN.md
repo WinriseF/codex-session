@@ -6,12 +6,12 @@
 
 Rust 宿主可以在 SDK 源码工作区直接使用[原生流式读取器](docs/native.md)，支持普通 JSONL、Gzip 和 Zstd。
 
-本文介绍 **0.3.0**。本版新增独立的 `/analytics` 入口，改进了 Token 统计、工具调用分析和浏览器批量导入。升级前请查看[变更记录](CHANGELOG.md)和[迁移说明](docs/migration.md#从稳定版升级)。
+**0.3.1** 修复了分页日志中的文件变更、异步消息和 MCP 工具状态漏记，也修正了文件移动和替换后的搜索结果。从 0.3.0 升级后，请重新导入原始日志并重建搜索索引。详见[变更记录](CHANGELOG.md)和[迁移说明](docs/migration.md#从稳定版升级)。
 
 ## 安装
 
 ```sh
-npm install --save-exact @winrisef/codex-session@0.3.0
+npm install --save-exact @winrisef/codex-session@0.3.1
 ```
 
 [npm 包](https://www.npmjs.com/package/@winrisef/codex-session) 已包含预编译 WASM 和 TypeScript 类型声明，使用者无需安装 Rust。
@@ -90,23 +90,23 @@ File / Blob / Node stream
 
 ## 性能实测
 
-在 Apple M6 上，Chrome Worker 用 **5.41 秒**导入了 89 个会话文件（共 4.18 GiB）并完成首次汇总，平均每秒处理 **791 MiB**。
+在 Apple M6 上，Chrome Worker 用 **5.56 秒**导入了 90 个会话文件（共 4.21 GiB）并完成首次汇总，平均每秒处理 **774 MiB**。
 
 | 任务 | 运行环境 | 耗时 | 峰值内存 |
 | --- | --- | ---: | ---: |
-| 导入 4.18 GiB 并首次汇总 | Chrome 159 Worker | 5.41 秒 | 353 MiB |
-| 导入 4.18 GiB 并首次汇总 | Node.js 24 | 6.01 秒 | 209 MiB |
-| 解析 2.79 GiB 单文件详情 | Chrome 159 Worker | 6.14 秒 | 426 MiB |
-| 解析 2.79 GiB 单文件详情 | Node.js 24 | 4.72 秒 | 430 MiB |
-| 在 2.79 GiB 文件中搜索路径 | Node.js 24 | 4.45 秒 | 280 MiB |
+| 导入 4.21 GiB 并首次汇总 | Chrome 159 Worker | 5.56 秒 | 355 MiB |
+| 导入 4.21 GiB 并首次汇总 | Node.js 24 | 6.11 秒 | 207 MiB |
+| 解析 2.79 GiB 单文件详情 | Chrome 159 Worker | 6.30 秒 | 430 MiB |
+| 解析 2.79 GiB 单文件详情 | Node.js 24 | 4.84 秒 | 425 MiB |
+| 在 2.79 GiB 文件中搜索路径 | Node.js 24 | 4.56 秒 | 281 MiB |
 
-导入后，Node.js 完成 40 次汇总和筛选共用 **8 毫秒**，平均每次 **0.2 毫秒**。按七种顺序翻页查看文件排名，7,000 次查询共用 **19 毫秒**。这些查询都无需重读文件。
+导入后，Node.js 完成 40 次汇总和筛选共用 **9 毫秒**，平均每次 **0.225 毫秒**。按七种顺序翻页查看文件排名，7,000 次查询共用 **20 毫秒**。这些查询都无需重读文件。
 
-以上为 `0.3.0` 本地实测，取 5 次运行的中位数。[测试方法](docs/validation.md#版本性能实测)
+以上为 `0.3.1` 本地实测，取 5 次运行的中位数。[测试方法](docs/validation.md#版本性能实测)
 
 ## 验收与范围
 
-[版本验收](docs/validation.md#版本验收记录)覆盖四个 JS 入口。标量和 SIMD 构建各通过 426 项 JS 测试，Rust 全特性 Debug 和 Release 各通过 108 项测试。
+[版本验收](docs/validation.md#版本验收记录)覆盖四个 JS 入口。标量和 SIMD 构建各通过 449 项 JS 测试，Rust 全特性 Debug 和 Release 各通过 108 项测试。
 
 运行 `npm run verify` 验证 Rust、JS、超大流、离线安装包、Chrome 页面与 Worker。参见[贡献指南](CONTRIBUTING.md)和[第三方声明](THIRD_PARTY_NOTICES.txt)。
 

@@ -1,10 +1,10 @@
-# SDK 接口 · 0.3.0
+# SDK 接口 · 0.3.1
 
 [English guide](guide.en.md) · [架构](architecture.md) · [迁移](migration.md) · [验收](validation.md)
 
 ESM 包 `@winrisef/codex-session` 包含类型声明和预编译 WASM。可在桌面浏览器模块 Worker 内直接导入根入口。原生 Rust 的内部结构不直接成为 npm 公共接口。
 
-使用 `npm install --save-exact @winrisef/codex-session@0.3.0` 安装本文对应的版本。从 `0.2.0` 升级请先阅读[迁移说明](migration.md#从稳定版升级)和[变更记录](../CHANGELOG.md)。Rust 应用可直接使用[工作区原生库](native.md)。
+使用 `npm install --save-exact @winrisef/codex-session@0.3.1` 安装本文对应的版本。从 `0.2.0` 升级请先阅读[迁移说明](migration.md#从稳定版升级)和[变更记录](../CHANGELOG.md)。Rust 应用可直接使用[工作区原生库](native.md)。
 
 | npm 入口 | 浏览器静态模块 | 适用场景 |
 | --- | --- | --- |
@@ -264,8 +264,8 @@ try {
 - `await timeline.analyze(file)` 单遍分析用量、工具批次、关联来源、步骤窗口和回合。工具结果可先于调用到达。共享批次仅有一份耗时。缺少显式耗时时尝试通过时间戳关联，无法确定则保留 null。超长工具正文字段按 256 KiB 上限跳过，检查 truncatedFields、opaqueExecs、partialExecs 和 unlinkedContinuations 决定是否回退。
 - 同一调用 ID 在返回结果后再次使用时，工具和进程保留各自的来源、状态和输出。原始 `callId` 可重复，引用请使用返回的 `id`。多个同名调用同时等待结果时，无法判定归属的结果记为 `TOOL_RESULT_AMBIGUOUS`。结果中的明确状态优先于正文，普通命令在独立的 `Output:` 或 `Final output:` 分隔行之后的正文不提供退出码、耗时和句柄。脚本输出中的进程 JSON 必须同时满足两项条件，静态分析能证明该次调用只打印了完整的工具返回，且对象包含 `chunk_id` 和输出或耗时字段。仅打印 `r.output`、混合打印或来源不明时，即使正文形似进程返回也不采用其中的句柄和退出码。可证实的单独 ID 仍按打印规则匹配。脚本结束本身不能证明内部命令成功。`Script failed` 和 `Script terminated` 分别对应外层的失败和中断。仅有运行中的 Cell 时，不能据此推断 `write_stdin` 的目标。按明确 Cell ID 续接的 `wait` 可以返回原脚本打印的进程证据。
 - `fileAudit.changes` 按路径归并成功的文件变更。`patchAttempts` 统计补丁尝试次数，`changes.length` 是变更文件数，各文件的 `patches.length` 是该文件的变更次数。移动记录保留 `oldPath`。同一文件可同时出现在 `reads` 和 `changes`，用 `mergeFiles(fileAudit)` 可合并查看。
-- 开发版识别[分页日志的异步消息和 MCP 结果](codex-rollout.md#分页消息与工具结果)。异步通知和提问在详情中显示为独立的 `assistant` 事件。对同一回合内唯一匹配的直接 MCP 调用，`activity.tools` 补充完成状态和证据来源。
-- 开发版补充了[分页日志的文件变更](codex-rollout.md#文件变更)。`0.3.0` 只识别旧版补丁事件。升级后请重新分析原始日志，并清空旧的路径搜索索引。
+- `0.3.1` 识别[分页日志的异步消息和 MCP 结果](codex-rollout.md#分页消息与工具结果)。异步通知和提问在详情中显示为独立的 `assistant` 事件。对同一回合内唯一匹配的直接 MCP 调用，`activity.tools` 补充完成状态和证据来源。
+- `0.3.1` 补充了[分页日志的文件变更](codex-rollout.md#文件变更)。`0.3.0` 只识别旧版补丁事件。升级后请重新分析原始日志，并清空旧的路径搜索索引。
 - `fileAudit.readOperations` 包含直接读取工具的调用数，以及至少有一个可识别文件路径的 Shell 读取命令数。一个命令读取多个文件只计一次操作，每个文件分别记录来源。例如 `nl -ba src/lib.rs | sed -n '1,8p'` 记一次，单独对标准输入编号不计。文件的 `occurrences[].status` 来自对应工具或进程，不能作为逐个文件确实读出的证明。
 - Shell 文件读取只统计命令的显式文件参数。`cat -n a.txt > b.txt 2> err.txt` 只记录 `a.txt`，`cat < a.txt` 没有显式文件参数。带引号、转义或由直接参数数组传入的 `>` 可以是文件名的一部分。
 - [进程 ID 有效期](codex-rollout.md#进程-id-有效期)按记录顺序判断。收到明确退出结果后，新轮询不再关联旧进程。遇到可核实的后台结束标记时，可按显式 ID 继续收取输出，也允许随后启动的新进程使用同一 ID。归属不明时保持未关联。并发轮询返回互相矛盾的终止证据时，进程状态为 `unknown`，退出码为空，详情保留来源和 `TOOL_RESULT_CONFLICT` 诊断。
@@ -325,7 +325,7 @@ try {
 
 `await inspectTrace(input, { query, maxMatches, signal, onProgress, wasm })` 在 Rust 中单遍扫描。支持与摘要相同的流、Gzip 和 Zstd 输入。按 Unicode 小写后的字面子串搜索 user、assistant 消息及 user_message、agent_message 事件。query 为空时匹配所有非空可见消息。按物理记录返回位置，镜像事件分别保留。跳过推理密文、图片和历史替换快照。query 最多 4096 个 UTF-8 字节。matchingMessages 为命中行数，messages 默认最多返回 1000 条，可设为 0 到 100000。
 
-files 独立于搜索条件。仅关联具有唯一 call_id 且有结构化成功结果的 read_file，允许结果先到。补丁来源包括明确成功的 `patch_apply_end` 和开发版支持的 `item_completed` 中状态为 `completed` 的 `FileChange`。按原始路径输出 `add`、`update` 和 `delete`。移动在这里按原路径计为 `update`，详情中可查看目标路径。不会从正文、Shell 命令或搜索命中推断访问。路径仅作不可信标签。source 指向读取调用或补丁事件，result 指向读取结果。所有位置均相对解压后的 JSONL。
+files 独立于搜索条件。仅关联具有唯一 call_id 且有结构化成功结果的 read_file，允许结果先到。补丁来源包括明确成功的 `patch_apply_end` 和 `item_completed` 中状态为 `completed` 的 `FileChange`。按原始路径输出 `add`、`update` 和 `delete`。移动在这里按原路径计为 `update`，详情中可查看目标路径。不会从正文、Shell 命令或搜索命中推断访问。路径仅作不可信标签。source 指向读取调用或补丁事件，result 指向读取结果。所有位置均相对解压后的 JSONL。
 
 消息文本、拼接内容和参数以 256 KiB 为上限，单个补丁最多保留 1024 个路径，路径键原文最多 256 字节。检查 truncatedRecords 和 invalidRecords 以识别不完整结果。文件证据和关联标识使用 16 MiB 逻辑预算，超限返回 RESOURCE_LIMIT。
 
@@ -392,7 +392,7 @@ try {
 - `commandStats.count` 统计可见命令数。`successful` 和 `failed` 按含可见命令的进程计数，完成算成功，失败和中断算失败，未知、等待与运行中均不计。关闭 Shell 解析时，命令数为零，结果按所有进程统计。
 - `/analytics` 提供 tokenMetrics、chartSamples、commandRows、mergeFiles、filterFiles、indexTrace 和 matchEvents。已解析的补丁可直接读取 normalizedPatch，片段保留原 diff。
 - `/audit` 与包根均导出 `conversationPages(decodeInput(file), pageBytes?, pageSize?)` 顺序返回可见对话片段及物理行号。首次迭代按需加载随包 WASM。默认每页 4 MiB 或 12 条，跳过超过 512 KiB 的行。每条最多展示 2048 个 UTF-16 单元并保留完整字符。调用方可随时终止迭代。
-- 开发版按实际 `File` 对象隔离搜索索引。重复搜索时复用同一对象。重新选择的文件即使键、大小和修改时间都相同，也会重新建立索引。移除版本后，尚未结束的搜索可返回结果，但不会再写回已移除的索引。文件移动后搜索旧名只会匹配记录该旧名的行。
+- `0.3.1` 按实际 `File` 对象隔离搜索索引。重复搜索时复用同一对象。重新选择的文件即使键、大小和修改时间都相同，也会重新建立索引。移除版本后，尚未结束的搜索可返回结果，但不会再写回已移除的索引。文件移动后搜索旧名只会匹配记录该旧名的行。
 - 在 `/audit` 中用 `searchFile({file,query,mode},{key,cache,signal})` 搜索 messages、tools 或 files。key 使用目录内唯一键。默认不保留索引，可选传入同一目录的 `new SearchCache(bytes)`，支持 clear 和按 versionOf 生成的版本集合 prune。命中总数与每份最多 20 个物理行号分开返回。工具搜索跳过超过 1 MiB 的行。身份筛选使用 `/analytics` 的 matchesIdentity。
 - 详情使用 `createTraceReader(file)`、`reader.search(query,signal)` 和 `reader.dispose()`，压缩数据流式查询，普通文件索引超出预算时回退扫描。取消一次查询会立即结束该次等待，其他查询仍可共用正在构建的索引。索引构建失败后可重试，释放读取器会同时停止建索引。用 `inspectEvent(file,event,signal?)` 按引用查看压缩或普通文件。读取引用期间可以取消并重试。同一事件的多处引用按顺序合并，普通输出和原文预览各限 262,144 个 UTF-16 码元，最多返回 100 个附件。超长 `compact` 记录的原文预览取前 256 KiB，舍弃结尾不完整的字符。
 - 用 `exportCommands(file, commandSources(result.activity.tools))` 获取静态命令数组。`commandSources` 位于 `/analytics`，保留恢复嵌套脚本所需的前置记录。普通文件按引用读取，压缩文件顺序解压整份输入。命令导出和 `searchFile` 的 `files` 模式按需提取信息，均省去完整 JS 详情对象。

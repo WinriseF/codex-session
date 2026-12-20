@@ -8,14 +8,16 @@
 
 ## 版本验收记录
 
-`0.3.0` 于 2026-12-20 在 Node.js 24.22.1、npm 11.19.1、Rust 1.99.1 和 Chrome 159.0.8154.110 上验收。安装命令和升级注意事项见[迁移说明](migration.md#从稳定版升级)。
+`0.3.1` 于 2026-12-20 在 Node.js 24.22.1、npm 11.19.1、Rust 1.99.1 和 Chrome 159.0.8154.110 上验收。安装命令和升级注意事项见[迁移说明](migration.md#从稳定版升级)。
 
 | 验收范围 | 本地结果 |
 | --- | --- |
-| 标量与 SIMD128 | 两次 `npm run verify` 各通过 426 项 JS 测试，覆盖超过 4 GiB 的流、取消、失败重试和离线安装 |
+| 标量与 SIMD128 | 两次 `npm run verify` 各通过 449 项 JS 测试，覆盖超过 4 GiB 的流、取消、失败重试和离线安装 |
 | Rust 全特性 | Debug、Release 各通过 108 项测试，包含文档示例。Clippy 和格式检查通过 |
 | 语法及安装包 | 120 个 Shell 语法样本通过对照。安装包包含 114 个文件，含 95 个 dist 文件。已检查文档链接、10 个 Node 示例、Chrome 页面和模块 Worker |
 | 常规回归测试 | 独立验证 960 组筛选、6,720 次排序及分页、654 个逐字节追加快照和 7 处归档字节篡改，覆盖替换、取消与重试 |
+
+本版新增的回归测试覆盖分页文件变更、异步消息、MCP 状态、路径搜索和文件替换。详见[分页事件验证](#分页事件验证)和[文件变更验证](#文件变更验证)。
 
 ### 公开入口统计
 
@@ -29,24 +31,24 @@
 
 运行时导出按各入口模块命名空间的 `Object.keys` 计数，包含常量和类。类型检查使用 `scripts/check-contracts.mjs`，分别计入类型和值，同名声明可能计两次。表中按入口相加，未将跨入口的重导出去重。三个 WASM 资源路径单独发布。与 `0.2.0` 对照时，原有三个入口的 171 个类型和值均可用新版声明赋给旧声明，四个函数的反向赋值存在差异，详见[迁移说明](migration.md#从稳定版升级)。
 
-`npm run stats:source` 统计本版生产源码，Rust 23,824 行、TypeScript 5,218 行，Rust 占 82.03%。去除仅用于生成绑定的 Rust 属性并计入手写声明后为 81.70%。源码比例只反映代码构成。
+`npm run stats:source` 统计本版生产源码，Rust 24,222 行、TypeScript 5,228 行，Rust 占 82.25%。去除仅用于生成绑定的 Rust 属性并计入手写声明后为 81.92%。源码比例只反映代码构成。
 
 ## 版本性能实测
 
-2026-12-20 在 Apple M6 上测试 `0.3.0`，使用 89 个本地会话文件，共 4.18 GiB。最大文件为 2.79 GiB。各项取 5 次运行的中位数，吞吐量按磁盘文件字节数计算。
+2026-12-20 在 Apple M6 上测试 `0.3.1`，使用 90 个本地会话文件，共 4.21 GiB。最大文件为 2.79 GiB。各项取 5 次运行的中位数，吞吐量按磁盘文件字节数计算。
 
 | 任务 | 运行环境 | 耗时 | 平均吞吐量 | 峰值 RSS |
 | --- | --- | ---: | ---: | ---: |
-| 全目录导入及首次查询 | Chrome 159 Worker | 5.41 秒 | 791 MiB/s | 353 MiB |
-| 全目录导入及首次查询 | Node.js 24 | 6.01 秒 | 712 MiB/s | 209 MiB |
-| 最大文件详情解析 | Chrome 159 Worker | 6.14 秒 | 465 MiB/s | 426 MiB |
-| 最大文件详情解析 | Node.js 24 | 4.72 秒 | 606 MiB/s | 430 MiB |
-| 最大文件路径搜索 | Node.js 24 | 4.45 秒 | 642 MiB/s | 280 MiB |
+| 全目录导入及首次查询 | Chrome 159 Worker | 5.56 秒 | 774 MiB/s | 355 MiB |
+| 全目录导入及首次查询 | Node.js 24 | 6.11 秒 | 705 MiB/s | 207 MiB |
+| 最大文件详情解析 | Chrome 159 Worker | 6.30 秒 | 454 MiB/s | 430 MiB |
+| 最大文件详情解析 | Node.js 24 | 4.84 秒 | 591 MiB/s | 425 MiB |
+| 最大文件路径搜索 | Node.js 24 | 4.56 秒 | 627 MiB/s | 281 MiB |
 
-- Chrome 使用 `timeline.importFiles` 和一个辅助 Worker，最大文件首次报告进度用时 41 毫秒。峰值取渲染进程从启动 Worker 到 SDK 返回结果期间的 RSS，每 100 毫秒采样并在解析完成时补采一次。
+- Chrome 使用 `timeline.importFiles` 和一个辅助 Worker，最大文件首次报告进度用时 42 毫秒。峰值取渲染进程从启动 Worker 到 SDK 返回结果期间的 RSS，每 100 毫秒采样并在解析完成时补采一次。
 - Node.js 使用 `timeline.import` 顺序导入，Zstd 文件由磁盘 Blob 提供。峰值取进程完成分析时的最大 RSS。两端都用 `analyzeDetail` 解析详情。路径搜索使用 `searchFile`，搜索词为 `src/`。
-- 常驻查询先预热，再将全量汇总、按大小、按项目和按日期筛选四种查询各运行 10 次。40 次共 8 毫秒，平均每次 0.2 毫秒。
-- 文件排名按七种顺序各取前两页，每页 10 条。重复 500 轮，7,000 次查询共用 19 毫秒，较候选版缩短 13.6%。
+- 常驻查询先预热，再将全量汇总、按大小、按项目和按日期筛选四种查询各运行 10 次。40 次共 9 毫秒，平均每次 0.225 毫秒。
+- 文件排名按七种顺序各取前两页，每页 10 条。重复 500 轮，7,000 次查询共用 20 毫秒。
 
 复测使用以下命令，`ROLLOUTS` 指向本地会话目录。
 
@@ -58,28 +60,26 @@ CODEX_SESSION_RENDERER_RSS=1 npm run test:worker:real -- "$ROLLOUTS" --bench-det
 
 ## 发布包对照
 
-相同文件、相同读取范围下，两版的导入、详情、搜索和查询结果一致。下表列出五轮实测中位数。查询耗时从导入完成、预热结束后开始计算，进程峰值内存包含导入。
+两个版本对同一批文件的目录导入、筛选和排名结果一致。下表列出五轮实测中位数。常驻查询在预热后计时，进程峰值内存包含导入。
 
-| 任务 | RC 耗时 | 0.3.0 耗时 | RC 峰值 RSS | 0.3.0 峰值 RSS |
+| 任务 | 0.3.0 耗时 | 0.3.1 耗时 | 0.3.0 峰值 RSS | 0.3.1 峰值 RSS |
 | --- | ---: | ---: | ---: | ---: |
-| Chrome Worker 导入和首次汇总 | 5,415 ms | 5,412 ms | 352 MiB | 353 MiB |
-| Node.js 导入和首次汇总 | 6,010 ms | 6,010 ms | 207 MiB | 209 MiB |
-| Chrome Worker 解析详情 | 6,142 ms | 6,141 ms | 426 MiB | 426 MiB |
-| Node.js 解析详情 | 4,700 ms | 4,717 ms | 422 MiB | 430 MiB |
-| Node.js 路径搜索 | 4,445 ms | 4,453 ms | 280 MiB | 280 MiB |
-| Node.js 汇总和筛选 40 次 | 8 ms | 8 ms | 215 MiB | 214 MiB |
-| Node.js 排名分页 7,000 次 | 22 ms | 19 ms | 210 MiB | 214 MiB |
+| Chrome Worker 导入和首次汇总 | 5,550 ms | 5,561 ms | 358 MiB | 355 MiB |
+| Node.js 导入和首次汇总 | 6,165 ms | 6,105 ms | 208 MiB | 207 MiB |
+| Node.js 汇总和筛选 40 次 | 8 ms | 9 ms | 215 MiB | 214 MiB |
+| Node.js 排名分页 7,000 次 | 20 ms | 20 ms | 211 MiB | 216 MiB |
 
-本次以 npm 上的 `0.3.0-rc.1` 为基准。脚本校验基准包的 SHA-512，分别离线安装两个版本，比较四个入口的导出名称、运行时类型和 TypeScript 声明的双向兼容性。
+本次以 npm 上的 `0.3.0` 为基准。脚本校验基准包的 SHA-512，分别离线安装两个版本，比较四个入口的导出名称、运行时类型和 TypeScript 声明的双向兼容性。
 
 ```sh
+npm run build
 mkdir -p target/release
-npm pack @winrisef/codex-session@0.3.0-rc.1 --pack-destination target/release --ignore-scripts
+npm pack @winrisef/codex-session@0.3.0 --pack-destination target/release --ignore-scripts
 npm pack --offline --ignore-scripts --pack-destination target/release
-npm run test:release -- target/release/winrisef-codex-session-0.3.0-rc.1.tgz target/release/winrisef-codex-session-0.3.0.tgz "$ROLLOUTS"
+npm run test:release -- target/release/winrisef-codex-session-0.3.0.tgz target/release/winrisef-codex-session-0.3.1.tgz "$ROLLOUTS"
 ```
 
-省略目录参数可单独检查公开接口。将 `ROLLOUTS` 设为本地会话目录，其中至少一份日志须达到 1 GiB。脚本交替运行两个版本，在 Node.js 和 Chrome Worker 中比较结果、耗时及峰值 RSS。每个场景各运行五轮。
+省略目录参数可单独检查公开接口。将 `ROLLOUTS` 设为本地会话目录，其中至少一份日志须达到 1 GiB。脚本先核对本地构建和安装包中的运行文件，再交替测量两版的目录导入、筛选和排名。详情和搜索使用修复版，按原始日志验证变更、消息和工具状态。每个计时场景各运行五轮。
 
 ## 开发版验收顺序
 

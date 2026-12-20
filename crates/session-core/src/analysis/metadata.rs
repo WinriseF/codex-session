@@ -81,8 +81,19 @@ impl MetadataCollector {
                 });
             }
             Some(
-                "turn_context" | "response_item" | "event_msg" | "compacted" | "world_state"
-                | "rollback" | "token_usage_record",
+                "turn_context"
+                | "response_item"
+                | "event_msg"
+                | "compacted"
+                | "world_state"
+                | "rollback"
+                | "token_usage_record"
+                | "dynamic_tools_updated"
+                | "inter_agent_communication"
+                | "inter_agent_communication_metadata"
+                | "retained_context"
+                | "security_risk_score"
+                | "realtime_item",
             ) => {}
             _ => return Ok(false),
         }

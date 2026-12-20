@@ -25,6 +25,8 @@ pub struct Event {
     #[serde(skip_serializing_if = "Option::is_none")]
     at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    turn_start: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     turn: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cwd: Option<String>,
@@ -134,6 +136,14 @@ fn delta(start: Option<i64>, end: Option<i64>) -> Option<f64> {
 impl Turn {
     fn observe(&mut self, e: &Event) {
         use Kind::*;
+        // A terminal event can also supply the recorded start when the
+        // beginning of a turn is absent from the log.
+        if let Some(start) = e.turn_start
+            && self.priority < 5
+        {
+            self.start = Some(start);
+            self.priority = 5;
+        }
         let priority = match e.kind {
             Context => {
                 self.model = e.model.clone().or(self.model.take());
@@ -547,12 +557,22 @@ impl<'a> Tools<'a> {
             i
         };
         if let Some(id) = id {
-            self.calls.insert(id, (i, continued, e.binding.print));
+            // A live Code Mode wait delivers the original script's prints.
+            // Require an explicit cell target, never an implicit process poll.
+            let print = if continued
+                && !e.binding.script
+                && matches!(e.calls.as_slice(),[(name,Some(key))] if name=="wait" && key.starts_with("cell:"))
+            {
+                self.owners[i].1.binding.print
+            } else {
+                e.binding.print
+            };
+            self.calls.insert(id, (i, continued, print));
             for result in self.pending.remove(id).unwrap_or_default() {
                 if result.kind == Kind::Result {
                     self.open_calls.remove(id);
                 }
-                self.result(i, continued, result, e.binding.print)
+                self.result(i, continued, result, print)
             }
         }
     }

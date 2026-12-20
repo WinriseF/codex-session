@@ -8,7 +8,9 @@ use inspection::Measurements;
 use metadata::MetadataCollector;
 use serde::Serialize;
 
-pub use inspection::{Breakdown, Bucket, Distribution, Inspection, Inventory, RecordedTiming};
+pub use inspection::{
+    Breakdown, Bucket, CommandOutcomes, Distribution, Inspection, Inventory, RecordedTiming,
+};
 pub use metadata::Metadata;
 pub use usage::{Counts, Step, TokenUsage};
 
@@ -107,7 +109,7 @@ struct SummaryAnalysis {
 fn detail_fields(row: &Record) -> Option<serde_json::Value> {
     use serde_json::json;
     let p = row.fields();
-    Some(match (row.kind.as_deref()?, row.payload_type()) {
+    Some(match (row.kind.as_deref()?, row.activity_type()) {
         ("session_meta", _) => json!({"cwd":p["cwd"].as_str()}),
         ("turn_context", _) => {
             json!({"turn_id":p["turn_id"].as_str(),"cwd":p["cwd"].as_str(),"model":p["model"].as_str()})
@@ -117,7 +119,7 @@ fn detail_fields(row: &Record) -> Option<serde_json::Value> {
             json!({"type":"token_count","info":{"model_context_window":p["info"]["model_context_window"].json()}})
         }
         ("event_msg", Some("task_started")) => {
-            json!({"type":"task_started","turn_id":p["turn_id"].as_str(),"started_at":p["started_at"].as_str()})
+            json!({"type":"task_started","turn_id":p["turn_id"].as_str(),"started_at":crate::timeline::activity::projection::turn_start(&p["started_at"])})
         }
         ("event_msg", Some(kind @ ("task_complete" | "turn_aborted"))) => {
             json!({"type":kind,"turn_id":p["turn_id"].as_str()})
@@ -173,9 +175,8 @@ impl Analysis for SummaryAnalysis {
                 events.push(host);
                 return self.ledger.observe(row, diagnostics, self.max_samples);
             }
-            let payload = row.fields();
             let kind = row.kind.as_deref();
-            let sub = payload["type"].as_str();
+            let sub = row.activity_type();
             let wanted = match kind {
                 Some("turn_context") => true,
                 Some("event_msg") => matches!(

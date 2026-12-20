@@ -252,11 +252,12 @@ pub(super) fn observe(e: &mut Event, host: &mut Host, p: &FieldValue) {
             .find_map(|item| item["status"].as_str().filter(|s| !s.is_empty())),
     );
     let eligible = matches!(status, None | Some(Status::Running));
+    // A yielded script proves the cell can be waited on, not that its
+    // command has a live stdin session.
     e.running = eligible
-        && (e.cell.is_some()
-            || e.handle.is_some()
+        && (e.handle.is_some()
             || status == Some(Status::Running)
-            || running(text));
+            || (!e.binding.wrapper && (e.cell.is_some() || running(text))));
     // The host may supply an alias or a detail-only process ID after the
     // projection. Explicit exits still override any such evidence.
     let may_link = host.source.is_some() || host.tail.is_some() || !e.sessions.is_empty();

@@ -1,5 +1,7 @@
 // Independent checks for the local rollout verifier. Retain counters and
 // locations, never whole transcripts. Only fixed labels and counts escape.
+import { observeRolloutShape } from './rollout-shapes.mjs'
+
 const names = {
   input_tokens: 'input',
   cached_input_tokens: 'cachedInput',
@@ -81,6 +83,7 @@ export async function verifyRows(stream, index, summary, { result, inferredModel
     mirrors = [],
     contexts = new Map(),
     compact = new Set()
+  const turns = new Map()
   const calls = new Map()
   const locations = new Map()
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
@@ -115,8 +118,26 @@ export async function verifyRows(stream, index, summary, { result, inferredModel
       stats.invalid++
       continue
     }
+    observeRolloutShape(row, stats)
     const { type, payload: p } = row ?? {}
     check('record type', typeof type === 'string' && record?.type === type)
+    if (
+      type === 'event_msg' &&
+      typeof p?.turn_id === 'string' &&
+      p.turn_id &&
+      ['task_started', 'turn_started', 'task_complete', 'turn_complete', 'turn_aborted'].includes(p.type)
+    ) {
+      const t = turns.get(p.turn_id) ?? {}
+      const valid = (n) => Number.isSafeInteger(n) && Math.abs(n) <= 8_640_000_000_000
+      if (valid(p.started_at)) t.start ??= p.started_at * 1000
+      if (!['task_started', 'turn_started'].includes(p.type)) {
+        t.end = valid(p.completed_at) ? p.completed_at * 1000 : undefined
+        if (Number.isSafeInteger(p.duration_ms) && p.duration_ms >= 0) t.duration = p.duration_ms
+        if (Number.isSafeInteger(p.time_to_first_token_ms) && p.time_to_first_token_ms >= 0)
+          t.first = p.time_to_first_token_ms
+      }
+      turns.set(p.turn_id, t)
+    }
     if (type === 'compacted') compact.add(at.line)
     if (type === 'session_meta') {
       if (typeof p?.model === 'string') activeModel = sessionModel = p.model
@@ -127,7 +148,10 @@ export async function verifyRows(stream, index, summary, { result, inferredModel
         ) ||
         [p?.source, thread, p?.originator].some((value) => /sub_?agent|fork/i.test(JSON.stringify(value)))
     }
-    if (type === 'turn_context' || (type === 'event_msg' && p?.type === 'task_started')) {
+    if (
+      type === 'turn_context' ||
+      (type === 'event_msg' && ['task_started', 'turn_started'].includes(p?.type))
+    ) {
       if (typeof p?.turn_id === 'string' && p.turn_id !== currentTurn) {
         currentTurn = p.turn_id
         activeModel = sessionModel
@@ -219,6 +243,14 @@ export async function verifyRows(stream, index, summary, { result, inferredModel
       original &&
         same(ref, original, full ? ['sequence', 'byteStart', 'byteEnd', 'lineEnd'] : ['byteStart', 'byteEnd'])
     )
+  }
+  const byId = new Map(result.performance.turns.map((t) => [t.id, t]))
+  for (const [id, t] of turns) {
+    const actual = byId.get(id)
+    if (t.start !== undefined) check('turn start seconds', Date.parse(actual?.startedAt) === t.start)
+    if (t.end !== undefined) check('turn end seconds', Date.parse(actual?.endedAt) === t.end)
+    if (t.duration !== undefined) check('turn duration ms', actual?.durationMs === t.duration)
+    if (t.first !== undefined) check('first token ms', actual?.firstResponseLatencyMs === t.first)
   }
   verifyTools(result, calls, reference, check)
   verifyLedger(

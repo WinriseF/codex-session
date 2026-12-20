@@ -1,6 +1,6 @@
 # 技术架构
 
-[项目目标](../GOALS.md) · [接口](api.md) · [验收](validation.md)
+[项目目标](../GOALS.md) · [接口](api.md) · [验收](validation.md) · [Codex 写入格式](codex-rollout.md)
 
 ## 数据流
 

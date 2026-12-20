@@ -212,3 +212,32 @@ test('independent reference rejects altered totals, eligibility, coverage and pr
   ])
     assert.ok(errors[label], label)
 })
+
+test('raw timing checks reject substituted row times and changed latency units', async () => {
+  const data = raw(
+    { type: 'event_msg', payload: { type: 'turn_started', turn_id: 'a', started_at: 1767225600 } },
+    context,
+    counted('test', 10),
+    {
+      type: 'event_msg',
+      payload: {
+        type: 'turn_complete',
+        turn_id: 'a',
+        started_at: 1767225600,
+        completed_at: 1767225601,
+        duration_ms: 850,
+        time_to_first_token_ms: 5
+      }
+    }
+  )
+  assert.deepEqual((await verify(data)).errors, {})
+  const { errors } = await verify(data, (_, __, detail) => {
+    const [turn] = detail.result.performance.turns
+    turn.startedAt = turn.endedAt
+    turn.endedAt = undefined
+    turn.durationMs = 1000
+    turn.firstResponseLatencyMs = 5000
+  })
+  for (const key of ['turn start seconds', 'turn end seconds', 'turn duration ms', 'first token ms'])
+    assert.equal(errors[key], 1)
+})

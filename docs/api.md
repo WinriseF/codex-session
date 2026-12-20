@@ -45,7 +45,8 @@ ESM 包 `@winrisef/codex-session` 包含类型声明和预编译 WASM。可在�
 只需查看文件构成时调用 `await engine.inspect(input)`。还要用量明细时调用 `await engine.summarize(input, { includeInspection: true })`，从 `summary.inspection` 取得相同的两项统计。也可以在批处理、创建常驻库或创建追加实例时启用。默认关闭。合并模式只读一次，数据库按文件返回这两项统计。
 
 - `inventory` 按顶层记录、event_msg 子类型、response_item 子类型和 item_completed 的 item 类型分别统计 `records` 和 `bytes`。每条有效记录按整行解压字节计入对应类别，含行尾换行，排除文件 BOM、空行和无效记录。各层有重叠，不能跨层相加。历史快照内的嵌套内容不重复计数。
-- `recordedTiming` 只统计 task_complete 和 turn_aborted 中明确记录的首响应及回合耗时。相同 turn_id 的每个字段各取最后一个有效非负安全整数毫秒值。缺失 ID 单独计数，不推算时间。各指标独立返回样本量、均值、按向上取整排名计算的 P50 和 P95，无样本时统计值为 null。
+- 存在 `event_msg.item_completed` 且 `item.type` 为 `CommandExecution` 时，`inventory.commandOutcomes` 给出按物理行计数的 `completed`、`failed`、`declined`、`inProgress`、`conflicts` 与 `unknown`。六者相加等于 `inventory.completedItems.CommandExecution.records`。成功但退出码非零、失败但退出码为零记为冲突。未知状态或无效退出码记为未知。另列有效的有符号 32 位退出码数 `withExitCode` 与合法秒、纳秒结构数 `withDuration`。这两项可以重叠。未出现命令项时省略整个字段。不要把这些计数与工具调用数相加。
+- `recordedTiming` 只统计 task_complete（含 turn_complete）和 turn_aborted 中明确记录的首响应及回合耗时。相同 turn_id 的每个字段各取最后一个有效非负安全整数毫秒值。缺失 ID 单独计数，不推算时间。各指标独立返回样本量、均值、按向上取整排名计算的 P50 和 P95，无样本时统计值为 null。
 - 每层最多 256 个分类，每个标签最多 256 个 UTF-8 字节。最多 10 万个不同终止回合 ID，合计最多 8 MiB。超限返回 `RESOURCE_LIMIT`。
 
 ## 流式解压
@@ -261,10 +262,11 @@ try {
 - `partialExecs` 单独统计已识别工具、但所用辅助函数含未知插值的外层 exec。仅在未知片段位于普通字符串字面量内时尝试展开，受影响的参数保持未知。详情用一条 `EXEC_PARTIAL_INPUT` 诊断指向首次出现的位置，具体命令与文件路径仅按已知参数提取。该指标不包含在 `opaqueExecs` 内，也不代表所有动态参数的数量。
 - `wait` 的 Cell ID 与 `write_stdin` 的进程 ID 分开匹配，保留冒号和字符串中的前导零。数字 ID 必须是 JS 安全整数。若同名字段的两种写法冲突、值无效或动态值无法确认，关联保持未知。只有确实缺少标识时，才允许按同回合唯一运行的命令推断。明确的失败、退出或回合中断会停止这种推断。单条命令依次打印输出和 `session_id` 时，要求脚本完成头、输出、数字 ID 各占一块。输出末行的数字不能单独证明关联。并行结果只能归属批次时，子进程状态仍为未知。多任务轮询的共同结果只提供来源，不重复分配耗时。可通过详情轨迹中的 `resolvedInput` 查看由已保存函数还原的输入，原始记录仍以 `refs` 为准。
 - `await timeline.analyze(file)` 单遍分析用量、工具批次、关联来源、步骤窗口和回合。工具结果可先于调用到达。共享批次仅有一份耗时。缺少显式耗时时尝试通过时间戳关联，无法确定则保留 null。超长工具正文字段按 256 KiB 上限跳过，检查 truncatedFields、opaqueExecs、partialExecs 和 unlinkedContinuations 决定是否回退。
-- 同一调用 ID 在返回结果后再次使用时，工具和进程保留各自的来源、状态和输出。原始 `callId` 可重复，引用请使用返回的 `id`。多个同名调用同时等待结果时，无法判定归属的结果记为 `TOOL_RESULT_AMBIGUOUS`。结果中的明确状态优先于正文，普通命令在独立的 `Output:` 或 `Final output:` 分隔行之后的正文不提供退出码、耗时和句柄。脚本输出中的进程 JSON 必须同时满足两项条件，静态分析能证明该次调用只打印了完整的工具返回，且对象包含 `chunk_id` 和输出或耗时字段。仅打印 `r.output`、混合打印或来源不明时，即使正文形似进程返回也不采用其中的句柄和退出码。可证实的单独 ID 仍按打印规则匹配。脚本结束本身不能证明内部命令成功。
+- 同一调用 ID 在返回结果后再次使用时，工具和进程保留各自的来源、状态和输出。原始 `callId` 可重复，引用请使用返回的 `id`。多个同名调用同时等待结果时，无法判定归属的结果记为 `TOOL_RESULT_AMBIGUOUS`。结果中的明确状态优先于正文，普通命令在独立的 `Output:` 或 `Final output:` 分隔行之后的正文不提供退出码、耗时和句柄。脚本输出中的进程 JSON 必须同时满足两项条件，静态分析能证明该次调用只打印了完整的工具返回，且对象包含 `chunk_id` 和输出或耗时字段。仅打印 `r.output`、混合打印或来源不明时，即使正文形似进程返回也不采用其中的句柄和退出码。可证实的单独 ID 仍按打印规则匹配。脚本结束本身不能证明内部命令成功。`Script failed` 和 `Script terminated` 分别对应外层的失败和中断。仅有运行中的 Cell 时，不能据此推断 `write_stdin` 的目标。按明确 Cell ID 续接的 `wait` 可以返回原脚本打印的进程证据。
 - 旧回合的结束或中断事件只更新对应回合。明确记录的 0 ms 保留为零，只有缺少耗时才从时间戳推算。吞吐率与平均耗时仅使用耗时为正的回合。
 - 筛选模型时，首响应和回合耗时只统计模型匹配的回合。未知模型回合仍参与未指定模型的统计。文件的末次模型不用于补齐回合。升级时请从源文件重建旧版 `TimelineFile` 缓存。
 - 时间线和详情共用工具耗时证据。工具结果读取 payload、其 `output` 或 `result` 及结果下一层的 `data`、`result`、`output` 中的 `wall_time_seconds` 或 `wallTimeSeconds`，也识别文本行首的 `Wall time`。工具结束事件读取 `duration.secs` 和 `duration.nanos`。显式零值有效，忽略任意嵌套的元数据。步骤统计只计算执行区间与步骤窗口的交集。
+- [官方回合记录](codex-rollout.md#回合与用量)中 `task_started` 和 `task_complete` 也接受 `turn_started` 和 `turn_complete`。优先使用合法整数秒 `started_at`、`completed_at`，缺失时可用行时间等已有证据。摘要位置和物理行时间保持原样。独立记录的 `duration_ms` 和 `time_to_first_token_ms` 优先于秒级时间差。
 - 单文件 `analysis.activity` 与 `analysis.performance` 给出完整会话的活动及性能汇总。详情步骤的推理条数、助手消息和起始记录按回合分别结算。没有时间证据的批次仍计入执行次数。
 - `timeline.query(filter)` 的 `cacheRate` 等于缓存输入除以总输入。`outputPerStep` 使用命中回合的输出量除以对应步骤数。分母为零时返回 null。项目键由适配器提供，Rust 对每份文件决定唯一存储归属，项目 Token 仍按步骤拆分。
 - `timeline.put(timelineFile(id, analysis))` 提交或替换文件，也可用缓存中的 TimelineFile 恢复。单文件关联最多收集 25 万条事件，事件 JSON 字符总量上限为 48 × 1024²。单次命令上限 64 MiB，索引按编码大小限 128 MiB、最多一万个文件。调用 `query({ dateFrom, dateTo, project, model, minBytes, maxBytes })` 按闭区间日期查询，字节上界不含，未分配量只在未指定日期、模型及项目时加入。分位数由命中的原始样本重算。文件按时间跨度入选，跨度覆盖文件首尾、步骤和回合的日期，乱序记录同样可筛选。每个命中文件只计算一次存储量。标准带时区时间按实际时刻比较，`lastUsedAt` 返回原始字符串。

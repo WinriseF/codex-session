@@ -221,7 +221,7 @@ impl Ledger {
                 update_text(&mut self.cwd, &p["cwd"]);
                 None
             }
-            Some("event_msg") => match p["type"].as_str() {
+            Some("event_msg") => match row.activity_type() {
                 Some("task_started") => {
                     self.enter_turn(&p["turn_id"]);
                     None

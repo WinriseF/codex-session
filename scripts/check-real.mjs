@@ -3,6 +3,7 @@ import { readdirSync, statSync, createReadStream } from 'node:fs'
 import { resolve } from 'node:path'
 import { createZstdDecompress, createGunzip } from 'node:zlib'
 import { verifyRows } from './verify-rows.mjs'
+import { checkCommandInventory } from './rollout-shapes.mjs'
 import { measurePricing } from './measure-pricing.mjs'
 import { createEngine, createTimeline, timelineSnapshot } from '../dist/index.js'
 import { analyzeDetail } from '../dist/audit/index.js'
@@ -76,6 +77,8 @@ async function run(root) {
         detail,
         measurePricing(snapshot, detail)
       )
+      const { inventory } = await engine.inspect(source(file))
+      checkCommandInventory(stats, inventory, check)
       for (const [key, n] of Object.entries(stats)) totals[key] = (totals[key] ?? 0) + n
       for (const [key, n] of Object.entries(errors)) issues[key] = (issues[key] ?? 0) + n
       totals.files++

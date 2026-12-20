@@ -74,6 +74,16 @@ impl Record {
     pub fn payload_type(&self) -> Option<&str> {
         self.fields["type"].as_str()
     }
+    /// The Codex wire protocol accepts both turn aliases. Keep the original
+    /// spelling in the raw payload and physical inventory.
+    pub(crate) fn activity_type(&self) -> Option<&str> {
+        match (self.kind.as_deref(), self.payload_type()) {
+            (Some("event_msg"), Some("turn_started")) => Some("task_started"),
+            (Some("event_msg"), Some("turn_complete")) => Some("task_complete"),
+            (_, value) => value,
+        }
+    }
+
     pub fn role(&self) -> Option<&str> {
         self.fields["role"].as_str()
     }

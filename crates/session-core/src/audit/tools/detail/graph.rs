@@ -66,6 +66,7 @@ fn fact(kind: Kind, seq: Row) -> Fact {
         duration: None,
         synthetic: false,
         script_only: false,
+        wrapper: None,
         usage: None,
     }
 }
@@ -79,6 +80,13 @@ impl Journal {
         {
             return;
         }
+        fn apply(data: &mut ResultData, print: Print, cells: &mut HashMap<String, Print>) {
+            if let Some(cell) = &data.ids.cell_id {
+                cells.insert(cell.clone(), print);
+            }
+            data.resolve(print);
+        }
+        let mut cells = HashMap::new();
         let mut calls = HashMap::new();
         let mut early: HashMap<&str, Vec<&mut ResultData>> = HashMap::new();
         for row in &mut self.rows {
@@ -87,14 +95,20 @@ impl Journal {
                     let Some(id) = d.call_id.as_deref() else {
                         continue;
                     };
-                    calls.insert(id, d.print);
+                    let print = match &d.target {
+                        Target::Cell(cell) if d.name == "wait" => {
+                            cells.get(cell).copied().unwrap_or(Print::Other)
+                        }
+                        _ => d.print,
+                    };
+                    calls.insert(id, print);
                     for data in early.remove(id).unwrap_or_default() {
-                        data.resolve(d.print);
+                        apply(data, print, &mut cells);
                     }
                 }
-                Body::Output(id, data, _) if data.has_json() => {
+                Body::Output(id, data, _) if data.has_json() || data.ids.cell_id.is_some() => {
                     if let Some(&print) = calls.get(id.as_ref()) {
-                        data.resolve(print);
+                        apply(data, print, &mut cells);
                     } else {
                         early.entry(id).or_default().push(data);
                     }
@@ -206,6 +220,7 @@ impl Journal {
                         duration: row.duration,
                         status: data.status,
                         script_only: data.script_only,
+                        wrapper: data.wrapper_status(),
                         synthetic: *synthetic,
                         ..fact(Kind::Result, seq)
                     });

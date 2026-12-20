@@ -169,8 +169,8 @@ fn exact(v: &Value<'_>) -> Option<String> {
 fn boundary(root: &str, sub: &str, category: &str) -> Kind {
     match (root, sub) {
         ("turn_context", _) => Kind::Context,
-        ("event_msg", "task_started") => Kind::Start,
-        ("event_msg", "task_complete") => Kind::End,
+        ("event_msg", "task_started" | "turn_started") => Kind::Start,
+        ("event_msg", "task_complete" | "turn_complete") => Kind::End,
         ("event_msg", "turn_aborted") => Kind::Abort,
         _ if category == "user" => Kind::User,
         _ if category == "assistant" => Kind::Assistant,

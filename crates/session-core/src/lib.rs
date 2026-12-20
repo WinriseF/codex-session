@@ -12,8 +12,8 @@ pub mod timeline;
 pub mod trace;
 
 pub use analysis::{
-    Analyzer, Breakdown, Bucket, Counts, Diagnostic, Diagnostics, Distribution, Inspection,
-    Inspector, Inventory, Metadata, RecordedTiming, Step, Summary, TokenUsage,
+    Analyzer, Breakdown, Bucket, CommandOutcomes, Counts, Diagnostic, Diagnostics, Distribution,
+    Inspection, Inspector, Inventory, Metadata, RecordedTiming, Step, Summary, TokenUsage,
 };
 pub use reader::{Location, Reader, Record};
 

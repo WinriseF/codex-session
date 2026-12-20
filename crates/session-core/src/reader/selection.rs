@@ -18,6 +18,7 @@ pub(super) enum Scope {
     Root,
     Payload,
     Item,
+    ItemDuration,
     Git,
     Thread,
     Info,
@@ -42,6 +43,10 @@ impl Scope {
         }
         match self {
             Self::Root => keys!("type" | "timestamp" | "payload"),
+            Self::Item if matches!(selection, Selection::Inspect | Selection::Combined) => {
+                keys!("type" | "status" | "exit_code" | "duration")
+            }
+            Self::ItemDuration => keys!("secs" | "nanos"),
             Self::Item => keys!("type"),
             Self::Blocks | Self::Changes => None,
             Self::Payload if selection == Selection::Trace => keys!(
@@ -114,6 +119,7 @@ impl Scope {
                         | "call_id"
                         | "name"
                         | "started_at"
+                        | "completed_at"
                         | "duration"
                         | "input"
                         | "arguments"
@@ -187,6 +193,7 @@ impl Scope {
             (Self::Tool, "output" | "result" | "data") => Self::Timing,
             (Self::Payload, "changes") => Self::Changes,
             (Self::Changes, _) | (Self::Payload, "item") => Self::Item,
+            (Self::Item, "duration") => Self::ItemDuration,
             (Self::Payload, "git") => Self::Git,
             (Self::Payload, "thread_source") => Self::Thread,
             (Self::Payload, "source" | "originator") => Self::Origin,

@@ -13,8 +13,22 @@ fn valid(id: &str) -> bool {
     !id.is_empty() && !matches!(id, "null" | "undefined") && units(id) <= 256
 }
 
+fn script_status(text: &str) -> Option<Status> {
+    if starts_with_word(text, "Script completed") {
+        Some(Status::Completed)
+    } else if starts_with_word(text, "Script running") {
+        Some(Status::Running)
+    } else if starts_with_word(text, "Script failed") {
+        Some(Status::Failed)
+    } else if starts_with_word(text, "Script terminated") {
+        Some(Status::Interrupted)
+    } else {
+        None
+    }
+}
+
 pub(crate) fn script_wrapper(text: &str) -> bool {
-    starts_with_word(text, "Script completed") || starts_with_word(text, "Script running")
+    script_status(text).is_some()
 }
 
 #[derive(Default)]
@@ -289,7 +303,7 @@ pub(crate) fn append(output: &mut String, next: &str) {
 }
 
 pub(crate) struct ResultData {
-    wrapper: bool,
+    wrapper: Option<Status>,
     structured: bool,
     pub output: String,
     pub status: Status,
@@ -299,13 +313,16 @@ pub(crate) struct ResultData {
 }
 
 impl ResultData {
+    pub fn wrapper_status(&self) -> Option<Status> {
+        self.wrapper.filter(|_| !self.structured)
+    }
     pub fn has_json(&self) -> bool {
         !self.ids.sessions.is_empty() || self.ids.printed_exit.is_some()
     }
     // The envelope can precede its call. Keep candidates separate from
     // explicit evidence until the matching script's projection is known.
     pub fn resolve(&mut self, print: super::exec::Print) {
-        if !print.accepts(self.wrapper) {
+        if !print.accepts(self.wrapper.is_some()) {
             self.ids.sessions.clear();
             self.ids.printed_exit = None;
             return;
@@ -411,22 +428,24 @@ pub(crate) fn parse(payload: &Value<'_>, alias: Option<&str>, keep: bool) -> Res
             .and_then(|s| s.parse::<f64>().ok())
             .filter(|n| n.is_finite())
     };
+    let wrapper = script_status(text);
     let status = structured
         .or_else(|| explicit_status(None, None, exit_code, None))
         .unwrap_or_else(|| {
             if ids.session_id.is_some() || ids.cell_id.is_some() || running(text) {
                 Status::Running
+            } else if let Some(status) = wrapper {
+                status
             } else if success == Some(true) {
                 Status::Completed
             } else {
                 text_status(text)
             }
         });
-    let script_only = status == Status::Completed
+    let script_only = wrapper.is_some()
         && structured.is_none()
         && exit_code.is_none()
-        && starts_with_word(text, "Script completed");
-    let wrapper = script_wrapper(text);
+        && ids.session_id.is_none();
     let output = if !keep {
         String::new()
     } else if let Some(end) = prefix(&output_text) {

@@ -26,6 +26,55 @@ pub struct Inventory {
     pub responses: Groups,
     #[cfg_attr(feature = "bindings", ts(type = "Record<string, RecordBucket>"))]
     pub completed_items: Groups,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "bindings", ts(optional))]
+    pub command_outcomes: Option<CommandOutcomes>,
+}
+
+/// Physical item_completed records. A Code Mode child has its own runtime
+/// UUID, so this inventory never creates or attaches a logical invocation.
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
+#[derive(Default, Debug, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandOutcomes {
+    pub completed: u64,
+    pub failed: u64,
+    pub declined: u64,
+    pub in_progress: u64,
+    pub conflicts: u64,
+    pub unknown: u64,
+    pub with_exit_code: u64,
+    pub with_duration: u64,
+}
+impl CommandOutcomes {
+    fn observe(&mut self, item: &FieldValue) {
+        let raw = &item["exit_code"];
+        let code = raw
+            .as_number()
+            .filter(|n| n.fract() == 0. && (i32::MIN as f64..=i32::MAX as f64).contains(n));
+        self.with_exit_code += u64::from(code.is_some());
+        let duration = &item["duration"];
+        if duration["secs"].as_counter().is_some()
+            && duration["nanos"]
+                .as_counter()
+                .is_some_and(|n| n < 1_000_000_000)
+        {
+            self.with_duration += 1;
+        }
+        if !raw.is_null() && code.is_none() {
+            self.unknown += 1;
+            return;
+        }
+        match item["status"].as_str() {
+            Some("completed") if code.is_some_and(|n| n != 0.) => self.conflicts += 1,
+            Some("failed") if code == Some(0.) => self.conflicts += 1,
+            Some("completed") => self.completed += 1,
+            Some("failed") => self.failed += 1,
+            Some("declined") => self.declined += 1,
+            Some("in_progress") => self.in_progress += 1,
+            _ => self.unknown += 1,
+        }
+    }
 }
 
 fn tally(groups: &mut Groups, kind: &str, bytes: u64) -> Result<(), Error> {
@@ -116,8 +165,14 @@ impl Measurements {
                     && let Some(item) = payload["item"]["type"].as_str()
                 {
                     tally(&mut self.inventory.completed_items, item, bytes)?;
+                    if item == "CommandExecution" {
+                        self.inventory
+                            .command_outcomes
+                            .get_or_insert_default()
+                            .observe(&payload["item"]);
+                    }
                 }
-                if matches!(sub, "task_complete" | "turn_aborted") {
+                if matches!(row.activity_type(), Some("task_complete" | "turn_aborted")) {
                     self.record_timing(payload)?;
                 }
             }

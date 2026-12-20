@@ -76,6 +76,8 @@ pub struct Fact {
     synthetic: bool,
     #[serde(skip)]
     script_only: bool,
+    #[serde(skip)]
+    wrapper: Option<Status>,
     // Only request facts have usage (output, reasoning, timestamp present).
     usage: Option<(u64, u64, bool)>,
 }
@@ -454,7 +456,11 @@ impl State {
                 e.status
             }
         };
-        t.status = outcome(t);
+        t.status = if t.children > 0 {
+            e.wrapper.unwrap_or_else(|| outcome(t))
+        } else {
+            outcome(t)
+        };
         if t.refs.last() != Some(&e.seq) {
             t.refs.push(e.seq);
         }

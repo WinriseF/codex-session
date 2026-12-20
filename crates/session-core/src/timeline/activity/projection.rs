@@ -61,6 +61,17 @@ pub(super) fn positive(v: &FieldValue) -> Option<f64> {
     v.as_number()
         .filter(|n| (0.0..=crate::MAX_SAFE as f64).contains(n))
 }
+// Wire timestamps are signed Unix seconds. Millisecond durations and the
+// original row timestamp have separate meanings and stay untouched.
+fn turn_ms(v: &FieldValue) -> Option<i64> {
+    let n = v.as_number()?;
+    (n.fract() == 0.0 && n.abs() <= 8_640_000_000_000.).then(|| (n as i64) * 1000)
+}
+pub(crate) fn turn_start(v: &FieldValue) -> Option<String> {
+    turn_ms(v)
+        .map(crate::timeline::calendar::utc)
+        .or_else(|| text(v))
+}
 fn text(v: &FieldValue) -> Option<String> {
     v.as_str().map(str::to_owned)
 }
@@ -110,7 +121,7 @@ impl Event {
     pub fn project(row: &Record, detail: bool, literals: bool) -> Option<(Self, Host)> {
         use Kind::*;
         let p = row.fields();
-        let sub = row.payload_type().unwrap_or_default();
+        let sub = row.activity_type().unwrap_or_default();
         let kind = match row.kind.as_deref()? {
             "turn_context" => Context,
             "event_msg" => match sub {
@@ -147,13 +158,14 @@ impl Event {
         if detail {
             host.source = Some(row.location);
             host.kind = row.kind.clone();
-            host.sub = row.payload_type().map(str::to_owned);
+            host.sub = row.activity_type().map(str::to_owned);
         }
         let mut e = Self {
             binding: super::bindings::Binding::pending(),
             source: row.location,
             kind,
             at: None,
+            turn_start: None,
             turn: text(&p["turn_id"]),
             cwd: None,
             model: None,
@@ -173,8 +185,14 @@ impl Event {
                 e.cwd = text(&p["cwd"]);
                 e.model = text(&p["model"]);
             }
-            Start => host.start = text(&p["started_at"]),
+            Start => {
+                e.turn_start = turn_ms(&p["started_at"]);
+                e.at = e.turn_start;
+                host.start = text(&p["started_at"]);
+            }
             End | Abort => {
+                e.turn_start = turn_ms(&p["started_at"]);
+                e.at = turn_ms(&p["completed_at"]);
                 e.first = positive(&p["time_to_first_token_ms"]);
                 e.duration = positive(&p["duration_ms"]);
             }
@@ -255,7 +273,9 @@ impl Event {
             .as_deref()
             .filter(|s| !s.is_empty())
             .or(host.timestamp.as_deref());
-        self.at = stamp.and_then(crate::timeline::calendar::instant);
+        self.at = self
+            .at
+            .or_else(|| stamp.and_then(crate::timeline::calendar::instant));
         let date_fallback = stamp.is_some_and(|s| !s.is_empty()) && self.at.is_none();
         if !date_fallback && !detail {
             host.timestamp = None;

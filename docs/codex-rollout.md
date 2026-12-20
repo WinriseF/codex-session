@@ -1,0 +1,36 @@
+# 从 Codex 写入代码核对会话格式
+
+上游基线为 [openai/codex `07dbaa63`](https://github.com/openai/codex/commit/07dbaa63b2fbff7a0e8540b8ac07541613435d9f)。以下链接固定到同一提交。SDK 只依赖本仓库的实现与合成回归。升级基线时分别核对协议定义、发出事件的调用点、持久化条件和最终序列化结果。
+
+## 一条记录怎样落盘
+
+| 上游证据 | SDK 的处理 |
+| --- | --- |
+| [写入器](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/rollout/src/recorder.rs#L2318-L2357)给每行写入 UTC 时间和可选的 `ordinal`，展开记录，再写换行。 | `Location.sequence` 仍按输入的物理记录编号，不用 `ordinal` 替代行号、序号或字节范围。 |
+| [记录枚举](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/history/src/rollout_payload.rs#L48-L95)与[响应封装](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/history/src/rollout_payload.rs#L261-L295)将协议项展开到 `payload`，响应可另带元数据和 ID 分配信息。 | `analysis/metadata.rs` 识别顶层类型。动态工具更新、代理通信及其元数据、保留上下文、风险评分、实时项只计入记录构成，不由类型名推断消息或消耗。 |
+| [保存策略](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/rollout/src/policy.rs#L141-L224)选择持久化事件。[分页模式](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/rollout/src/policy.rs#L261-L308)保留更多完成项，命令输出允许被截断。 | 同一操作可有响应项和展示事件。缺少旧版 `exec_command_end` 不能单独说明命令丢失。事件数量、逻辑工具数、进程数分别统计。 |
+| [文件选择](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/rollout/src/compression.rs#L1334-L1354)在同路径有普通和 Zstd 两份记录时优先普通文件。 | SDK 可独立读取两种文件。目录查询以调用方给出的文件标识为准。同名文件不一定内容相同，SDK 不会自行抛弃一份输入。 |
+| [图片封装](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/rollout/src/image_envelope.rs#L88-L107)可以写入占位内容及顶层 `images` 指针、摘要、前缀等信息。 | 只把文件内确实存在的字节作为原始证据。外部资源不自动访问，封装出现次数只在本地核验中统计。尚未验证外置原图的独立还原。 |
+
+## 回合与用量
+
+- [事件别名](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/protocol/src/protocol.rs#L1593-L1605)允许读入 `turn_started` 和 `turn_complete`。默认写法是 `task_started` 和 `task_complete`。分析时统一行为，构成统计保留实际拼写。
+- [开始和结束](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/protocol/src/protocol.rs#L2518-L2582)与[中断](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/protocol/src/protocol.rs#L4832-L4860)使用整数 Unix 秒。[计时实现](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/core/src/turn_timing.rs#L229-L248)独立测量毫秒耗时。时间线将秒转换为毫秒，详情返回 UTC 字符串。终止事件可补缺失的开始时间。保留明确的 `duration_ms`、`time_to_first_token_ms`，包括零。行时间是写入时刻。
+- [用量协议](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/protocol/src/protocol.rs#L2656-L2705)定义逐响应的 `usage`、当前回合累计的 `turn_token_usage` 与线程累计的 `thread_token_usage`。[累计逻辑](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/core/src/state/session.rs#L265-L305)在回合变化时重置回合计数。三个计数不能相加。模型可缺失，当前写入器在能取得采样模型时优先记录该模型。
+- [响应记账](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/core/src/session/mod.rs#L6526-L6552)和[不完整响应](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/core/src/session/mod.rs#L6445-L6476)说明有用量记录不保证响应正常结束。SDK 在 `analysis/usage.rs` 中按回合和完整分类计数与 `token_count` 一对一配对。模型缺失不外推价格。配对、冲突标志与目录汇总属于 SDK 对账规则。
+- [压缩项](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/history/src/lib.rs#L622-L642)中的 `latest_token_usage_record` 供[恢复线程](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/core/src/session/mod.rs#L2366-L2379)读取。嵌套快照和替换历史不能再算一次请求。
+
+## 工具与命令
+
+1. [输出序列化](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/core/src/tools/context.rs#L673-L698)将单一文本块折成字符串，多块保留数组。[协议](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/protocol/src/models.rs#L2377-L2405)中 `success` 是内部元数据，不能要求每份日志都包含此字段。
+2. [普通命令头](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/core/src/tools/context.rs#L619-L646)可以包含退出码、进程会话 ID、耗时和原始 Token 数。正文分隔行后出现的类似文本不作为进程头。
+3. [Code Mode 状态](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/core/src/tools/code_mode/mod.rs#L325-L339)分为运行、完成、失败、终止。[返回格式](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/core/src/tools/code_mode/output.rs#L19-L74)把脚本耗时写在首块，可附带内部耗时和开销。只采用外层总耗时。[等待处理器](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/core/src/tools/code_mode/wait_handler.rs#L151-L225)沿用脚本返回格式。显式的 Cell 等待可以延续已确认的打印来源，Cell 本身不能证明存在可写入的进程。脚本失败或终止不能证明某个子命令失败。
+4. [打印回调](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/code-mode-runtime/src/runtime/callbacks.rs#L80-L101)调用[文本序列化](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/code-mode-runtime/src/runtime/value.rs#L20-L39)。字符串直接作为文本，普通对象可转为 JSON。两者写出的字节可能完全一样，因此仅凭结果行无法区分 `text(r.output)` 与 `text(r)`。
+5. [嵌套返回对象](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/core/src/tools/context.rs#L566-L594)的 `chunk_id` 可缺失。[拦截补丁的路径](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs#L252-L271)可以没有进程 ID 和退出码。SDK 对打印 JSON 保守要求完整打印来源及可识别的进程结构。缺证据时保持未知。单独打印的 ID 按独立规则检查。
+6. [命令完成项](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/core/src/tools/events.rs#L574-L604)使用 [CommandExecutionItem](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/protocol/src/items.rs#L329-L370) 和[状态枚举](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/protocol/src/items.rs#L284-L301)。`inspect` 与合并检查按物理记录统计状态、冲突、有效退出码和耗时覆盖，不保留命令正文。[嵌套调用](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/core/src/tools/code_mode/delegate.rs#L414-L429)另有运行时 UUID。仅同回合、同命令文本或相邻位置不足以把这条记录归到某个源码子调用。
+
+## 回归与后续核验
+
+- `tests/codex-rollout.test.mjs` 用合成记录检查上述格式、独立时钟、脚本和命令状态、物理命令构成与未知字段。`tests/accuracy.test.mjs` 检查打印依据和项目筛选。`tests/reconcile.test.mjs` 故意改变预期来源、时间和覆盖数。
+- [本地对账](validation.md#本地对账)使用 `scripts/rollout-shapes.mjs` 和 `scripts/verify-rows.mjs` 从原始行独立计算，只输出固定分类与数值。对准同一输入前缀。不能用当前上游代码推断旧文件一定存在某个可选字段。
+- 后续优先验证能由独立 ID 唯一证明的命令结束和轮询归属，再核对回合累计、压缩恢复边界和外置图片封装。保持 SDK 与上游源码目录相互独立。

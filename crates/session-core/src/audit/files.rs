@@ -322,6 +322,8 @@ pub struct Change {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PatchSummary {
+    #[serde(skip)]
+    originals: [usize; 2],
     index: usize,
     ordinal: usize,
     operation: &'static str,
@@ -390,17 +392,27 @@ pub fn changes(input: Vec<Change>) -> Vec<Changes> {
             additions: 0,
             deletions: 0,
         });
-        for original in [c.path.as_str(), c.target.as_deref().unwrap_or("")] {
-            if !original.is_empty() && !group.original_paths.iter().any(|p| p == original) {
-                group.original_paths.push(original.into())
-            }
-        }
+        // Keep the exact aliases for this operation. Grouping by destination
+        // must not make a previous name match every later modification.
+        let mut intern = |name: String| {
+            group
+                .original_paths
+                .iter()
+                .position(|p| *p == name)
+                .unwrap_or_else(|| {
+                    group.original_paths.push(name);
+                    group.original_paths.len() - 1
+                })
+        };
+        let source = intern(c.path);
+        let target = c.target.map(intern).unwrap_or(source);
         if !group.operations.contains(&operation) {
             group.operations.push(operation)
         }
         group.additions += stats.additions;
         group.deletions += stats.deletions;
         group.patches.push(PatchSummary {
+            originals: [source, target],
             index,
             ordinal,
             path,

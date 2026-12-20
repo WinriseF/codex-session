@@ -12,8 +12,21 @@ export type SearchResult = import('../contracts.js').SearchResult
 // original instance and cannot repopulate a cleared index.
 export class SearchCache {
   private active?: ReturnType<typeof auditEngine>
+  private readonly identities = new WeakMap<File, number>()
+  private serial = 0
   constructor(readonly budget = 256 * 1024 ** 2) {
     if (!Number.isSafeInteger(budget) || budget < 0) throw new RangeError('Invalid search budget')
+  }
+  // Metadata alone cannot identify a newly opened file. The suffix
+  // stays compatible with versionOf/prune and no File is kept alive.
+  /** @internal */
+  indexKey(mode: SearchRequest['mode'], key: string, file: File) {
+    let id = this.identities.get(file)
+    if (id === undefined) {
+      id = ++this.serial
+      this.identities.set(file, id)
+    }
+    return mode + '#' + id + ':' + versionOf(key, file)
   }
   /** @internal */
   reader() {
@@ -81,7 +94,7 @@ export function searchFile(
   { file, query, mode }: SearchRequest,
   { cache, key = file.name, signal }: { cache?: SearchCache; key?: string; signal?: AbortSignal } = {}
 ) {
-  return search(file, mode, query, mode + ':' + versionOf(key, file), cache, signal)
+  return search(file, mode, query, cache?.indexKey(mode, key, file) ?? '', cache, signal)
 }
 export function searchTools(chunks: AsyncIterable<Uint8Array>, query: string) {
   return search(chunks, 'tools', query, '')

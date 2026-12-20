@@ -241,12 +241,24 @@ impl Directory {
     pub fn clear(&mut self) {
         self.entries.clear();
         self.used = 0;
+        for job in self.jobs.values_mut() {
+            job.candidate.value = None;
+        }
     }
     pub fn prune(&mut self, versions: HashSet<String>) {
+        let retained = |key: &str| {
+            key.split_once(':')
+                .is_some_and(|(_, v)| versions.contains(v))
+        };
+        // An in-flight caller still receives its result, but may no longer
+        // publish an index after its version has been removed.
+        for job in self.jobs.values_mut() {
+            if !retained(&job.id) {
+                job.candidate.value = None;
+            }
+        }
         self.entries.retain(|key, entry| {
-            let keep = key
-                .split_once(':')
-                .is_some_and(|(_, v)| versions.contains(v));
+            let keep = retained(key);
             if !keep {
                 self.used -= entry.bytes;
             }

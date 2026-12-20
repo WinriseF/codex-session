@@ -179,3 +179,33 @@ test('a read and a confirmed patch share one file entry without adding a tool ca
   assert.equal(entries[0].change.patches.length, 1)
   assert.equal(detail.activity.tools.filter((t) => t.normalizedName === 'apply_patch').length, 1)
 })
+
+test('legacy and paginated patch projections agree on missing, conflicting and failed outcomes', async () => {
+  const change = { 'a.ts': { type: 'update', unified_diff: diff } }
+  const old = (fields) => ({
+    type: 'event_msg',
+    payload: { type: 'patch_apply_end', changes: change, ...fields }
+  })
+  const input = encode(
+    old({ status: 'completed' }),
+    old({ success: true, status: 'declined' }),
+    old({ exit_code: 0 }),
+    old({ status: 'failed' }),
+    patch('completed', change),
+    patch('failed', change),
+    patch(undefined, change)
+  )
+  const {
+    result: { fileAudit: a }
+  } = await analyzeDetail(input)
+  assert.equal(a.patchAttempts, 4)
+  assert.equal(a.failedPatchAttempts, 2)
+  assert.deepEqual(
+    a.changes[0].patches.map((p) => p.sourceRef.line),
+    [1, 9]
+  )
+  assert.deepEqual(
+    (await inspectTrace(input)).files.map((p) => p.source.line),
+    [1, 9]
+  )
+})

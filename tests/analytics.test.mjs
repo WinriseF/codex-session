@@ -208,7 +208,7 @@ test('message and tool search preserves physical lines across BOM, mirrors and l
     assert.equal(result.count, 30)
     assert.equal(result.lines.length, 20)
   }
-  assert.equal(small.get('tools:' + versionOf(errors.name, errors)), undefined)
+  assert.equal(small.get(small.indexKey('tools', errors.name, errors)), undefined)
 })
 for (const [ext, encode] of [
   ['', (v) => v],
@@ -424,7 +424,7 @@ test('concurrent directory searches release only the aborted job and never publi
   controller.abort()
   await assert.rejects(pending, { code: 'ABORTED' })
   assert.equal(stopped, true)
-  assert.equal(cache.get('tools:' + versionOf('stalled', bad)), undefined)
+  assert.equal(cache.get(cache.indexKey('tools', 'stalled', bad)), undefined)
   bad.stream = original
   assert.equal(
     (await searchFile({ file: bad, query: 'partial', mode: 'tools' }, { key: 'stalled', cache })).count,

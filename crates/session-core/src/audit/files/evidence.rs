@@ -55,6 +55,8 @@ struct ReadGroup {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Patch {
+    #[serde(skip)]
+    originals: [usize; 2],
     #[cfg_attr(
         feature = "bindings",
         ts(type = "'create' | 'modify' | 'move' | 'delete'")
@@ -155,18 +157,48 @@ impl Audit {
             paths.push(Paths(vec![row.path.path], refs));
         }
         for row in self.changes {
-            let mut names = vec![row.path.path];
-            names.extend(row.original_paths);
-            let refs = row
-                .patches
-                .into_iter()
-                .map(|p| line(p.source_ref))
-                .collect::<Result<_, _>>()?;
-            paths.push(Paths(names, refs));
+            let mut groups = indexmap::IndexMap::new();
+            for patch in row.patches {
+                let entry = groups.entry(patch.originals).or_insert_with(|| {
+                    let mut names = vec![patch.path];
+                    if let Some(old) = patch.old_path {
+                        names.push(old);
+                    }
+                    for i in patch.originals {
+                        if !names.contains(&row.original_paths[i]) {
+                            names.push(row.original_paths[i].clone());
+                        }
+                    }
+                    Paths(names, vec![])
+                });
+                entry.1.push(line(patch.source_ref)?);
+            }
+            paths.extend(groups.into_values());
         }
         Ok(paths)
     }
 }
+// An absent or contradictory outcome proves neither success nor failure.
+fn patch_outcome(event: &Value<'_>, modern: bool) -> Option<bool> {
+    let status = match event["status"].text() {
+        Some("completed") => true,
+        Some("failed" | "declined") => false,
+        Some("success" | "succeeded") if !modern => true,
+        None if !modern && event["status"].missing() => event["success"].bool()?,
+        _ => return None,
+    };
+    if !event["success"].missing() && event["success"].bool() != Some(status) {
+        return None;
+    }
+    if status
+        && ((!event["is_error"].missing() && event["is_error"].bool() != Some(false))
+            || (!event["exit_code"].missing() && event["exit_code"].finite() != Some(0.)))
+    {
+        return None;
+    }
+    Some(status)
+}
+
 struct PatchInput {
     change: Change,
     seq: u32,
@@ -194,35 +226,21 @@ impl Collector {
         timestamp: Option<Text>,
         detail: bool,
     ) {
-        let (id, success) = if event["type"].text() == Some("FileChange") {
-            let success = match event["status"].text() {
-                Some("completed") => true,
-                Some("declined" | "failed") => false,
-                _ => return,
-            };
-            ("id", success)
-        } else {
-            ("call_id", event["success"].bool() == Some(true))
-        };
-        // An explicit conflicting flag cannot prove a successful write.
-        if success
-            && ((!event["success"].missing() && event["success"].bool() != Some(true))
-                || (!event["is_error"].missing() && event["is_error"].bool() != Some(false))
-                || (!event["exit_code"].missing() && event["exit_code"].finite() != Some(0.))
-                || (!event["status"].missing()
-                    && !matches!(
-                        event["status"].text(),
-                        Some("completed" | "success" | "succeeded")
-                    )))
-        {
+        let modern = event["type"].text() == Some("FileChange");
+        let Some(success) = patch_outcome(event, modern) else {
             return;
-        }
-        let call_id = event[id].text().map(Text::from);
+        };
         self.report.patch_attempts += 1;
-        let Some(map) = event["changes"].object().filter(|_| success) else {
+        if !success {
             self.report.failed_patch_attempts += 1;
             return;
+        }
+        let Some(map) = event["changes"].object() else {
+            return;
         };
+        let call_id = event[if modern { "id" } else { "call_id" }]
+            .text()
+            .map(Text::from);
         for (path, item) in map {
             let property =
                 |a: &str, b: &str| item[a].text().or_else(|| item[b].text()).map(str::to_owned);
@@ -293,6 +311,7 @@ impl Collector {
                     .map(|patch| {
                         let (seq, call_id, timestamp, diff) = &sources[patch.index];
                         Patch {
+                            originals: patch.originals,
                             operation: patch.operation,
                             path: patch.path,
                             normalized_patch: patch.normalized_patch,

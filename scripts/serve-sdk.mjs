@@ -1,4 +1,4 @@
-import { auditAssets } from './audit-assets.mjs'
+import { runtimeFiles } from './sdk-assets.mjs'
 import { existsSync, readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
@@ -11,7 +11,7 @@ export async function serveSdk(root, worker, html) {
     ['/worker.js', ['text/javascript', worker]]
   ])
   for (const file of [
-    ...auditAssets,
+    ...runtimeFiles,
     // A comparison build may predate the native detail journal.
     ...[
       'adapt',
@@ -25,23 +25,7 @@ export async function serveSdk(root, worker, html) {
     ]
       .map((name) => 'audit/' + name + '.js')
       .filter((file) => existsSync(join(root, file))),
-    'index.js',
-    'images.js',
-    'images.wasm',
-    'input.js',
-    'database.js',
-    'timeline.js',
-    'timeline-batch.js',
-    'timeline-worker.js',
-    ...(existsSync(join(root, 'tool-handles.js')) ? ['tool-handles.js'] : []),
-    'exec.js',
-    'acorn.js',
-    'archive.js',
-    'compression.js',
-    'zstd.wasm',
-    'types.js',
-    'wasm.js',
-    'session.wasm'
+    ...(existsSync(join(root, 'tool-handles.js')) ? ['tool-handles.js'] : [])
   ]) {
     routes.set('/sdk/' + file, [
       file.endsWith('.gz')

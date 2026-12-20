@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { auditPackage } from './audit-assets.mjs'
+import { distFiles, runtimeFiles } from './sdk-assets.mjs'
 import { checkDocs } from './check-docs.mjs'
 import { serveSdk } from './serve-sdk.mjs'
 import { tmpdir, homedir } from 'node:os'
@@ -24,34 +24,25 @@ try {
   )
   const builder = 'scripts/build-static.mjs'
   const paths = new Set(pack.files.map((f) => f.path))
-  for (const required of [
+  const expectedPaths = new Set([
+    ...distFiles,
     builder,
+    'package.json',
     'LICENSE',
     'THIRD_PARTY_NOTICES.txt',
     'CHANGELOG.md',
     'README.md',
     'README.zh-CN.md',
-    ...auditPackage,
-    'dist/contracts.d.ts',
-    'dist/acorn.js',
-    'dist/exec.js',
-    'dist/timeline-batch.js',
-    'dist/timeline-worker.js',
-    'dist/images.js',
-    'dist/images.wasm',
-    'dist/images.d.ts',
-    'dist/zstd.wasm',
-    'dist/session.wasm'
-  ]) {
-    assert.ok(paths.has(required), 'missing package file ' + required)
-  }
-  for (const { path } of pack.files) {
-    if (path === builder || auditPackage.has(path)) continue
-    assert.match(
-      path,
-      /^(dist\/(index|types|input|database|compression|timeline|timeline-batch|timeline-worker|archive|wasm|images|exec)\.(js|d\.ts)|dist\/contracts\.d\.ts|dist\/acorn\.js|dist\/(session|images|zstd)\.wasm|examples\/worker\/(index\.html|worker\.js)|README(\.zh-CN)?\.md|(GOALS|ROADMAP|CONTRIBUTING|CHANGELOG)\.md|docs\/(api|architecture|codex-rollout|validation|migration|native|guide\.en)\.md|package\.json|LICENSE|THIRD_PARTY_NOTICES\.txt)$/
+    'GOALS.md',
+    'ROADMAP.md',
+    'CONTRIBUTING.md',
+    'examples/worker/index.html',
+    'examples/worker/worker.js',
+    ...['api', 'architecture', 'codex-rollout', 'guide.en', 'migration', 'native', 'validation'].map(
+      (name) => 'docs/' + name + '.md'
     )
-  }
+  ])
+  assert.deepEqual(paths, expectedPaths, 'npm tarball differs from the SDK file list')
   writeFileSync(join(cwd, 'package.json'), '{"type":"module","private":true}')
   run('npm', 'install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund', './' + pack.filename)
   writeFileSync(
@@ -145,14 +136,12 @@ try {
   checkDocs(join(cwd, 'node_modules', pack.name), cwd, paths, fixture)
   const web = join(cwd, 'static')
   run(process.execPath, join(root, '..', builder), web)
-  for (const path of paths) {
-    if (!path.startsWith('dist/') || path.endsWith('.d.ts')) continue
-    const name = path.slice('dist/'.length)
+  for (const name of runtimeFiles) {
     const file = join(web, name)
     const original = readFileSync(join(root, name))
-    assert.ok(readFileSync(file).equals(original), path)
-    if (path.endsWith('.gz')) assert.ok(!existsSync(file + '.br'), path)
-    else assert.ok(brotliDecompressSync(readFileSync(file + '.br')).equals(original), path)
+    assert.ok(readFileSync(file).equals(original), name)
+    if (name.endsWith('.gz')) assert.ok(!existsSync(file + '.br'), name)
+    else assert.ok(brotliDecompressSync(readFileSync(file + '.br')).equals(original), name)
   }
   // The file whitelist cannot catch absolute build paths in panic strings.
   const wasm = Buffer.concat(

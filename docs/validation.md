@@ -165,11 +165,19 @@ Chrome 159.0.8154.110 模块 Worker 在 100 MiB 档的耗时从 71.25 ms 降至 
 
 按[官方源码对照](codex-rollout.md)核验版本、序列化和实际持久化策略。`tests/codex-rollout.test.mjs` 检查事件别名、Unix 秒与毫秒、压缩快照、脚本状态、Cell 续接及命令完成项。检查命令时混入大段无关正文、冲突退出码和无效纳秒值，要求按物理行计数且不增加调用。真实验收按每文件固定的长度额外调用一次 `inspect`，将命令构成与独立逐行计数比较。用独立时间字段核对回合开始、完成、耗时和首 Token 延迟。只记录聚合计数。
 
+## 分页事件验证
+
+`scripts/rollout-shapes.mjs` 按官方事件类型统计完成项，并与 SDK 的 `inventory.completedItems` 逐类比较。`scripts/verify-completions.mjs` 另从原始行验证详情、文件证据和异步消息。原始记录数与关联后的逻辑工具数分别检查。
+
+- `tests/paginated-message.test.mjs` 比较详情、对话分页、检索和 Markdown。检查提问、同文回复、跨字节读取和模型步骤归属。
+- `tests/mcp-outcome.test.mjs` 检查唯一调用、乱序返回、跨回合复用、重复 ID、错误状态及冲突。超大返回正文不进入结果关联。
+- `tests/search-lifecycle.test.mjs` 检查原路径与新路径的命中行、同元数据文件替换、并发搜索和删除版本后的迟到结果。
+
 ## 文件变更验证
 
 `tests/file-change.test.mjs` 验证旧版补丁和分页 `FileChange` 的创建、修改、移动与删除。覆盖多文件补丁、空行、非 ASCII 路径、跨块差异、Gzip、Zstd、失败、拒绝与未完成状态。分别检查根入口的文件证据、详情中的路径和行数、移动两端的搜索以及原文位置。
 
-`scripts/verify-rows.mjs` 按物理行从原始记录独立提取成功的变更，检查条数、调用 ID、路径、操作类型和来源范围。`tests/reconcile.test.mjs` 故意移除一条变更、改写路径和替换操作类型，验证检查能发现每种错误。
+`scripts/verify-completions.mjs` 按物理行从原始记录独立提取成功的变更，检查条数、调用 ID、路径、操作类型、增删文件的内容行数和来源范围。`tests/reconcile.test.mjs` 故意移除一条变更、改写路径和替换操作类型，验证检查能发现每种错误。
 
 ## 命令执行验证
 

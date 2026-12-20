@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { measurePricing } from '../scripts/measure-pricing.mjs'
-import { createEngine, createTimeline, timelineSnapshot } from '../dist/index.js'
+import { createEngine, createTimeline, inspectTrace, timelineSnapshot } from '../dist/index.js'
 import { analyzeDetail } from '../dist/audit/index.js'
 import { verifyRows } from '../scripts/verify-rows.mjs'
 
@@ -57,10 +57,11 @@ async function verify(input, mutate = () => {}) {
     const detail = await analyzeDetail(input)
     const runs = (await analyzeDetail(input, { shell: false })).result.processes
     const pricing = measurePricing(timelineSnapshot('check', analysis), detail)
-    mutate(index, summary, detail, pricing, analysis, runs)
+    const trace = await inspectTrace(input)
+    mutate(index, summary, detail, pricing, analysis, runs, trace)
     // Force a split inside the BOM, a Unicode character, CRLF and JSON keys.
     const chunks = Array.from(input, (b) => Buffer.of(b))
-    return await verifyRows(chunks, index, summary, detail, pricing, analysis, runs)
+    return await verifyRows(chunks, index, summary, detail, pricing, analysis, runs, trace)
   } finally {
     engine.dispose()
     db.dispose()
@@ -473,5 +474,56 @@ test('independent verification detects missing FileChange rows and wrong paths o
   ]) {
     const bad = await verify(input, (_, __, { result }) => mutate(result.fileAudit.changes))
     assert.ok(bad.errors['patch evidence'])
+  }
+})
+
+test('verification detects missing async replies, incorrect MCP outcomes and trace-only patch loss', async () => {
+  const done = (item) => ({ type: 'event_msg', payload: { turn_id: 'a', type: 'item_completed', item } })
+  const input = raw(
+    { type: 'turn_context', payload: { turn_id: 'a' } },
+    {
+      type: 'response_item',
+      payload: { type: 'function_call', call_id: 'm', name: 'fetch', namespace: 'mcp__test', arguments: '{}' }
+    },
+    done({
+      id: 'm',
+      type: 'McpToolCall',
+      server: 'test',
+      tool: 'fetch',
+      status: 'completed',
+      result: { isError: false }
+    }),
+    { type: 'response_item', payload: { type: 'function_call_output', call_id: 'm', output: 'opaque' } },
+    done({
+      type: 'AgentMessage',
+      id: 'notify',
+      delivery: 'async',
+      content: [{ type: 'Text', text: 'distinct' }]
+    }),
+    done({
+      type: 'FileChange',
+      id: 'write',
+      status: 'completed',
+      changes: { 'path.txt': { type: 'add', content: 'a\nb' } }
+    })
+  )
+  const ok = await verify(input)
+  assert.deepEqual(ok.errors, {})
+  assert.partialDeepStrictEqual(ok.stats, { mcpChecked: 1, asyncMessages: 1, patchEvents: 1, fileChanges: 1 })
+  const bad = await verify(input, (_i, _s, { result }, _p, _a, _r, trace) => {
+    result.activity.tools[0].status = 'failed'
+    result.trajectory = result.trajectory.filter((e) => e.kind !== 'assistant')
+    result.fileAudit.changes[0].patches[0].additions = 0
+    trace.files = []
+    trace.messages[0].source.line = 1
+  })
+  for (const label of [
+    'async message',
+    'async trace message',
+    'MCP outcome',
+    'patch content count',
+    'patch trace evidence'
+  ]) {
+    assert.ok(bad.errors[label], label)
   }
 })

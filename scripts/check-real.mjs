@@ -5,7 +5,7 @@ import { createZstdDecompress, createGunzip } from 'node:zlib'
 import { verifyRows } from './verify-rows.mjs'
 import { checkCommandInventory } from './rollout-shapes.mjs'
 import { measurePricing } from './measure-pricing.mjs'
-import { createEngine, createTimeline, timelineSnapshot } from '../dist/index.js'
+import { createEngine, createTimeline, inspectTrace, timelineSnapshot } from '../dist/index.js'
 import { analyzeDetail } from '../dist/audit/index.js'
 
 const GiB = 1024 ** 3
@@ -91,7 +91,8 @@ async function run(root, zstdBlobs) {
         detail,
         measurePricing(snapshot, detail),
         analysis,
-        runs
+        runs,
+        await inspectTrace(read(), { maxMatches: 100000 })
       )
       const { inventory } = await engine.inspect(read())
       checkCommandInventory(stats, inventory, check)

@@ -39,6 +39,14 @@ SDK 用以下规则区分这些证据。
 - 轮询明确返回退出码后，旧进程停止接受新轮询。对并行批次的单一轮询只结束指定句柄。同一 ID 有多个未区分的持有者时保持未知。Cell 与进程句柄分开处理。
 - 已经发出的多个轮询可以乱序返回。迟到的运行状态不能重新打开进程。终止证据互相矛盾时保留来源，清除退出码，给出 `TOOL_RESULT_CONFLICT`。工具、进程和文件读取使用同一归属判断。
 
+## 分页消息与工具结果
+
+[发送异步消息](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/core/src/tools/handlers/send_message_to_user_async.rs#L106-L121)和[请求用户选择](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/core/src/tools/handlers/request_user_input_async.rs#L124-L150)会写入 `item_completed`。其中 `item.type` 是 `AgentMessage`，`delivery` 是 `async`。详情、搜索、会话分页和 Markdown 导出从 `content` 的 `Text` 块读取消息。选项已包含在消息正文中，`questions` 不再追加。异步消息独立保留，既不占用模型步骤，也不与同文回复合并。普通助手消息仍从 `response_item.message` 读取。
+
+[MCP 调用](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/core/src/mcp_tool_call.rs#L494-L523)沿用调用 ID。工具返回错误结果或调用本身发生错误时，[完成项](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/core/src/mcp_tool_call.rs#L1295-L1323)会记录失败。
+
+SDK 只给回合、调用 ID、`mcp__<server>` 命名空间和工具名一致的唯一直接调用补充状态。工具引用包含调用和结果的物理位置。重复完成项、标识不唯一以及无法对应到直接调用的嵌套任务均不据此补充状态。若有效完成项和已有终态冲突，状态保持未知，记录 `TOOL_RESULT_CONFLICT`。
+
 ## 文件变更
 
 [补丁结束时的写入逻辑](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/core/src/tools/events.rs#L613-L640)生成 [`FileChangeItem`](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/protocol/src/items.rs#L504-L522)，其中 `id` 是工具调用标识。[保存策略](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/rollout/src/policy.rs#L158-L185)将 `patch_apply_end` 留给旧版历史。[分页历史](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/rollout/src/policy.rs#L260-L308)写入 `event_msg` 中的 `item_completed`，文件变更位于 `payload.item.changes`。

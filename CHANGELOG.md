@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Include async assistant messages and user questions from paginated history in detail views, searches and exports. Keep ordinary response mirrors out of the message count.
+- Use matching MCP completion records to recover direct tool outcomes without adding calls. Conflicts stay unknown.
+- Restrict old path matches to the patch that moved the file. Isolate search indexes when a file is reopened with the same size and timestamp, and discard pending index entries removed by a refresh.
 - Restore file changes in paginated Codex sessions. File audits, path searches and trace evidence now include successful `FileChange` completion records alongside legacy patches. Rebuild file reports and search indexes from the original input after upgrading.
 
 ## 0.3.0

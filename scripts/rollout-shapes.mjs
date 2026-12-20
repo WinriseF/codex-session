@@ -1,4 +1,17 @@
 // Only fixed counter names may leave the local verifier. See docs/codex-rollout.md.
+const itemCounters = new Map([
+  ['CommandExecution', 'commandItems'],
+  ['FunctionCallOutput', 'completedToolOutputs'],
+  ['UserMessage', 'userItems'],
+  ['AgentMessage', 'agentItems'],
+  ['Reasoning', 'reasoningItems'],
+  ['ContextCompaction', 'compactionItems'],
+  ['FileChange', 'fileChangeItems'],
+  ['McpToolCall', 'mcpItems'],
+  ['ImageView', 'imageItems'],
+  ['Extension', 'extensionItems']
+])
+
 export function observeRolloutShape(row, stats) {
   const count = (key) => {
     stats[key] = (stats[key] ?? 0) + 1
@@ -10,8 +23,8 @@ export function observeRolloutShape(row, stats) {
     case 'event_msg':
       if (p?.type === 'item_completed') {
         count('completedItems')
+        count(itemCounters.get(p.item?.type) ?? 'otherCompletedItems')
         if (p.item?.type === 'CommandExecution') {
-          count('commandItems')
           const { duration, exit_code: code, status } = p.item
           if (
             Number.isSafeInteger(duration?.secs) &&
@@ -39,7 +52,6 @@ export function observeRolloutShape(row, stats) {
           else if (status === 'declined') count('commandDeclined')
           else count('commandInProgress')
         }
-        if (p.item?.type === 'FunctionCallOutput') count('completedToolOutputs')
       }
       if (p?.type === 'exec_command_end') count('legacyCommandEnds')
       if (p?.type === 'turn_started' || p?.type === 'turn_complete') count('turnAliases')
@@ -90,10 +102,9 @@ export function observeRolloutShape(row, stats) {
 
 export function checkCommandInventory(stats, inventory, check) {
   const actual = inventory.commandOutcomes
-  check(
-    'command items',
-    (inventory.completedItems.CommandExecution?.records ?? 0) === (stats.commandItems ?? 0)
-  )
+  for (const [kind, key] of itemCounters) {
+    check(key, (inventory.completedItems[kind]?.records ?? 0) === (stats[key] ?? 0))
+  }
   check('command inventory present', Boolean(actual) === Boolean(stats.commandItems))
   for (const [key, count] of [
     ['completed', stats.commandCompleted],

@@ -511,6 +511,9 @@ CODEX_SESSION_BENCH_MODES=import,query,files npm run bench:real -- "$ROLLOUTS" "
 
 - `import` 使用 `timeline.import` 和一次全局查询，比较逐文件报告与聚合结果。`timeline` 使用 `analyze`、`timelineFile` 和 `put`。`files` 使用固定关键词 `src/` 搜索路径，不传入可复用的搜索索引。
 - `query` 的 `importMs` 单列从创建时间线到全目录导入及首次全局查询的耗时。随后轮换全量、文件大小至少 1 GiB、用量最高的项目、从活跃日期列表中点开始的日期范围四种查询。缺少对应的项目或日期时使用全量。预热一组，`ms` 统计后续十组共 40 次同步查询的合计耗时，包含结果解码。比对逐文件报告、首次全局结果和最后一组的四份结果。RSS 仍为进程峰值，包含导入，不能当作查询独占内存。
+- `npm run test:real -- "$ROLLOUTS" --zstd-blobs` 让 SDK 从磁盘 Blob 读取 Zstd 文件，独立对账仍使用 Node 文件流。测试期间只允许未压缩的 JSONL 追加。
+- Node 24 用 `CODEX_SESSION_BENCH_MODES=blob-import,blob-detail` 比较磁盘文件入口。`blob-import` 顺序导入全年目录，Zstd 文件使用 `openAsBlob` 的固定前缀，其他文件使用限定读取长度的流以支持正在追加的 JSONL。`blob-detail` 以 File 调用最大文件的 `analyzeDetail`。两种模式均在计时前创建文件对象，比较导入报告、汇总或详情的完整结果摘要。磁盘 Blob 对应的文件在测试期间必须保持不变。与同一输入方式的基线比较，单列 Node 流、Node Blob 及浏览器结果。
+- `tests/compression.test.mjs` 覆盖压缩文件恰好填满一页、多页和多出一个字节的尾页、声明大小不一致、帧截断、普通流回退、读取取消与同名重试。检查原始存储大小、解码后位置、读取锁和旧结果。
 - 每次比较固定目录清单及文件字节前缀，适用于末尾追加。最大文件用于 File 搜索，运行期间应保持不变。不要在测试中覆写或替换文件。
 - 目录按顺序运行时间线分析、入库与总查询。最大文件分开测单遍详情、带 8 MiB 临时索引预算的可见消息首查和轨迹首查。两个搜索使用同一个固定词 `codex`。各用例的每轮使用独立的 Node 进程，交替运行构建，取 5 轮中位数。保留操作系统磁盘缓存。
 - 除上述单独计时的重复查询外，计时覆盖读取、解压和分析，排除入口模块导入与输出比对。RSS 为每个进程截至分析结束的峰值，包含启动开销。堆和外部内存按 40 ms 采样，可能遗漏短时峰值。内存单位为 MiB。

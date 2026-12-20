@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { gzipSync, zstdCompressSync, constants } from 'node:zlib'
-import { createEngine, createSessionDatabase, summarizeMany } from '../dist/index.js'
+import { createEngine, createSessionDatabase, decodeInput, summarizeMany } from '../dist/index.js'
 
 const sample = readFileSync('tests/fixtures/usage.jsonl')
 const zstd = (input) => zstdCompressSync(input, { params: { [constants.ZSTD_c_checksumFlag]: 1 } })
@@ -150,5 +150,84 @@ test('native and WASM decoders report the same window budget failure', async () 
     assert.equal((await engine.summarize(sample)).recordCount, 4)
   } finally {
     engine.dispose()
+  }
+})
+
+// A skippable frame sets the physical boundary independently of the
+// platform's compression ratio. The first JSON record straddles two frames.
+function paddedZstd(size) {
+  const first = zstd(sample.subarray(0, 37))
+  const last = zstd(sample.subarray(37))
+  const skip = Buffer.alloc(size - first.length - last.length)
+  skip.writeUInt32LE(0x184d2a50)
+  skip.writeUInt32LE(skip.length - 8, 4)
+  return Buffer.concat([first, skip, last])
+}
+
+test('large compressed Files preserve exact pages, partial tails, and decoded offsets', async () => {
+  const engine = await createEngine()
+  try {
+    const expected = await index(engine, sample)
+    for (const size of [2 ** 20, 2 ** 21, 2 ** 21 + 1]) {
+      const bytes = paddedZstd(size)
+      const file = new File([bytes], 'test.jsonl.zst')
+      assert.deepEqual(await index(engine, file), expected)
+      assert.deepEqual(Buffer.concat(await Array.fromAsync(decodeInput(file))), sample)
+      const fallback = new File([bytes], 'ordinary.jsonl.zst')
+      fallback.stream = () =>
+        new ReadableStream({
+          start(c) {
+            c.enqueue(bytes)
+            c.close()
+          }
+        })
+      assert.deepEqual(await index(engine, fallback), expected)
+    }
+  } finally {
+    engine.dispose()
+  }
+})
+
+test('a failed or cancelled Zstd Blob read releases the stream and preserves a prior import', async () => {
+  const db = await createSessionDatabase()
+  const sourceId = 'same'
+  const bytes = paddedZstd(2 ** 20 + 17)
+  const load = (input, signal) => db.import([{ sourceId, input }], { signal })
+  try {
+    await load(sample)
+    const before = db.query()
+    for (const size of [bytes.length - 1, bytes.length + 1]) {
+      const file = new File([new Uint8Array(size)], 'bad-size.jsonl.zst')
+      file.stream = () => new Blob([bytes]).stream()
+      await assert.rejects(load(file), { code: 'INPUT_READ' })
+      assert.deepEqual(db.query(), before)
+    }
+    const partial = new File([bytes.subarray(0, -1)], 'incomplete.jsonl.zst')
+    await assert.rejects(load(partial), { code: 'DECOMPRESSION_FAILED' })
+    assert.deepEqual(db.query(), before)
+    const controller = new AbortController()
+    let cancelled = false
+    const stream = new ReadableStream({
+      type: 'bytes',
+      pull(c) {
+        const request = c.byobRequest
+        request.view.set(bytes.subarray(0, 25))
+        request.respond(25)
+        controller.abort()
+      },
+      cancel() {
+        cancelled = true
+      }
+    })
+    const file = new File([bytes], 'abort.jsonl.zst')
+    file.stream = () => stream
+    await assert.rejects(load(file, controller.signal), { code: 'ABORTED' })
+    assert.equal(stream.locked, false)
+    assert.equal(cancelled, true)
+    assert.deepEqual(db.query(), before)
+    await load(new File([bytes], 'retry.jsonl.zst'))
+    assert.equal(db.query().storage.totalBytes, bytes.length)
+  } finally {
+    db.dispose()
   }
 })

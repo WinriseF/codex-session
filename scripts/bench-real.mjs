@@ -41,15 +41,26 @@ async function child() {
   const { sizes, key } = JSON.parse(process.env.ROLLOUT_BENCH)
   if (hash(paths) !== key || sizes.some((n, i) => statSync(paths[i]).size < n)) throw Error('changed')
   const api = await import(pathToFileURL(resolve(dir, 'index.js')))
-  const audit = !['timeline', 'import', 'query'].includes(mode)
+  const audit = !['timeline', 'import', 'query', 'blob-import'].includes(mode)
     ? await import(pathToFileURL(resolve(dir, 'audit/index.js')))
     : null
   const n = Math.max(...sizes)
   const largest = paths[sizes.indexOf(n)]
-  const file = ['messages', 'files', 'search'].includes(mode)
+  // Exercise the disk Blob path on immutable archives. Plain JSONL may
+  // still be appending, so read those files with the usual bounded stream.
+  const archives = new Map()
+  if (mode === 'blob-import') {
+    for (const [i, path] of paths.entries()) {
+      if (sizes[i] && /\.zst$/i.test(path))
+        archives.set(i, { input: (await openAsBlob(path)).slice(0, sizes[i]), compression: 'zstd' })
+    }
+    if (!archives.size) throw Error('missing zstd archive')
+  }
+  const file = ['messages', 'files', 'search', 'blob-detail'].includes(mode)
     ? new File(
         [(await openAsBlob(largest)).slice(0, n)],
-        'rollout.jsonl' + (/\.(gz|zst)$/i.exec(largest)?.[0] ?? '')
+        'rollout.jsonl' + (/\.(gz|zst)$/i.exec(largest)?.[0] ?? ''),
+        { lastModified: 0 }
       )
     : undefined
   const high = {}
@@ -75,17 +86,17 @@ async function child() {
       reader.dispose()
     }
   } else if (audit) {
-    value = await audit.analyzeDetail(load(largest, n), {
+    value = await audit.analyzeDetail(file ?? load(largest, n), {
       maxDecodedBytes: 8 * GiB,
       maxRecordBytes: 512 * 1024 ** 2
     })
   } else {
     const db = await api.createTimeline()
     try {
-      if (mode === 'import' || mode === 'query') {
+      if (mode === 'import' || mode === 'query' || mode === 'blob-import') {
         const reports = await db.import(
           sizes.flatMap((size, i) =>
-            size ? [{ sourceId: String(i), input: () => load(paths[i], size) }] : []
+            size ? [{ sourceId: String(i), input: () => archives.get(i) ?? load(paths[i], size) }] : []
           )
         )
         value = { reports, metrics: db.query() }
@@ -146,7 +157,8 @@ function parent() {
   const defaults = ['timeline', 'detail', 'messages', 'search']
   const modes = process.env.CODEX_SESSION_BENCH_MODES?.split(',') ?? defaults
   for (const mode of modes) {
-    if (![...defaults, 'import', 'files', 'query'].includes(mode)) throw Error('mode')
+    if (![...defaults, 'import', 'files', 'query', 'blob-import', 'blob-detail'].includes(mode))
+      throw Error('mode')
     const fields = ['ms', 'rss', 'heapUsed', 'external', 'arrayBuffers']
     if (mode === 'query') fields.push('importMs')
     let digest

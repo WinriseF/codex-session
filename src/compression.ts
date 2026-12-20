@@ -39,21 +39,36 @@ async function openDecoder(source?: WasmSource) {
   }
 }
 
+// Native Node decoding can overlap the next disk read with the current
+// write. Other stream producers retain their own chunk and queue limits.
+/** @internal */
+export function nodeZstdBlob(source: EncodedInput) {
+  return (
+    source.compression === 'zstd' &&
+    source.zstdWasm === undefined &&
+    typeof process !== 'undefined' &&
+    !!process.versions?.node &&
+    source.input instanceof Blob &&
+    source.input.size >= 1024 ** 2
+  )
+}
+
 // Dynamic imports keep Node built-ins out of browser bundles.
-async function* nodeZstd(chunks: AsyncIterable<Uint8Array>, signal: AbortSignal) {
+async function* nodeZstd(chunks: AsyncIterable<Uint8Array>, signal: AbortSignal, file: boolean) {
   const zlib = 'node:zlib'
   const streams = 'node:stream'
   const { createZstdDecompress, constants }: typeof import('node:zlib') = await import(zlib)
   if (typeof createZstdDecompress !== 'function') return yield* wasmZstd(chunks)
 
   const { Readable, pipeline }: typeof import('node:stream') = await import(streams)
-  // Keep two output pages ahead of the synchronous WASM reader without queuing
-  // several MiB of compressed input on the writable side.
+  // Two 1 MiB input pages let the disk reader fill the next page while
+  // Zstd is working. Never increase the queue for arbitrary input streams.
   const settings = {
     // Preserve the decoder's Buffer boundaries. A byte-mode async
     // iterator otherwise concatenates queued pages into a fresh allocation.
     readableObjectMode: true,
     readableHighWaterMark: 2,
+    writableHighWaterMark: file ? 2 * 1024 ** 2 : undefined,
     chunkSize: 2 * 1024 * 1024,
     params: { [constants.ZSTD_d_windowLogMax]: 23 } // Same 8 MiB window as WASM.
   }
@@ -141,7 +156,7 @@ export async function* decode(
   try {
     if (options.compression === 'gzip') yield* gzip(chunks, signal)
     else if (options.zstdWasm === undefined && typeof process !== 'undefined' && process.versions?.node)
-      yield* nodeZstd(chunks, signal)
+      yield* nodeZstd(chunks, signal, nodeZstdBlob(options))
     else yield* wasmZstd(chunks, options.zstdWasm)
   } catch (e) {
     if (signal.aborted) throw new SessionError('ABORTED')

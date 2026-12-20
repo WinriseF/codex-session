@@ -1,5 +1,5 @@
 // Opt-in diagnostic. Read only a supplied directory. Print counts, never paths or records.
-import { readdirSync, statSync, createReadStream } from 'node:fs'
+import { readdirSync, statSync, createReadStream, openAsBlob } from 'node:fs'
 import { resolve } from 'node:path'
 import { createZstdDecompress, createGunzip } from 'node:zlib'
 import { verifyRows } from './verify-rows.mjs'
@@ -43,7 +43,7 @@ function decoded(file) {
   return stream
 }
 
-async function run(root) {
+async function run(root, zstdBlobs) {
   const files = readdirSync(root, { recursive: true, withFileTypes: true })
     .filter((f) => f.isFile() && /\.jsonl(?:\.(?:gz|zst))?$/i.test(f.name))
     .map((f) => {
@@ -57,18 +57,23 @@ async function run(root) {
   const engine = await createEngine()
   try {
     for (const [i, file] of files.entries()) {
-      const analysis = await db.analyze(source(file))
+      // Reopen a stream for each pass. The reference decoder always uses
+      // createReadStream, independently of the SDK's Blob input path.
+      const archive =
+        zstdBlobs && /\.zst$/i.test(file.path) ? (await openAsBlob(file.path)).slice(0, file.size) : undefined
+      const read = () => (archive ? { input: archive, compression: 'zstd' } : source(file))
+      const analysis = await db.analyze(read())
       const snapshot = timelineSnapshot(String(i), analysis)
       db.put(snapshot.entry)
       const { summary } = analysis
       check('valid summary', summary.invalidRecords === 0)
       check('input size', analysis.sizeBytes === file.size)
       const index = []
-      for await (const batch of engine.scan(source(file))) index.push(...batch.records)
+      for await (const batch of engine.scan(read())) index.push(...batch.records)
       const limits = { maxDecodedBytes: 8 * GiB, maxRecordBytes: 512 * 1024 ** 2 }
       // Shell analysis can reduce read-only processes to file occurrences.
       // Retain just the evidence needed to check their original exit codes.
-      const runs = (await analyzeDetail(source(file), { ...limits, shell: false })).result.processes.map(
+      const runs = (await analyzeDetail(read(), { ...limits, shell: false })).result.processes.map(
         ({ callId, status, exitCode, continuationCallIds, sourceRefs }) => ({
           callId,
           status,
@@ -77,7 +82,7 @@ async function run(root) {
           sourceRefs
         })
       )
-      const detail = await analyzeDetail(source(file), limits)
+      const detail = await analyzeDetail(read(), limits)
       check('detail size', detail.result.source.size === file.size)
       const { stats, errors } = await verifyRows(
         decoded(file),
@@ -88,7 +93,7 @@ async function run(root) {
         analysis,
         runs
       )
-      const { inventory } = await engine.inspect(source(file))
+      const { inventory } = await engine.inspect(read())
       checkCommandInventory(stats, inventory, check)
       for (const [key, n] of Object.entries(stats)) totals[key] = (totals[key] ?? 0) + n
       for (const [key, n] of Object.entries(errors)) issues[key] = (issues[key] ?? 0) + n
@@ -109,7 +114,7 @@ async function run(root) {
 }
 try {
   if (!process.argv[2]) throw Error()
-  await run(process.argv[2])
+  await run(process.argv[2], process.argv[3] === '--zstd-blobs')
 } catch {
   console.error(
     'Local verification failed. Supply a readable rollout directory with a log of at least 1 GiB. Completed files:',

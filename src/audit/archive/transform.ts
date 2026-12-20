@@ -56,7 +56,7 @@ export async function rewriteRecord(
   if (row.mediaBytes >= 65536) {
     const reader = auditEngine()
     reader.audit(settings)
-    for await (const page of readChunks(source, signal, true)) reader.record('editPart', page)
+    for await (const page of readChunks(source, signal, 'reuse')) reader.record('editPart', page)
     signal?.throwIfAborted()
     const edit = reader.audit<ArchiveEdit>({ records: 'finishEdit' })
     if (edit === 'unchanged') return

@@ -1,5 +1,5 @@
 import { limit, type bind } from './wasm.js'
-import { decode, describe } from './compression.js'
+import { decode, describe, nodeZstdBlob } from './compression.js'
 import { SessionError, type Input, type RawInput } from './types.js'
 
 // Stop waiting even when a producer stalls. A shared operation may outlive this caller.
@@ -74,9 +74,9 @@ export async function readBytes(part: Blob) {
 export async function* readChunks(
   input: RawInput | Iterable<Uint8Array>,
   signal?: AbortSignal,
-  reuse = false
+  mode?: 'reuse' | 'owned'
 ): AsyncGenerator<Uint8Array> {
-  let byob: ReadableStreamBYOBReader | undefined
+  let byob: import('node:stream/web').ReadableStreamBYOBReader | undefined
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
   let iterator: AsyncIterator<Uint8Array> | Iterator<Uint8Array> | undefined
   let complete = false
@@ -89,14 +89,21 @@ export async function* readChunks(
     let remaining = input instanceof Blob ? input.size : undefined
     const source = input instanceof Blob ? input.stream() : input
     if ('getReader' in source) {
-      if (reuse && remaining !== undefined && remaining >= 1024 ** 2) byob = byteReader(source)
+      if (mode && remaining !== undefined && remaining >= 1024 ** 2) byob = byteReader(source)
       if (!byob) reader = source.getReader()
     } else {
       iterator = Symbol.asyncIterator in source ? source[Symbol.asyncIterator]() : source[Symbol.iterator]()
     }
-    let buffer = byob ? new Uint8Array(1024 ** 2) : undefined
-    const read = (): Promise<IteratorResult<Uint8Array>> =>
-      byob ? byob.read(buffer!) : reader ? reader.read() : Promise.resolve(iterator!.next())
+    let buffer = byob && mode === 'reuse' ? new Uint8Array(1024 ** 2) : undefined
+    function read(): Promise<IteratorYieldResult<Uint8Array> | { done: true }> {
+      if (!byob) return reader ? reader.read() : Promise.resolve(iterator!.next())
+      if (buffer) return byob.read(buffer)
+      // Node Blob streams normally return 64 KiB at a time. Each pending
+      // decoder write owns its page. Request a short final page, then one
+      // more byte to verify EOF rather than trusting the declared size.
+      const min = Math.min(remaining || 1, 1024 ** 2)
+      return byob.read(new Uint8Array(min), { min })
+    }
     while (true) {
       const part = await (signal ? waitFor(read, signal) : read())
       if (part.done) {
@@ -110,7 +117,7 @@ export async function* readChunks(
         if (remaining < 0) throw new SessionError('INPUT_READ')
       }
       yield part.value
-      if (byob) buffer = new Uint8Array(part.value.buffer as ArrayBuffer)
+      if (buffer) buffer = new Uint8Array(part.value.buffer as ArrayBuffer)
     }
   } catch (error) {
     check(signal)
@@ -180,7 +187,11 @@ export async function* pump(
   // Keep both sides of the decoder responsive to progress and cancellation.
   async function* counted() {
     try {
-      for await (const chunk of readChunks(source.input, upstream)) {
+      for await (const chunk of readChunks(
+        source.input,
+        upstream,
+        nodeZstdBlob(source) ? 'owned' : undefined
+      )) {
         scheduler.sourceBytes += chunk.length
         check(signal)
         yield chunk
@@ -191,7 +202,7 @@ export async function* pump(
       throw new SessionError('INPUT_READ')
     }
   }
-  const stream = compressed ? decode(counted(), source, signal) : readChunks(source.input, signal, true)
+  const stream = compressed ? decode(counted(), source, signal) : readChunks(source.input, signal, 'reuse')
   try {
     for await (const chunk of stream) {
       if (scheduler.bytesRead - initial + chunk.length > max) throw new SessionError('RESOURCE_LIMIT')
@@ -227,7 +238,7 @@ export async function* decodeInput(
   const signal = combineSignals(stop.signal, options.signal)
   const source = describe(input)
   const max = limit(source.maxDecodedBytes ?? Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER)
-  const raw = readChunks(source.input, signal)
+  const raw = readChunks(source.input, signal, nodeZstdBlob(source) ? 'owned' : undefined)
   const stream = source.compression === 'none' ? raw : decode(raw, source, signal)
   let bytes = 0
   try {

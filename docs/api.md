@@ -52,7 +52,7 @@ ESM 包 `@winrisef/codex-session` 包含类型声明和预编译 WASM。可在�
 ## 流式解压
 
 - 具名 File 使用 `.jsonl.gz`、`.jsonl.zst` 自动识别。普通字节流显式传入 `{ input: stream, compression: 'zstd', maxDecodedBytes: 1024 ** 3 }`。也可选择 `gzip`，已解压但保留原文件名时用 `none`。解压上限按每次输入的解码字节数计算，默认 JS 安全整数上限。
-- Node 24 优先使用原生 Zstd，每个输出块为 2 MiB，可预读两个输出块。大文件可用 `createReadStream(path, { highWaterMark: 1024 * 1024 })` 减少读请求。浏览器按需加载 `zstd.wasm`，也可在输入描述中用 `zstdWasm` 指定可信 URL、字节或模块来强制使用独立解码器。Zstd 支持连续帧，窗口上限 8 MiB，无外部字典。Gzip 依赖平台的 `DecompressionStream`。
+- Node 24 优先使用原生 Zstd，每个输出块为 2 MiB，可预读两个输出块。至少 1 MiB 的 Zstd File 或 Blob 在支持 BYOB 的字节流上按 1 MiB 分块读取，压缩输入队列的高水位为 2 MiB。大文件可用 `createReadStream(path, { highWaterMark: 1024 * 1024 })` 减少读请求。浏览器按需加载 `zstd.wasm`，也可在输入描述中用 `zstdWasm` 指定可信 URL、字节或模块来强制使用独立解码器。Zstd 支持连续帧，窗口上限 8 MiB，无外部字典。Gzip 依赖平台的 `DecompressionStream`。
 - 进度、索引和追加偏移均指向已解压字节。压缩文件不能按这些偏移直接切片。数据库默认统计读到的原始输入大小，外部已解压时可显式传入 `sizeBytes`。每次追加须提供独立完整的压缩流，不能跨调用截断压缩帧。
 - 解压失败返回 `DECOMPRESSION_FAILED`，超预算返回 `RESOURCE_LIMIT`。扫描时此前的批次可能已发出，需要完整性保证的调用方应在迭代成功结束后再提交。摘要和常驻库在流结束并验证通过后才返回或替换。
 

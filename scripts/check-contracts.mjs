@@ -4,7 +4,7 @@ import { resolve, sep } from 'node:path'
 import ts from 'typescript'
 
 const entries = ['index', 'audit/index', 'audit/analytics', 'images']
-const [before, after = 'dist'] = process.argv.slice(2)
+const [before, after = 'dist', flag] = process.argv.slice(2)
 if (!before) throw Error('Pass the previous SDK dist directory')
 const files = entries.map((entry) => [before, after].map((root) => resolve(root, entry + '.d.ts')))
 const options = {
@@ -58,6 +58,13 @@ function surface(path) {
 for (const [i, pair] of files.entries()) {
   const [previous, current] = pair.map(surface)
   console.log(entries[i], previous.size, 'public symbols')
+  if (flag === '--exact') {
+    for (const name of current.keys())
+      if (!previous.has(name)) {
+        console.error(name, 'added')
+        process.exitCode = 1
+      }
+  }
   for (const [name, old] of previous) {
     const next = current.get(name)
     if (next && check.isTypeAssignableTo(old, next) && check.isTypeAssignableTo(next, old)) continue

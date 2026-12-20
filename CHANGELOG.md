@@ -1,15 +1,27 @@
 # Changelog
 
+## 0.3.0
+
+This release adds the standalone `/analytics` entry, updates token and tool tracking, and speeds up large browser imports. See the [upgrade guide](docs/guide.en.md#upgrading-from-the-stable-release) and [local measurements](docs/guide.en.md#measurements).
+
+### Changes since 0.3.0-rc.1
+
+- Select the requested ranking page in Rust before sorting it. Ties use physical size and source ID to keep adjacent pages consistent.
+- Stop waiting for stalled Blob reads when cancelling archive restoration, edits, attachment checks and indexed record reads. Cancelled edits preserve the last successful cache.
+- Honor cancellation from the final compression scan progress callback and during event inspection.
+- Handle a shared trace index failure even when the caller cancels the search immediately. The next search can rebuild the index.
+- Add repeatable checks for all four public entries against the published RC. The release comparison uses identical input prefixes and verifies results before reporting medians.
+
 ## 0.3.0-rc.1 · 2026-12-20
 
-This release candidate uses the `next` tag. Install `@winrisef/codex-session@0.3.0-rc.1` to pin it. The stable channel stays on `0.2.0`.
+The first release candidate was published on `next` as `@winrisef/codex-session@0.3.0-rc.1`.
 
 ### Upgrading from 0.2.0
 
 - Deploy all JS, WASM and compressed grammar assets from this build together. Rebuild saved timeline snapshots, detail data and file indexes from the original inputs.
 - Use `@winrisef/codex-session/analytics` for synchronous analysis of existing results without loading WASM.
 - `parseDetail` and `analyzeDetail` now return inferred models, performance metrics, command statistics and optional cost alongside the evidence graph. `searchTrace` accepts streaming inputs. `estimateApiCost` accepts a narrower set of usage fields and checks pricing conflicts.
-- See the [upgrade guide](docs/guide.en.md#upgrading-from-the-stable-release) and [release checks](docs/validation.md#候选版验收记录).
+- See the [upgrade guide](docs/guide.en.md#upgrading-from-the-stable-release) and [release checks](docs/validation.md#版本验收记录).
 
 ### Performance and memory
 

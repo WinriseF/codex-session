@@ -1,10 +1,10 @@
-# SDK 接口 · 0.3.0-rc.1（候选版）
+# SDK 接口 · 0.3.0
 
 [English guide](guide.en.md) · [架构](architecture.md) · [迁移](migration.md) · [验收](validation.md)
 
 ESM 包 `@winrisef/codex-session` 包含类型声明和预编译 WASM。可在桌面浏览器模块 Worker 内直接导入根入口。原生 Rust 的内部结构不直接成为 npm 公共接口。
 
-使用 `npm install --save-exact @winrisef/codex-session@0.3.0-rc.1` 安装本文对应的候选版。从 `0.2.0` 升级请先阅读[迁移说明](migration.md#从稳定版升级)和[变更记录](../CHANGELOG.md)。Rust 应用可直接使用[工作区原生库](native.md)。
+使用 `npm install --save-exact @winrisef/codex-session@0.3.0` 安装本文对应的版本。从 `0.2.0` 升级请先阅读[迁移说明](migration.md#从稳定版升级)和[变更记录](../CHANGELOG.md)。Rust 应用可直接使用[工作区原生库](native.md)。
 
 | npm 入口 | 浏览器静态模块 | 适用场景 |
 | --- | --- | --- |
@@ -254,7 +254,7 @@ try {
 - `createTimeline()` 默认使用 Rust 静态识别参数为字面量的直接工具调用，复杂的 exec 源码使用随包提供的 Acorn 生成语法树，交给 Rust 静态展开。传入 `decodeExec: false` 可禁用，传入自定义静态解析函数可覆盖。普通摘要和轻量数据库不会加载 Acorn。execCount 是外层 exec 记录数，opaqueExecs 是无法识别内层调用的记录数，后者只计外层执行。支持有限静态展开，包括常量、模板、解构、局部函数、数组 map/filter、Promise.all 和 for..of。单段最多保留 128 个调用，函数和循环共享 128 次展开预算，另限制输入和中间值。动态属性和无法确认的分支可能被跳过。不能从静态命中推断操作成功。
 - `await timeline.import([{sourceId, input, sizeBytes}])` 按顺序打开输入，逐文件原子替换。返回每个文件的物理大小、解压字节数、记录数、步骤数、回合数和诊断计数。`complete` 表示用量记录是否完整，工具投影另看 truncatedFields 等字段。sizeBytes 可省略，默认取实际输入字节数。支持输入工厂、取消、进度及样本上限。失败时保留之前已提交的文件和当前文件的旧版。导入期间查询可见已提交的结果，其他写请求返回 ENGINE_BUSY。
 - `timeline.query(filter).storage` 和 `timeline.storageRanking({...filter, offset, limit})` 使用同一组选中文件。统计口径及分页限制与常驻数据库相同，支持日期范围。日期必须有效且起点不能晚于终点。
-- `storage.top5Bytes` 和 `storage.top10Bytes` 按命中文件从大到小统计。给 `storageRanking` 传入 `order` 可按 largest（默认）、smallest、steps、duration、tokens、newest 或 oldest 排序，排序后再分页。
+- `storage.top5Bytes` 和 `storage.top10Bytes` 按命中文件从大到小统计。给 `storageRanking` 传入 `order` 可按 largest（默认）、smallest、steps、duration、tokens、newest 或 oldest 排序，排序值相同时先返回文件较大的项，大小也相同时按来源 ID 升序排列，缺少排序值的项排在最后。
 - `order: 'tokens'` 使用文件的记录总量与正的步骤合计中较大的值。缺少记录总量且步骤合计为零时保留未知。排序不改写原始累计值，也不增加可计价用量。步骤合计超出安全整数范围时返回 `UNSAFE_INTEGER`，之前提交的同名文件保持不变。
 - 内置解析器按输入隔离 `store` / `load`，按记录顺序识别 `eval(load('key'))(...)` 中的单个函数表达式。只遍历 Acorn 语法树，不运行 JS。可保留标量、带未知片段的字符串模板和单条已等待命令的进程标识来源。读取 `store` 保存的 `session_id` 时，只有原命令仍在同一回合运行，才按来源关联。不会给未知的运行时 ID 补值。条件分支可能改写的键需要重新确认，达到容量时优先淘汰最久未使用的键。最多 128 个键，键长上限 256，键和值合计最多 1,048,576 个 UTF-16 码元，非字符串值按 1 计。单个函数字符串最多 16,384 个码元。追加读取的未终止行只在当前快照生效。独立调用 `decodeExecSource` 不共享状态。
 - 静态展开支持用已知数组和 `for...of` 构造命令表，按对象键顺序枚举，并对已知的同步回调处理 `map` 和 `flatMap`。字符串的 `indexOf` 和 `slice` 使用 UTF-16 下标。写入只影响后续读取，已经记录的调用保留原参数。如果命令依赖未记录的工具输出或未知的切片位置，详情仍保留已识别的工具调用，无法确认的命令不会生成进程或文件路径。
@@ -284,7 +284,7 @@ try {
 
 `createArchive([{ id, blob }])` 以 CSAR1 封装一个或多个不可变 Blob。原始字符串完全相同才共用存储，二进制相同但原文不同的分别保留。压缩输入直接打包只保留其字节，需先解压才能识别内嵌资源。duplicateBytes 是去除的重复串字节，archiveBytes 包含索引和校验信息，小文件可能增大。另行使用 Gzip 等压缩时先解开外层再调用 `restoreArchive(blob)`。
 
-归档按文件顺序保存标识、大小、SHA-256 和片段索引。先验证清单摘要及全部边界，再逐文件核验字节数和哈希。最多 1 万个文件、30 万次片段引用、16 MiB 清单。默认恢复总量上限 16 GiB，可传 maxRestoredBytes。清单和内容损坏返回 INVALID_ARCHIVE，超预算返回 RESOURCE_LIMIT。校验不认证来源。标识仅为不可信字符串，不能直接作为文件路径。API 只返回 Blob，不写入原文件，不提供脱敏或加密。
+归档按文件顺序保存标识、大小、SHA-256 和片段索引。先验证清单摘要及全部边界，再逐文件核验字节数和哈希。最多 1 万个文件、30 万次片段引用、16 MiB 清单。默认恢复总量上限 16 GiB，可传 maxRestoredBytes。清单和内容损坏返回 INVALID_ARCHIVE，超预算返回 RESOURCE_LIMIT。恢复时可传 `signal`。读取归档头、清单或内容时取消，操作以 `ABORTED` 结束，调用方可以重新读取同一份归档。校验不认证来源。标识仅为不可信字符串，不能直接作为文件路径。API 只返回 Blob，不写入原文件，不提供脱敏或加密。
 
 ```js
 import {createTimeline, timelineFile, createArchive, restoreArchive} from '@winrisef/codex-session'
@@ -390,6 +390,6 @@ try {
 - `/analytics` 提供 tokenMetrics、chartSamples、commandRows、mergeFiles、filterFiles、indexTrace 和 matchEvents。已解析的补丁可直接读取 normalizedPatch，片段保留原 diff。
 - `/audit` 与包根均导出 `conversationPages(decodeInput(file), pageBytes?, pageSize?)` 顺序返回可见对话片段及物理行号。首次迭代按需加载随包 WASM。默认每页 4 MiB 或 12 条，跳过超过 512 KiB 的行。每条最多展示 2048 个 UTF-16 单元并保留完整字符。调用方可随时终止迭代。
 - 在 `/audit` 中用 `searchFile({file,query,mode},{key,cache,signal})` 搜索 messages、tools 或 files。key 使用目录内唯一键。默认不保留索引，可选传入同一目录的 `new SearchCache(bytes)`，支持 clear 和按 versionOf 生成的版本集合 prune。命中总数与每份最多 20 个物理行号分开返回。工具搜索跳过超过 1 MiB 的行。身份筛选使用 `/analytics` 的 matchesIdentity。
-- 详情使用 `createTraceReader(file)`、`reader.search(query,signal)` 和 `reader.dispose()`，压缩数据流式查询，普通文件索引超出预算时回退扫描。取消一次查询会立即结束该次等待，其他查询仍可共用正在构建的索引。释放读取器会同时停止建索引。用 `inspectEvent(file,event,signal?)` 按引用查看压缩或普通文件。同一事件的多处引用按顺序合并，普通输出和原文预览各限 262,144 个 UTF-16 码元，最多返回 100 个附件。超长 `compact` 记录的原文预览取前 256 KiB，舍弃结尾不完整的字符。
+- 详情使用 `createTraceReader(file)`、`reader.search(query,signal)` 和 `reader.dispose()`，压缩数据流式查询，普通文件索引超出预算时回退扫描。取消一次查询会立即结束该次等待，其他查询仍可共用正在构建的索引。索引构建失败后可重试，释放读取器会同时停止建索引。用 `inspectEvent(file,event,signal?)` 按引用查看压缩或普通文件。读取引用期间可以取消并重试。同一事件的多处引用按顺序合并，普通输出和原文预览各限 262,144 个 UTF-16 码元，最多返回 100 个附件。超长 `compact` 记录的原文预览取前 256 KiB，舍弃结尾不完整的字符。
 - 用 `exportCommands(file, commandSources(result.activity.tools))` 获取静态命令数组。`commandSources` 位于 `/analytics`，保留恢复嵌套脚本所需的前置记录。普通文件按引用读取，压缩文件顺序解压整份输入。命令导出和 `searchFile` 的 `files` 模式按需提取信息，均省去完整 JS 详情对象。
-- 归档按需使用 `openSessionFile(file,signal?)` 创建解码快照。`/analytics` 中的 archiveEvents、filterArchive、editArchive、archiveSelection 与 `/audit` 中的 prepare、previewEdit、verifyPrepared 使用相同规则。更换输入要丢弃旧计划和编辑缓存。原件导出与裁剪副本分别处理。
+- 归档按需使用 `openSessionFile(file,signal?)` 创建解码快照。`/analytics` 中的 archiveEvents、filterArchive、editArchive、archiveSelection 与 `/audit` 中的 prepare、previewEdit、verifyPrepared 使用相同规则。取消 `prepare` 会保留上一次成功的编辑缓存。更换输入要丢弃旧计划和编辑缓存。原件导出与裁剪副本分别处理。

@@ -6,16 +6,16 @@
 
 [15 项计算职责](migration.md)按功能列出对应测试。下表 A01–A14 是跨功能的边界用例。安装包测试还在浏览器 Worker 中以同一份合成样本核对单文件活动、筛选比率、重复搜索分页接口、精简候选及跨文件图片复用。搜索索引的跨页、取消和释放由 audit.test.mjs 单独验证。
 
-## 候选版验收记录
+## 版本验收记录
 
-`0.3.0-rc.1` 于 2026-12-20 在 Node.js 24.22.1、npm 11.19.1、Rust 1.99.1 和 Chrome 159.0.8154.110 上验收。候选版使用 `next` 渠道。安装命令和升级注意事项见[迁移说明](migration.md#从稳定版升级)。
+`0.3.0` 于 2026-12-20 在 Node.js 24.22.1、npm 11.19.1、Rust 1.99.1 和 Chrome 159.0.8154.110 上验收。安装命令和升级注意事项见[迁移说明](migration.md#从稳定版升级)。
 
 | 验收范围 | 本地结果 |
 | --- | --- |
-| 标量与 SIMD128 | 两次 `npm run verify` 各通过 415 项 JS 测试，覆盖超过 4 GiB 的流、取消、失败重试和离线安装 |
+| 标量与 SIMD128 | 两次 `npm run verify` 各通过 426 项 JS 测试，覆盖超过 4 GiB 的流、取消、失败重试和离线安装 |
 | Rust 全特性 | Debug、Release 各通过 108 项测试，包含文档示例。Clippy 和格式检查通过 |
 | 语法及安装包 | 120 个 Shell 语法样本通过对照。安装包包含 114 个文件，含 95 个 dist 文件。已检查文档链接、10 个 Node 示例、Chrome 页面和模块 Worker |
-| 额外合成验收 | 在离线安装的包上核对 960 组筛选、6,720 次排序及分页、654 个逐字节追加快照和 7 处归档字节篡改，另测替换、取消与重试。这些检查独立于常规 JS 测试 |
+| 常规回归测试 | 独立验证 960 组筛选、6,720 次排序及分页、654 个逐字节追加快照和 7 处归档字节篡改，覆盖替换、取消与重试 |
 
 ### 公开入口统计
 
@@ -29,31 +29,57 @@
 
 运行时导出按各入口模块命名空间的 `Object.keys` 计数，包含常量和类。类型检查使用 `scripts/check-contracts.mjs`，分别计入类型和值，同名声明可能计两次。表中按入口相加，未将跨入口的重导出去重。三个 WASM 资源路径单独发布。与 `0.2.0` 对照时，原有三个入口的 171 个类型和值均可用新版声明赋给旧声明，四个函数的反向赋值存在差异，详见[迁移说明](migration.md#从稳定版升级)。
 
-`npm run stats:source` 统计本版生产源码，Rust 23,812 行、TypeScript 5,183 行，Rust 占 82.12%。去除仅用于生成绑定的 Rust 属性并计入手写声明后为 81.79%。源码比例只反映代码构成。
+`npm run stats:source` 统计本版生产源码，Rust 23,824 行、TypeScript 5,218 行，Rust 占 82.03%。去除仅用于生成绑定的 Rust 属性并计入手写声明后为 81.70%。源码比例只反映代码构成。
 
-## 候选版性能实测
+## 版本性能实测
 
-2026-12-20 在 Apple M6 上测试 `0.3.0-rc.1`，使用 89 个本地会话文件，共 4.18 GiB。最大文件为 2.79 GiB。各项取 5 次运行的中位数，吞吐量按磁盘文件字节数计算。
+2026-12-20 在 Apple M6 上测试 `0.3.0`，使用 89 个本地会话文件，共 4.18 GiB。最大文件为 2.79 GiB。各项取 5 次运行的中位数，吞吐量按磁盘文件字节数计算。
 
 | 任务 | 运行环境 | 耗时 | 平均吞吐量 | 峰值 RSS |
 | --- | --- | ---: | ---: | ---: |
-| 全目录导入及首次查询 | Chrome 159 Worker | 5.38 秒 | 796 MiB/s | 354 MiB |
-| 全目录导入及首次查询 | Node.js 24 | 5.96 秒 | 717 MiB/s | 210 MiB |
-| 最大文件详情解析 | Chrome 159 Worker | 6.13 秒 | 467 MiB/s | 425 MiB |
-| 最大文件详情解析 | Node.js 24 | 4.71 秒 | 607 MiB/s | 435 MiB |
-| 最大文件路径搜索 | Node.js 24 | 4.38 秒 | 653 MiB/s | 280 MiB |
+| 全目录导入及首次查询 | Chrome 159 Worker | 5.41 秒 | 791 MiB/s | 353 MiB |
+| 全目录导入及首次查询 | Node.js 24 | 6.01 秒 | 712 MiB/s | 209 MiB |
+| 最大文件详情解析 | Chrome 159 Worker | 6.14 秒 | 465 MiB/s | 426 MiB |
+| 最大文件详情解析 | Node.js 24 | 4.72 秒 | 606 MiB/s | 430 MiB |
+| 最大文件路径搜索 | Node.js 24 | 4.45 秒 | 642 MiB/s | 280 MiB |
 
 - Chrome 使用 `timeline.importFiles` 和一个辅助 Worker，最大文件首次报告进度用时 41 毫秒。峰值取渲染进程从启动 Worker 到 SDK 返回结果期间的 RSS，每 100 毫秒采样并在解析完成时补采一次。
 - Node.js 使用 `timeline.import` 顺序导入，Zstd 文件由磁盘 Blob 提供。峰值取进程完成分析时的最大 RSS。两端都用 `analyzeDetail` 解析详情。路径搜索使用 `searchFile`，搜索词为 `src/`。
 - 常驻查询先预热，再将全量汇总、按大小、按项目和按日期筛选四种查询各运行 10 次。40 次共 8 毫秒，平均每次 0.2 毫秒。
+- 文件排名按七种顺序各取前两页，每页 10 条。重复 500 轮，7,000 次查询共用 19 毫秒，较候选版缩短 13.6%。
 
 复测使用以下命令，`ROLLOUTS` 指向本地会话目录。
 
 ```sh
-CODEX_SESSION_BENCH_MODES=blob-import,blob-detail,files,query npm run bench:real -- "$ROLLOUTS" dist
+CODEX_SESSION_BENCH_MODES=blob-import,blob-detail,files,query,ranking npm run bench:real -- "$ROLLOUTS" dist
 CODEX_SESSION_RENDERER_RSS=1 npm run test:worker:real -- "$ROLLOUTS" --bench-folder dist
 CODEX_SESSION_RENDERER_RSS=1 npm run test:worker:real -- "$ROLLOUTS" --bench-detail dist
 ```
+
+## 发布包对照
+
+相同文件、相同读取范围下，两版的导入、详情、搜索和查询结果一致。下表列出五轮实测中位数。查询耗时从导入完成、预热结束后开始计算，进程峰值内存包含导入。
+
+| 任务 | RC 耗时 | 0.3.0 耗时 | RC 峰值 RSS | 0.3.0 峰值 RSS |
+| --- | ---: | ---: | ---: | ---: |
+| Chrome Worker 导入和首次汇总 | 5,415 ms | 5,412 ms | 352 MiB | 353 MiB |
+| Node.js 导入和首次汇总 | 6,010 ms | 6,010 ms | 207 MiB | 209 MiB |
+| Chrome Worker 解析详情 | 6,142 ms | 6,141 ms | 426 MiB | 426 MiB |
+| Node.js 解析详情 | 4,700 ms | 4,717 ms | 422 MiB | 430 MiB |
+| Node.js 路径搜索 | 4,445 ms | 4,453 ms | 280 MiB | 280 MiB |
+| Node.js 汇总和筛选 40 次 | 8 ms | 8 ms | 215 MiB | 214 MiB |
+| Node.js 排名分页 7,000 次 | 22 ms | 19 ms | 210 MiB | 214 MiB |
+
+本次以 npm 上的 `0.3.0-rc.1` 为基准。脚本校验基准包的 SHA-512，分别离线安装两个版本，比较四个入口的导出名称、运行时类型和 TypeScript 声明的双向兼容性。
+
+```sh
+mkdir -p target/release
+npm pack @winrisef/codex-session@0.3.0-rc.1 --pack-destination target/release --ignore-scripts
+npm pack --offline --ignore-scripts --pack-destination target/release
+npm run test:release -- target/release/winrisef-codex-session-0.3.0-rc.1.tgz target/release/winrisef-codex-session-0.3.0.tgz "$ROLLOUTS"
+```
+
+省略目录参数可单独检查公开接口。将 `ROLLOUTS` 设为本地会话目录，其中至少一份日志须达到 1 GiB。脚本交替运行两个版本，在 Node.js 和 Chrome Worker 中比较结果、耗时及峰值 RSS。每个场景各运行五轮。
 
 ## 开发版验收顺序
 
@@ -79,6 +105,7 @@ npm run test:native:real -- "$ROLLOUTS" 1
 
 - [本地数据验证](#本地数据验证)使用独立参考实现核对来源、计数和字节范围。不同轮次可能读到正在追加的日志的不同长度，比较时以每轮固定的文件前缀为准。
 - [Chrome Worker 核验](#chrome-worker-真实文件核验)检查最大文件，原生与 WASM 六种模式逐文件比较。单轮用于判定一致性。评估性能请使用[五轮构建对照](#sdk-构建对照)。
+- `tests/timeline-ranking.test.mjs` 用独立计算的预期结果检查组合筛选、排名分页、替换和逐字节追加。`tests/archive-integrity.test.mjs` 覆盖归档字节损坏、读操作挂起时取消、重试与编辑缓存复用。恢复归档取消返回 `ABORTED`，编辑取消默认返回 `AbortError`。`tests/lifecycle.test.mjs` 验证搜索立即取消后共享索引读取失败仍可重试。
 - `tests/analytics.test.mjs` 覆盖按需查询，`tests/timeline.test.mjs` 和 `tests/rollout-collection.test.mjs` 覆盖快照及排名，`tests/archive-policy.test.mjs` 覆盖附件保留与编辑冲突。更改这些行为时添加能够独立运行的合成反例。
 
 ## 原生与 WASM 对照
@@ -560,6 +587,7 @@ CODEX_SESSION_BENCH_MODES=import,query,files npm run bench:real -- "$ROLLOUTS" "
 
 - `import` 使用 `timeline.import` 和一次全局查询，比较逐文件报告与聚合结果。`timeline` 使用 `analyze`、`timelineFile` 和 `put`。`files` 使用固定关键词 `src/` 搜索路径，不传入可复用的搜索索引。
 - `query` 的 `importMs` 单列从创建时间线到全目录导入及首次全局查询的耗时。随后轮换全量、文件大小至少 1 GiB、用量最高的项目、从活跃日期列表中点开始的日期范围四种查询。缺少对应的项目或日期时使用全量。预热一组，`ms` 统计后续十组共 40 次同步查询的合计耗时，包含结果解码。比对逐文件报告、首次全局结果和最后一组的四份结果。RSS 仍为进程峰值，包含导入，不能当作查询独占内存。
+- `ranking` 预热后按七种顺序分别读取前两页，每页 10 个文件。重复 500 轮，共计 7,000 次 `storageRanking` 调用。单独计时排名和结果解码，比较导入结果及最后一轮的 14 页数据。
 - `npm run test:real -- "$ROLLOUTS" --zstd-blobs` 让 SDK 从磁盘 Blob 读取 Zstd 文件，独立验证程序使用 Node 文件流。测试期间只允许未压缩的 JSONL 追加。
 - Node 24 用 `CODEX_SESSION_BENCH_MODES=blob-import,blob-detail` 比较磁盘文件入口。`blob-import` 顺序导入全年目录，Zstd 文件使用 `openAsBlob` 的固定前缀，其他文件使用限定读取长度的流以支持正在追加的 JSONL。`blob-detail` 以 File 调用最大文件的 `analyzeDetail`。两种模式均在计时前创建文件对象，比较导入报告、汇总或详情的完整结果摘要。磁盘 Blob 对应的文件在测试期间必须保持不变。与同一输入方式的基线比较，单列 Node 流、Node Blob 及浏览器结果。
 - `tests/compression.test.mjs` 验证 WASM 解码器在 BYOB 连续短读后保留完整的公开输出。覆盖压缩文件恰好填满一页、多页和多出一个字节的尾页、声明大小不一致、帧截断、普通流回退、读取取消与同名重试。检查原始存储大小、解码后位置、读取锁和旧结果。

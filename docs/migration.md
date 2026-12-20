@@ -8,7 +8,7 @@ Rust 应用可通过 [原生读取器](native.md) 直接传入字节流。摘要
 
 ## 从稳定版升级
 
-从 `0.2.0` 试用 `0.3.0-rc.1` 时，使用 `npm install --save-exact @winrisef/codex-session@0.3.0-rc.1` 固定候选版。此次候选版走 `next` 渠道。原有根入口、`/audit` 和 `/images` 保留，新增的 `/analytics` 可在不初始化 WASM 的情况下处理已有结果。
+从 `0.2.0` 升级时，使用 `npm install --save-exact @winrisef/codex-session@0.3.0` 固定版本。原有根入口、`/audit` 和 `/images` 保留，新增的 `/analytics` 可在不初始化 WASM 的情况下处理已有结果。
 
 1. 一次部署同一版的 JS、WASM、模块 Worker 和压缩语法资源。浏览器详情使用新的文本页，混用旧版 WASM 会导致初始化失败。
 2. 重新导入原始文件，更新派生快照、详情和搜索索引。按返回的工具和进程 ID 关联证据，使用 `pricingConflict` 判断计价冲突。
@@ -30,12 +30,12 @@ Rust 应用可通过 [原生读取器](native.md) 直接传入字节流。摘要
 | 07 Shell | Tree-sitter WASM 生成语法树，audit/command 选择方言、分词、判断类别与子命令、识别管道和嵌套包装器、处理不完整脚本并生成摘要。audit/files 统计文件操作后执行命令筛选，分别计数可见命令和进程结果 | 加载语法、提取语法树范围和祖先 | audit、check-grammars.mjs |
 | 08 文件证据 | audit/files 与 patch 定位读取参数、展开路径、归并读写和移动、统计增删，按需提取文件搜索所需的路径和行号 | 还原来源引用，按区域设置排序 | audit、trace、analytics |
 | 09 轨迹 | audit/trajectory 按回合配对镜像、排序、建立父子关系并核对模型证据。audit/tools/detail 生成预览、附件数和跳转目标，可单独输出命令 | 按索引复用工具和步骤对象 | audit |
-| 10 搜索与下钻 | trace、audit/rows 和 audit/search 提取可见字段、对话分页、匹配、行号去重、目录索引、常驻分页和多引用事件预览 | 按字节切片、按需加载和取消查询 | trace、audit、analytics |
-| 11 多会话 | database 与 timeline 常驻索引、紧凑快照生成与恢复、日期校验、默认项目键、模型日期筛选、项目主归属、分组和增量替换 | 输入版本、本地日历与自定义项目键，验证追加保证 | database、timeline、tail、refresh、rollout-collection |
-| 12 文件存储 | database 与 timeline 分桶、P50/P95、大文件、前五/前十占用及七种排序，按核对后的 Token 排名 | 提供物理大小、选择筛选条件 | database、timeline、rollout-collection |
+| 10 搜索与下钻 | trace、audit/rows 和 audit/search 提取可见字段、对话分页、匹配、行号去重、目录索引、常驻分页和多引用事件预览 | 按字节切片、按需加载和取消查询 | trace、audit、analytics、lifecycle、archive-integrity |
+| 11 多会话 | database 与 timeline 常驻索引、紧凑快照生成与恢复、日期校验、默认项目键、模型日期筛选、项目主归属、分组和增量替换 | 输入版本、本地日历与自定义项目键，验证追加保证 | database、timeline、tail、refresh、rollout-collection、timeline-ranking |
+| 12 文件存储 | database 与 timeline 分桶、P50/P95、大文件、前五/前十占用及七种排序，按核对后的 Token 排名 | 提供物理大小、选择筛选条件 | database、timeline、rollout-collection、timeline-ranking |
 | 13 费用 | audit/pricing 分页核对累计与单步计数，匹配别名与上下文分档，按项目、日期与模型汇总步骤及费用 | 使用方传入价格与本地日期 | audit、analytics |
-| 14 媒体与原件归档 | media 和 media/archive 校验 Base64、提供可移植哈希、计算重复距离、跨文件复用、清单与还原校验。独立的 session-images 计算图片特征并校验 WebP 副本 | Node 默认以原生 SHA-256 增量计算摘要，按范围组装 Blob 并校对整文件摘要 | archive、images |
-| 15 精简副本 | session-wasm 计算输入指纹，audit/rows 拼接跨页记录，audit/archive 提取预览和附件、配对、累计候选字节、处理脱敏和裁剪、保留原始数字、按范围编辑大图、核对附件下标和规则冲突、生成清单、核对工具关联、步骤、附件与空间分布 | 核对源版本、对照正文、按切片计划组装 JSONL 或 Markdown | audit、archive-policy |
+| 14 媒体与原件归档 | media 和 media/archive 校验 Base64、提供可移植哈希、计算重复距离、跨文件复用、清单与还原校验。独立的 session-images 计算图片特征并校验 WebP 副本 | Node 默认以原生 SHA-256 增量计算摘要，按范围组装 Blob 并校对整文件摘要 | archive、images、archive-integrity |
+| 15 精简副本 | session-wasm 计算输入指纹，audit/rows 拼接跨页记录，audit/archive 提取预览和附件、配对、累计候选字节、处理脱敏和裁剪、保留原始数字、按范围编辑大图、核对附件下标和规则冲突、生成清单、核对工具关联、步骤、附件与空间分布 | 核对源版本、对照正文、按切片计划组装 JSONL 或 Markdown | audit、archive-policy、archive-integrity |
 
 `npm run verify` 同时运行上述 SDK 测试、语法树对照、大流和安装包检查。安装包的 Worker 使用独立的时间线与详情搜索实例。多会话列表无需建立全文索引，搜索结束后应释放单独的索引。
 

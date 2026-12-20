@@ -6,15 +6,13 @@ Read Codex rollout JSONL locally in Node.js or a desktop browser Worker. Count t
 
 Rust applications can use the [native streaming reader](docs/native.md) from this workspace for JSONL, Gzip and Zstd inputs.
 
-This guide covers **0.3.0-rc.1** on the npm `next` channel. It adds a standalone `/analytics` entry and improves token counts, tool tracking and browser imports. See the [release notes](CHANGELOG.md) and [upgrade guide](docs/guide.en.md#upgrading-from-the-stable-release).
+This guide covers **0.3.0**. It adds a standalone `/analytics` entry and improves token counts, tool tracking and browser imports. See the [release notes](CHANGELOG.md) and [upgrade guide](docs/guide.en.md#upgrading-from-the-stable-release).
 
 ## Installation
 
 ```sh
-npm install --save-exact @winrisef/codex-session@0.3.0-rc.1
+npm install --save-exact @winrisef/codex-session@0.3.0
 ```
-
-Use `@winrisef/codex-session@next` to try the current candidate or `@winrisef/codex-session@latest` for the stable release. The examples below target the pinned candidate.
 
 The [npm package](https://www.npmjs.com/package/@winrisef/codex-session) includes prebuilt WASM and TypeScript declarations. Consumers need no Rust toolchain.
 
@@ -92,23 +90,23 @@ The host owns file access, scheduling and presentation. Browser Zstandard loads 
 
 ## Measured performance
 
-On an Apple M6, a Chrome Worker imported **89 session files (4.18 GiB) in 5.38 seconds** including the first summary query. Throughput averaged **796 MiB/s**.
+On an Apple M6, a Chrome Worker imported **89 session files (4.18 GiB) in 5.41 seconds** including the first summary query. Throughput averaged **791 MiB/s**.
 
 | Task | Runtime | Time | Peak memory |
 | --- | --- | ---: | ---: |
-| Import 4.18 GiB and run the first query | Chrome 159 Worker | 5.38 s | 354 MiB |
-| Import 4.18 GiB and run the first query | Node.js 24 | 5.96 s | 210 MiB |
-| Analyze one 2.79 GiB file in detail | Chrome 159 Worker | 6.13 s | 425 MiB |
-| Analyze one 2.79 GiB file in detail | Node.js 24 | 4.71 s | 435 MiB |
-| Search file paths in the 2.79 GiB session | Node.js 24 | 4.38 s | 280 MiB |
+| Import 4.18 GiB and run the first query | Chrome 159 Worker | 5.41 s | 353 MiB |
+| Import 4.18 GiB and run the first query | Node.js 24 | 6.01 s | 209 MiB |
+| Analyze one 2.79 GiB file in detail | Chrome 159 Worker | 6.14 s | 426 MiB |
+| Analyze one 2.79 GiB file in detail | Node.js 24 | 4.72 s | 430 MiB |
+| Search file paths in the 2.79 GiB session | Node.js 24 | 4.45 s | 280 MiB |
 
-Once the data was in memory, Node.js ran **40 queries in 8 ms**, averaging **0.2 ms per query**. The queries included full summaries and filters by file size, project and date. None reopened a file.
+Once the data was in memory, Node.js ran **40 queries in 8 ms**, averaging **0.2 ms per query**. Fetching 7,000 pages of file rankings across seven sort orders took **19 ms**. Both tests ran without reopening files.
 
-Results are medians of five local runs with `0.3.0-rc.1`. [Benchmark details](docs/guide.en.md#measurements)
+Results are medians of five local runs with `0.3.0`. [Benchmark details](docs/guide.en.md#measurements)
 
 ## Scope and verification
 
-[Release checks](docs/validation.md#候选版验收记录) cover all four JS entries. Both scalar and SIMD builds passed 415 JS tests each. Rust passed 108 tests in each of the debug and release profiles with all features enabled.
+[Release checks](docs/validation.md#版本验收记录) cover all four JS entries. Both scalar and SIMD builds passed 426 JS tests each. Rust passed 108 tests in each of the debug and release profiles with all features enabled.
 
 Run `npm run verify` for Rust and JS tests, large streams, an offline tarball install and Chrome page and Worker checks. See [contributing](CONTRIBUTING.md) and [third-party notices](THIRD_PARTY_NOTICES.txt).
 

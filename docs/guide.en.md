@@ -4,7 +4,7 @@
 
 ## Upgrading from the stable release
 
-To upgrade from 0.2.0, install `@winrisef/codex-session@0.3.0-rc.1` explicitly. This is the `next` release candidate. Use `latest` for the stable channel. Deploy all static SDK files together, including `session.wasm`, the module Workers and the shell grammars. Discard derived timeline, detail and search caches and reimport the original inputs.
+To upgrade from 0.2.0, install `@winrisef/codex-session@0.3.0`. The four entry points match the 0.3.0 release candidate. Deploy all static SDK files together, including `session.wasm`, the module Workers and the shell grammars. Discard derived timeline, detail and search caches and reimport the original inputs.
 
 The root, `/audit` and `/images` entries remain available. The new [standalone analytics](#standalone-analytics) entry works on existing data. When migrating a dashboard, use the SDK's returned tool and process IDs, check `pricingConflict` before displaying costs and verify the final edited Blob before export.
 
@@ -173,23 +173,23 @@ Keep source access, cache invalidation, local time, price tables and presentatio
 
 ## Measurements
 
-On December 20, 2026, we ran `0.3.0-rc.1` on an Apple M6 with 89 local session files totaling 4.18 GiB. The largest file was 2.79 GiB. Each row reports the median of five runs.
+On December 20, 2026, we ran `0.3.0` on an Apple M6 with 89 local session files totaling 4.18 GiB. The largest file was 2.79 GiB. Each row reports the median of five runs.
 
 | Task | Runtime | Time | Throughput | Peak RSS |
 | --- | --- | ---: | ---: | ---: |
-| Import and first query | Chrome 159 Worker | 5.38 s | 796 MiB/s | 354 MiB |
-| Import and first query | Node.js 24 | 5.96 s | 717 MiB/s | 210 MiB |
-| Single-file detail | Chrome 159 Worker | 6.13 s | 467 MiB/s | 425 MiB |
-| Single-file detail | Node.js 24 | 4.71 s | 607 MiB/s | 435 MiB |
-| Single-file path search | Node.js 24 | 4.38 s | 653 MiB/s | 280 MiB |
+| Import and first query | Chrome 159 Worker | 5.41 s | 791 MiB/s | 353 MiB |
+| Import and first query | Node.js 24 | 6.01 s | 712 MiB/s | 209 MiB |
+| Single-file detail | Chrome 159 Worker | 6.14 s | 465 MiB/s | 426 MiB |
+| Single-file detail | Node.js 24 | 4.72 s | 606 MiB/s | 430 MiB |
+| Single-file path search | Node.js 24 | 4.45 s | 642 MiB/s | 280 MiB |
 
 Chrome used `timeline.importFiles` with one helper Worker. Node.js imported files sequentially. We measured throughput using bytes on disk and sampled Chrome renderer memory through the end of analysis. Node.js reported peak process RSS. Both detail tests used `analyzeDetail`. The path search used `searchFile` with the query `src/`.
 
 ### Resident queries
 
-After import, Node.js ran ten rounds of four queries in **8 ms**. Each round requested a full summary and filtered by file size, project and date. The average was **0.2 ms per query** without reopening the files.
+After import, Node.js ran ten rounds of four queries in **8 ms**. Each round requested a full summary and filtered by file size, project and date. The average was **0.2 ms per query** without reopening the files. Fetching the first two pages of each of seven file rankings 500 times took **19 ms** for 7,000 calls, down from 22 ms in the release candidate.
 
-[Benchmark scripts and settings](validation.md#候选版性能实测)
+[Benchmark scripts and settings](validation.md#版本性能实测)
 
 ## Timelines, selective reads and archives
 

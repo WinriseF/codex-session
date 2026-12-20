@@ -305,3 +305,116 @@ test('the script completing is not proof that its command exited successfully', 
     assert.equal(r.activity.tools[1].status, status)
   }
 })
+
+test('script result evidence depends on the printed value, including early results', async () => {
+  const invoke = "tools.exec_command({cmd:'cat demo.txt'})"
+  const command = 'const r=await ' + invoke + ';'
+  const header = { text: 'Script completed\nWall time: 0.125 seconds\nOutput:\n' }
+  const output = (fields) =>
+    result('x', [
+      header,
+      { text: JSON.stringify({ chunk_id: 'chunk', output: 'synthetic', wall_time_seconds: 3, ...fields }) }
+    ])
+  for (const [code, trusted] of [
+    ['text(await ' + invoke + ')', true],
+    ['text((await ' + invoke + ').output)', false],
+    [command + 'text(r)', true],
+    [command + 'text(r.output)', false],
+    [command + 'const a=r;text(a)', true],
+    [command + 'text(other)', false],
+    [command + 'if(extra)text(r.output);text(r)', false],
+    [
+      "store('fn','cmd=>tools.exec_command({cmd})');const r=await eval(load('fn'))('cat demo.txt');text(r)",
+      true
+    ],
+    [command + 'text(r.output);text(r)', false],
+    [
+      "store('fn','cmd=>tools.exec_command({cmd})');const r=await eval(load('fn'))('cat demo.txt');text(r.output)",
+      false
+    ]
+  ]) {
+    const script = item('response_item', {
+      type: 'custom_tool_call',
+      call_id: 'x',
+      name: 'exec',
+      input: code
+    })
+    for (const early of [false, true]) {
+      const input = (fields, ...extra) =>
+        file(context(), ...(early ? [output(fields), script] : [script, output(fields)]), ...extra)
+      const running = input({ session_id: 73 }, call('w', 'write_stdin', { session_id: 73 }))
+      const a = await analyze(running)
+      const { result: r } = await analyzeDetail(running, { shell: false })
+      assert.equal(a.unlinkedContinuations, trusted ? 0 : 1, code)
+      assert.equal(a.executions[0].durationMs, 125)
+      assert.deepEqual(r.processes[0].continuationCallIds, trusted ? ['w'] : [], code)
+      assert.equal(
+        r.activity.tools.find((t) => t.callId === 'w').continuationTargetId,
+        trusted ? 'tool-x:0' : undefined
+      )
+      const { result: finished } = await analyzeDetail(input({ exit_code: 0 }))
+      assert.equal(finished.fileAudit.reads[0].occurrences[0].status, trusted ? 'completed' : 'unknown', code)
+      const { result: failed } = await analyzeDetail(input({ exit_code: 2 }), { shell: false })
+      assert.equal(failed.processes[0].exitCode, trusted ? 2 : undefined, code)
+      assert.equal(failed.processes[0].status, trusted ? 'failed' : 'unknown', code)
+    }
+  }
+})
+
+test('script print evidence stays local to each batch and provisional result', async () => {
+  const exec = (input) =>
+    item('response_item', { type: 'custom_tool_call', call_id: 'x', name: 'exec', input })
+  const fields = (session_id) => ({ chunk_id: 'chunk', session_id, output: '' })
+  const output = (value) => result('x', 'Script completed\nOutput:\n' + JSON.stringify(value))
+  const poll = (id) => call('p' + id, 'write_stdin', { session_id: id })
+  const command = "const r=await tools.exec_command({cmd:'test'});"
+  const db = await createTimeline()
+  try {
+    for (const whole of [true, false]) {
+      const print = whole ? 'text(r)' : 'text(r.output)'
+      const previous = whole ? 'text(r.output)' : 'text(r)'
+      const rows = [
+        context(),
+        exec(command + previous),
+        output(fields(70)),
+        exec(command + print),
+        output(fields(73))
+      ]
+      const input = file(...rows, poll(70), poll(73))
+      const { result: r } = await analyzeDetail(input, { shell: false })
+      assert.deepEqual(
+        r.processes.map((p) => p.continuationCallIds),
+        whole ? [[], ['p73']] : [['p70'], []]
+      )
+      const live = db.follow('stream')
+      try {
+        const bytes = Buffer.from(await input.arrayBuffer())
+        const n = (await file(...rows).arrayBuffer()).byteLength - 1
+        await live.append(0, bytes.subarray(0, n))
+        const final = await live.append(live.bytesRead, bytes.subarray(n))
+        assert.deepEqual(final, await db.analyze(bytes, { sourceId: 'stream' }))
+        assert.equal(final.unlinkedContinuations, 1)
+        assert.equal(final.executions[0].sourceRefs.at(-1).line, whole ? 3 : 6)
+      } finally {
+        live.dispose()
+      }
+      for (const jobs of [
+        "[tools.exec_command({cmd:'a'}),tools.exec_command({cmd:'b'})]",
+        "['a','b'].map(cmd=>tools.exec_command({cmd}))"
+      ]) {
+        const batch = file(
+          context(),
+          exec('const results=await Promise.all(' + jobs + ');for(const r of results)' + print),
+          output([fields(70), fields(73)]),
+          poll(73)
+        )
+        const a = await analyze(batch)
+        assert.equal(a.unlinkedContinuations, whole ? 0 : 1)
+        const { result: r } = await analyzeDetail(batch, { shell: false })
+        assert.equal(Boolean(r.activity.tools.at(-1).continuationTargetId), whole)
+      }
+    }
+  } finally {
+    db.dispose()
+  }
+})

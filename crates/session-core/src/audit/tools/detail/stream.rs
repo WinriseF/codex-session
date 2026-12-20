@@ -128,7 +128,7 @@ impl Journal {
                     event.process_id(id)
                 }
                 if !hint.native.is_empty() {
-                    event.literal(hint.native)
+                    event.literal(hint.native, hint.print)
                 }
             })?;
         }

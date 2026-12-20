@@ -209,6 +209,7 @@ pub(super) fn describe(
         target,
         children: vec![],
         synthetic: false,
+        print: Default::default(),
         stored: None,
     }
 }

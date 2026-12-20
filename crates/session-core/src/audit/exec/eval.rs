@@ -39,6 +39,8 @@ pub(super) struct Call {
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Execution {
+    #[serde(skip)]
+    pub(crate) print: super::Print,
     pub(super) calls: Vec<Call>,
     pub(super) diagnostics: Vec<String>,
     pub(super) tool_free: bool,
@@ -221,7 +223,9 @@ impl<'a> Evaluation<'a> {
         match n.op() {
             CallExpression if n.child(0).op() == Identifier => {
                 self.note_write(n);
-                if n.child(0).named("store") && !env.contains_key("store") {
+                if n.child(0).named("text") && !env.contains_key("text") {
+                    self.result.print.observe(false);
+                } else if n.child(0).named("store") && !env.contains_key("store") {
                     self.invalidate_write(n, Some(env));
                 } else if let Some(Value::Function(f)) =
                     self.lookup(env, n.child(0).word()).cloned()
@@ -281,7 +285,7 @@ impl<'a> Evaluation<'a> {
         use Value::*;
         let s = match v {
             Array(list) => return self.join(list, ","),
-            Object(..) | Function(_) | Tool(..) => "[object Object]".to_owned(),
+            Object(..) | Function(_) | Tool(..) | Settled => "[object Object]".to_owned(),
             Unknown | Pattern(_) | SessionRef(_) => return Err(Stop::Limit),
             Null => "null".to_owned(),
             Undefined => "undefined".to_owned(),
@@ -440,6 +444,14 @@ impl<'a> Evaluation<'a> {
             MemberExpression => self.member(n, env)?,
             ArrowFunctionExpression | FunctionExpression => self.function(n, env)?,
             CallExpression => self.call(n, env)?,
+            AwaitExpression
+                if n.child(0).op() == CallExpression
+                    && n.child(0).child(0).child(0).named("Promise")
+                    && !env.contains_key("Promise")
+                    && matches!(n.child(0).child(0).member(), Some("all" | "allSettled")) =>
+            {
+                self.await_batch(n.child(0), env)?
+            }
             AwaitExpression => match self.eval(n.child(0), env)? {
                 Tool(i, _) => Tool(i, true),
                 other => other,

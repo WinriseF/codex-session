@@ -1,6 +1,7 @@
 //! Build compact join facts in physical order, without transferring an
 //! intermediate graph or a second copy of tool results to the host.
 use super::{Body, Descriptor, Journal, Kind as Trace, Text};
+use crate::audit::{exec::Print, results::ResultData};
 use crate::{
     Error,
     audit::{
@@ -10,6 +11,7 @@ use crate::{
     },
 };
 use indexmap::IndexSet;
+use std::collections::HashMap;
 
 #[derive(Default)]
 struct Names(IndexSet<Text>);
@@ -69,10 +71,47 @@ fn fact(kind: Kind, seq: Row) -> Fact {
 }
 
 impl Journal {
+    fn resolve_prints(&mut self) {
+        if !self
+            .rows
+            .iter()
+            .any(|row| matches!(&row.body, Body::Output(_, data, _) if data.has_json()))
+        {
+            return;
+        }
+        let mut calls = HashMap::new();
+        let mut early: HashMap<&str, Vec<&mut ResultData>> = HashMap::new();
+        for row in &mut self.rows {
+            match &mut row.body {
+                Body::Call(d) => {
+                    let Some(id) = d.call_id.as_deref() else {
+                        continue;
+                    };
+                    calls.insert(id, d.print);
+                    for data in early.remove(id).unwrap_or_default() {
+                        data.resolve(d.print);
+                    }
+                }
+                Body::Output(id, data, _) if data.has_json() => {
+                    if let Some(&print) = calls.get(id.as_ref()) {
+                        data.resolve(print);
+                    } else {
+                        early.entry(id).or_default().push(data);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for data in early.into_values().flatten() {
+            data.resolve(Print::Other);
+        }
+    }
+
     pub(super) fn join(&mut self) -> Result<Graph, Error> {
         if !self.bodies.is_empty() || self.pending.is_some() {
             return Err(Error::Limit);
         }
+        self.resolve_prints();
         let mut names = Names::default();
         let mut session_cwd = None;
         let mut cwd = None;

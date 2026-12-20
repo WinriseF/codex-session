@@ -89,10 +89,16 @@ fn valid(value: &&str) -> bool {
 // Free-form text after the output delimiter cannot supply runner headers.
 // Script result objects and proven aliases are checked separately.
 pub(crate) fn envelope(text: &str) -> &str {
+    let script = crate::audit::results::script_wrapper(text);
     let mut offset = 0;
     for line in text.split_inclusive('\n') {
         let label = line.trim();
-        if label.eq_ignore_ascii_case("Output:") || label.eq_ignore_ascii_case("Final output:") {
+        // Older script wrappers may omit the delimiter. Keep their
+        // initial timing line, but never parse printed text as a header.
+        if label.eq_ignore_ascii_case("Output:")
+            || label.eq_ignore_ascii_case("Final output:")
+            || (script && offset > 0 && strip(label, "Wall time").is_none())
+        {
             return &text[..offset];
         }
         offset += line.len();
@@ -194,9 +200,8 @@ pub(super) fn observe(e: &mut Event, host: &mut Host, p: &FieldValue) {
             session = header(trimmed, false)
         }
     }
-    if session.is_none() && sessions.len() == 1 {
-        session = Some(&sessions[0]);
-    }
+    // Wait for the physical call before using JSON printed by a script.
+    e.binding.wrapper = crate::audit::results::script_wrapper(headers);
     e.duration = seconds
         .map(|s| s * 1000.)
         .filter(|n| (0.0..=crate::MAX_SAFE as f64).contains(n));
@@ -255,9 +260,9 @@ pub(super) fn observe(e: &mut Event, host: &mut Host, p: &FieldValue) {
     // The host may supply an alias or a detail-only process ID after the
     // projection. Explicit exits still override any such evidence.
     let may_link = host.source.is_some() || host.tail.is_some() || !e.sessions.is_empty();
-    host.can_run = eligible
-        && (e.running || may_link)
-        && (status == Some(Status::Running) || (printed_exit.is_none() && !exited(text)));
+    e.binding.printed_exit = printed_exit.is_some() && status.is_none();
+    host.can_run =
+        eligible && (e.running || may_link) && (status == Some(Status::Running) || !exited(text));
     e.running &= host.can_run;
 }
 

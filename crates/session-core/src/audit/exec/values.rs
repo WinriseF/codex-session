@@ -32,6 +32,7 @@ pub(super) enum Value {
     Object(Rc<Fields>, bool),
     Function(Rc<Function>),
     Tool(usize, bool), // ordinal, awaited
+    Settled,           // opaque Promise.allSettled entry from a known tool
     // A data dependency, never a guessed runtime value. Zero denotes
     // the current script until its single command has been validated.
     SessionRef(u32),
@@ -253,6 +254,7 @@ impl Value {
             Self::Unknown
             | Self::Pattern(_)
             | Self::Function(_)
+            | Self::Settled
             | Self::Tool(..)
             | Self::SessionRef(_)
             | Self::Undefined => true,

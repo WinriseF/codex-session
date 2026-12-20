@@ -214,9 +214,10 @@ impl Event {
                         && !detail
                         && host.exec.is_some()
                         && let Some(source) = input.and_then(FieldValue::as_str)
-                        && let Some(calls) = crate::audit::exec::direct(source)
+                        && let Some((calls, print)) = crate::audit::exec::direct_with_print(source)
                     {
                         e.calls = calls.iter().map(|c| c.activity()).collect();
+                        e.binding.print = print;
                         host.literal = true;
                         return Some((e, host));
                     }
@@ -328,13 +329,19 @@ impl Event {
     }
 
     pub fn execution(&mut self, data: &crate::audit::exec::Execution) {
+        self.binding.print = data.print;
         let calls = data.activity();
         self.binding.resolve(data.classification(), data.alias());
         if !calls.is_empty() {
             self.calls = calls
         }
     }
-    pub fn literal(&mut self, calls: Vec<(String, Option<String>)>) {
+    pub(crate) fn literal(
+        &mut self,
+        calls: Vec<(String, Option<String>)>,
+        print: crate::audit::exec::Print,
+    ) {
+        self.binding.print = print;
         self.binding.resolve(Decoded::Known, None);
         self.calls = calls;
     }

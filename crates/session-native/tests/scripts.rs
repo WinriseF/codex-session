@@ -183,3 +183,37 @@ fn reachable_bindings_are_shared_by_closures_and_isolated_between_scopes() {
     assert!(rows[3]["input"]["id"].is_null());
     assert_eq!(rows[4]["input"]["chosen"], "done");
 }
+
+#[test]
+fn printed_stdout_cannot_supply_nested_process_handles() {
+    use codex_session_native::detail::DetailReader;
+    for (printed, linked) in [("r.output", false), ("r", true)] {
+        let input = format!("const r=await tools.exec_command({{cmd:'example'}});text({printed})");
+        let data = [
+            json!({"type":"custom_tool_call","call_id":"x","name":"exec","input":input}),
+            json!({"type":"function_call_output","call_id":"x","output":[{"text":"Script completed\nOutput:\n"},{"text":r#"{"chunk_id":"chunk","session_id":73,"output":"synthetic"}"#}]}),
+            json!({"type":"function_call","name":"write_stdin","call_id":"w","arguments":r#"{"session_id":73}"#})
+        ].map(|payload|json!({"type":"response_item","payload":payload}).to_string()).join("\n");
+        let timeline = serde_json::to_value(
+            ActivityReader::default()
+                .analyze(data.as_bytes(), Compression::Plain)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(timeline["unlinkedContinuations"], u64::from(!linked));
+        let mut detail = DetailReader::default()
+            .analyze(data.as_bytes(), Compression::Plain)
+            .unwrap();
+        let page = serde_json::to_value(detail.page().unwrap()).unwrap();
+        let poll = page["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["callId"] == "w")
+            .unwrap();
+        assert_eq!(
+            poll["continuationTargetId"].as_str(),
+            linked.then_some("tool-x:0")
+        );
+    }
+}

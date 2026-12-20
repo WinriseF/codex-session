@@ -13,6 +13,10 @@ fn valid(id: &str) -> bool {
     !id.is_empty() && !matches!(id, "null" | "undefined") && units(id) <= 256
 }
 
+pub(crate) fn script_wrapper(text: &str) -> bool {
+    starts_with_word(text, "Script completed") || starts_with_word(text, "Script running")
+}
+
 #[derive(Default)]
 pub(crate) struct Sessions {
     ids: IndexSet<String>,
@@ -67,13 +71,7 @@ impl Sessions {
     // Only a script wrapper can contain printed tool returns after Output:.
     // Keep the stricter process shape there, never arbitrary stdout IDs.
     pub(crate) fn scan<'a>(body: &'a str, header: &'a str) -> (Vec<String>, &'a str, Option<f64>) {
-        let printed = if starts_with_word(header, "Script completed")
-            || starts_with_word(header, "Script running")
-        {
-            body
-        } else {
-            header
-        };
+        let printed = if script_wrapper(header) { body } else { header };
         let mut batch = Self {
             require_process: printed.len() != header.len(),
             ..Self::default()
@@ -177,7 +175,6 @@ impl Identifiers {
             }
         }
         let session_id = session
-            .or_else(|| (sessions.len() == 1).then(|| sessions[0].as_str()))
             .filter(|s| valid(s))
             .map(str::to_owned)
             .or_else(|| alias.and_then(|name| printed_alias(printed, name, numeric)));
@@ -292,11 +289,47 @@ pub(crate) fn append(output: &mut String, next: &str) {
 }
 
 pub(crate) struct ResultData {
+    wrapper: bool,
+    structured: bool,
     pub output: String,
     pub status: Status,
     pub script_only: bool,
     pub exit_code: Option<f64>,
     pub ids: Identifiers,
+}
+
+impl ResultData {
+    pub fn has_json(&self) -> bool {
+        !self.ids.sessions.is_empty() || self.ids.printed_exit.is_some()
+    }
+    // The envelope can precede its call. Keep candidates separate from
+    // explicit evidence until the matching script's projection is known.
+    pub fn resolve(&mut self, print: super::exec::Print) {
+        if !print.accepts(self.wrapper) {
+            self.ids.sessions.clear();
+            self.ids.printed_exit = None;
+            return;
+        }
+        let id = self.ids.sessions.len() == 1 && self.ids.session_id.is_none();
+        if id {
+            self.ids.session_id = Some(self.ids.sessions[0].clone());
+        }
+        if self.structured || self.exit_code.is_some() {
+            return;
+        }
+        if let Some(code) = self.ids.printed_exit {
+            self.exit_code = Some(code);
+            self.status = if code == 0. {
+                Status::Completed
+            } else {
+                Status::Failed
+            };
+            self.script_only = false;
+        } else if id {
+            self.status = Status::Running;
+            self.script_only = false;
+        }
+    }
 }
 
 // Structured failures and exits take precedence over retained handles
@@ -373,8 +406,6 @@ pub(crate) fn parse(payload: &Value<'_>, alias: Option<&str>, keep: bool) -> Res
     let structured = explicit_status(error, success, exit_code, explicit);
     let exit_code = if structured.is_some() {
         exit_code
-    } else if ids.printed_exit.is_some() {
-        ids.printed_exit
     } else {
         exit_text(text)
             .and_then(|s| s.parse::<f64>().ok())
@@ -395,6 +426,7 @@ pub(crate) fn parse(payload: &Value<'_>, alias: Option<&str>, keep: bool) -> Res
         && structured.is_none()
         && exit_code.is_none()
         && starts_with_word(text, "Script completed");
+    let wrapper = script_wrapper(text);
     let output = if !keep {
         String::new()
     } else if let Some(end) = prefix(&output_text) {
@@ -403,6 +435,8 @@ pub(crate) fn parse(payload: &Value<'_>, alias: Option<&str>, keep: bool) -> Res
         output_text.into_owned()
     };
     ResultData {
+        wrapper,
+        structured: structured.is_some(),
         output,
         status,
         script_only,

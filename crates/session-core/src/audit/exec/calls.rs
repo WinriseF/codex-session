@@ -59,6 +59,26 @@ impl Evaluation<'_> {
         n.children().skip(1).map(|a| self.eval(a, env)).collect()
     }
 
+    pub(super) fn await_batch(&mut self, n: Expr<'_>, env: &mut Scope) -> Result<Value> {
+        let args = self.args(n, env)?;
+        let Some(Value::Array(items)) = args.first() else {
+            return Ok(Value::Unknown);
+        };
+        self.charge(items.len())?;
+        let settled = n.child(0).member() == Some("allSettled");
+        Ok(Value::Array(
+            items
+                .iter()
+                .map(|v| match v {
+                    Value::Tool(..) if settled => Value::Settled,
+                    _ if settled => Value::Unknown,
+                    Value::Tool(i, _) => Value::Tool(*i, true),
+                    other => other.clone(),
+                })
+                .collect(),
+        ))
+    }
+
     fn tool(&mut self, n: Expr<'_>, name: &str, env: &mut Scope) -> Result<Value> {
         let (a, b) = n.span();
         self.charge((b - a) as usize)?;
@@ -129,6 +149,15 @@ impl Evaluation<'_> {
             }
             return match callee.word() {
                 "text" => {
+                    let whole = |v: &Value| matches!(v, Value::Tool(_, true) | Value::Settled);
+                    let results = match first {
+                        Value::Array(items) => {
+                            self.charge(items.len())?;
+                            !items.is_empty() && items.iter().all(whole)
+                        }
+                        v => whole(v),
+                    };
+                    self.result.print.observe(args.len() == 1 && results);
                     self.observe_print(n, env);
                     Ok(Value::Undefined)
                 }

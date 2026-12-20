@@ -28,6 +28,9 @@ struct Candidate {
 pub(super) struct Binding {
     pub needs_patch: bool,
     pub script: bool,
+    pub print: crate::audit::exec::Print,
+    pub wrapper: bool,
+    pub printed_exit: bool,
     pub decoded: Decoded,
     pub truncated: bool,
     pub can_run: bool,

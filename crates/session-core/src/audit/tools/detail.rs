@@ -16,7 +16,7 @@ use crate::{
     Error,
     audit::{
         document::Value,
-        exec::Decoded,
+        exec::{Decoded, Print},
         files::evidence::Collector,
         handles::Target,
         results::{self, ResultData},
@@ -56,6 +56,7 @@ struct Command {
     shell: Option<String>,
 }
 struct Descriptor {
+    print: Print,
     name: String,
     normalized: String,
     origin: Origin,
@@ -138,6 +139,7 @@ pub struct Journal {
 
 #[derive(Default)]
 pub struct Hint {
+    print: Print,
     pub session_id: Option<String>,
     pub exec: Option<String>,
     pub native: Vec<(String, Option<String>)>,
@@ -335,7 +337,8 @@ impl Journal {
                 desc.synthetic = synthetic;
                 let exec = sub == "custom_tool_call" && name.eq_ignore_ascii_case("exec");
                 if exec && let Some(script) = input.text() {
-                    if let Some(calls) = crate::audit::exec::direct(script) {
+                    if let Some((calls, print)) = crate::audit::exec::direct_with_print(script) {
+                        desc.print = print;
                         self.coverage.observe_exec(Decoded::Known);
                         let mut native = Vec::with_capacity(calls.len());
                         for (ordinal, call) in calls.iter().enumerate() {
@@ -367,6 +370,7 @@ impl Journal {
                         }
                         hint = Some(Hint {
                             native,
+                            print,
                             ..Hint::default()
                         });
                     } else {
@@ -457,6 +461,7 @@ impl Journal {
         let Body::Call(outer) = &mut self.rows[seq as usize - 1].body else {
             return Err(Error::Limit);
         };
+        outer.print = data.print;
         let id = outer.call_id.clone().ok_or(Error::Limit)?;
         let mut keys = Vec::new();
         if let Some(alias) = data.alias()

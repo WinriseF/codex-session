@@ -8,7 +8,7 @@ pub(crate) mod output;
 pub mod projection;
 pub mod snapshot;
 use crate::audit::{
-    exec::Decoded,
+    exec::{Decoded, Print},
     tools::{command, continuation, leaf},
 };
 use crate::{Error, Location, checked_sum};
@@ -349,7 +349,7 @@ fn union(mut intervals: Vec<(f64, f64)>, start: Option<f64>, end: Option<f64>) -
 #[derive(Default)]
 struct Tools<'a> {
     units: Vec<Execution>,
-    calls: HashMap<&'a str, (usize, bool)>,
+    calls: HashMap<&'a str, (usize, bool, Print)>,
     open_calls: HashSet<&'a str>,
     ambiguous: HashSet<&'a str>,
     shared_polls: HashMap<&'a str, Vec<usize>>,
@@ -364,7 +364,9 @@ struct Tools<'a> {
 }
 
 impl<'a> Tools<'a> {
-    fn result(&mut self, i: usize, continued: bool, e: &'a Event) {
+    fn result(&mut self, i: usize, continued: bool, e: &'a Event, print: Print) {
+        let accepts = print.accepts(e.binding.wrapper);
+        let sessions = if accepts { e.sessions.as_slice() } else { &[] };
         self.units[i].apply(e, continued);
         // A cell identifies the outer execution, including non-shell and shared batches.
         if let Some(cell) = e.cell.as_deref() {
@@ -374,7 +376,7 @@ impl<'a> Tools<'a> {
             if self.units[i].shared {
                 // Identifiable at batch level only. Never split a shared result
                 // into synthetic per-process successes or timings.
-                for handle in &e.sessions {
+                for handle in sessions {
                     // A mixed call may also print the ID of a process it only polled.
                     if !self.owners[i]
                         .1
@@ -388,12 +390,15 @@ impl<'a> Tools<'a> {
                 return;
             }
             let running = self.running.entry(self.owners[i].0).or_default();
-            if e.running {
+            let printed = (sessions.len() == 1).then(|| sessions[0].as_str());
+            if (e.running || (printed.is_some() && e.binding.can_run))
+                && !(accepts && e.binding.printed_exit)
+            {
                 running.insert(i);
             } else {
                 running.remove(&i);
             }
-            if let Some(handle) = e.handle.as_deref() {
+            if let Some(handle) = e.handle.as_deref().or(printed) {
                 self.handles.insert(handle, i);
             }
         }
@@ -426,8 +431,8 @@ impl<'a> Tools<'a> {
             }
         }
         if e.kind != Kind::Call {
-            if let Some((i, c)) = id.and_then(|k| self.calls.get(k)).copied() {
-                self.result(i, c, e);
+            if let Some((i, c, print)) = id.and_then(|k| self.calls.get(k)).copied() {
+                self.result(i, c, e, print);
                 return;
             }
             if e.kind == Kind::Result && id.is_some_and(|id| self.shared_result(id, e)) {
@@ -437,7 +442,7 @@ impl<'a> Tools<'a> {
                 && id.is_none()
                 && let Some(i) = self.web.entry(turn).or_default().pop()
             {
-                self.result(i, false, e);
+                self.result(i, false, e, Print::Absent);
                 return;
             }
             if let Some(id) = id {
@@ -542,12 +547,12 @@ impl<'a> Tools<'a> {
             i
         };
         if let Some(id) = id {
-            self.calls.insert(id, (i, continued));
+            self.calls.insert(id, (i, continued, e.binding.print));
             for result in self.pending.remove(id).unwrap_or_default() {
                 if result.kind == Kind::Result {
                     self.open_calls.remove(id);
                 }
-                self.result(i, continued, result)
+                self.result(i, continued, result, e.binding.print)
             }
         }
     }

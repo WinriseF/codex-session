@@ -25,6 +25,28 @@ pub(crate) enum Decoded {
     Partial,
 }
 
+/// Only unwrapped legacy results can carry JSON evidence without a print.
+/// Once any print has unknown provenance, the combined body is ambiguous.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Print {
+    #[default]
+    Absent,
+    Results,
+    Other,
+}
+impl Print {
+    fn observe(&mut self, whole: bool) {
+        *self = if whole && *self != Self::Other {
+            Self::Results
+        } else {
+            Self::Other
+        };
+    }
+    pub(crate) fn accepts(self, script: bool) -> bool {
+        self == Self::Results || (!script && self == Self::Absent)
+    }
+}
+
 impl Execution {
     pub(crate) fn classification(&self) -> Decoded {
         if self.partial {
@@ -106,6 +128,7 @@ struct Parser<'a> {
     counted: usize,
     remaining: usize,
     calls: Vec<Call<'a>>,
+    print: Print,
 }
 impl<'a> Parser<'a> {
     fn rest(&self) -> &'a str {
@@ -272,16 +295,17 @@ impl<'a> Parser<'a> {
             _ => return None,
         })
     }
-    fn await_prefix(&mut self) -> Option<()> {
+    fn await_prefix(&mut self) -> Option<bool> {
         self.skip();
-        if self.eat("await") {
+        let awaited = self.eat("await");
+        if awaited {
             let old = self.at;
             self.skip();
             if self.at == old {
                 return None;
             }
         }
-        Some(())
+        Some(awaited)
     }
     fn call(&mut self) -> Option<()> {
         if self.calls.len() >= 128 {
@@ -314,8 +338,8 @@ impl<'a> Parser<'a> {
         });
         Some(())
     }
-    fn result(&mut self) -> Option<()> {
-        self.await_prefix()?;
+    fn result(&mut self) -> Option<bool> {
+        let awaited = self.await_prefix()?;
         if self.eat("Promise.all") {
             self.expect("(")?;
             self.expect("[")?;
@@ -334,7 +358,7 @@ impl<'a> Parser<'a> {
         } else {
             self.call()?;
         }
-        Some(())
+        Some(awaited)
     }
     fn boundary(&mut self) -> Option<()> {
         let newline = self.skip();
@@ -351,13 +375,14 @@ impl<'a> Parser<'a> {
             self.skip();
         }
         let wrapped = print && self.eat("(");
-        self.result()?;
+        let mut whole = self.result()?;
         if wrapped {
             self.expect(")")?;
             self.skip();
-            self.eat(".output");
+            whole &= !self.eat(".output");
         }
         if print {
+            self.print.observe(whole);
             self.expect(")")?;
         }
         self.boundary()
@@ -439,7 +464,7 @@ impl<'a> Parser<'a> {
     fn local_result(&mut self) -> Option<()> {
         let result = self.binding()?;
         self.expect("=")?;
-        self.result()?;
+        let awaited = self.result()?;
         self.boundary()?;
         if self.rest().is_empty() {
             return Some(());
@@ -468,7 +493,8 @@ impl<'a> Parser<'a> {
             return None;
         }
         self.skip();
-        self.eat(".output");
+        let output = self.eat(".output");
+        self.print.observe(awaited && !output);
         self.expect(")")?;
         self.boundary()?;
         self.rest().is_empty().then_some(())
@@ -476,6 +502,9 @@ impl<'a> Parser<'a> {
 }
 
 pub fn direct(source: &str) -> Option<Vec<Call<'_>>> {
+    direct_with_print(source).map(|(calls, _)| calls)
+}
+pub(crate) fn direct_with_print(source: &str) -> Option<(Vec<Call<'_>>, Print)> {
     if source.len() > 65536 {
         return None;
     }
@@ -486,6 +515,7 @@ pub fn direct(source: &str) -> Option<Vec<Call<'_>>> {
         counted: 0,
         remaining: 4096,
         calls: Vec::new(),
+        print: Print::Absent,
     };
     parser.skip();
     if parser.rest().starts_with("const") || parser.rest().starts_with("let") {
@@ -495,7 +525,7 @@ pub fn direct(source: &str) -> Option<Vec<Call<'_>>> {
             parser.statement()?;
         }
     }
-    (!parser.calls.is_empty()).then_some(parser.calls)
+    (!parser.calls.is_empty()).then_some((parser.calls, parser.print))
 }
 
 #[cfg(test)]

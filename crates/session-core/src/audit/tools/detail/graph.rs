@@ -199,6 +199,13 @@ impl Journal {
                         ..fact(Kind::Web, seq)
                     })
                 }
+                Body::FileChange => {
+                    row.cwd = if row.turn.is_some() && turn.is_some() && row.turn != turn {
+                        session_cwd.clone()
+                    } else {
+                        cwd.clone()
+                    };
+                }
                 Body::End(d, status) => {
                     row.scope = row.turn.clone().or_else(|| turn.clone());
                     row.cwd = cwd.clone();

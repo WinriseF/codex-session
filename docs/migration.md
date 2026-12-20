@@ -28,7 +28,7 @@ Rust 应用可通过 [原生读取器](native.md) 直接传入字节流。摘要
 | 05 步骤活动 | timeline/activity 裁剪并行区间，audit/tools 分配消息、推理条目和步骤工具 | 还原时间字符串和步骤引用 | timeline、audit |
 | 06 工具与进程 | audit/exec 识别直接字面量调用，静态展开复杂表达式并维护每个输入独立的辅助函数。timeline/activity 提取结果头和运行状态，配合 audit/results、audit/tools 关联续接、乱序结果、执行批次和预览 | Acorn 提供语法树，恢复对象引用 | audit、timeline |
 | 07 Shell | Tree-sitter WASM 生成语法树，audit/command 选择方言、分词、判断类别与子命令、识别管道和嵌套包装器、处理不完整脚本并生成摘要。audit/files 统计文件操作后执行命令筛选，分别计数可见命令和进程结果 | 加载语法、提取语法树范围和祖先 | audit、check-grammars.mjs |
-| 08 文件证据 | audit/files 与 patch 定位读取参数、展开路径、归并读写和移动、统计增删，按需提取文件搜索所需的路径和行号 | 还原来源引用，按区域设置排序 | audit、trace、analytics |
+| 08 文件证据 | audit/files 与 patch 定位读取参数、展开路径、归并读写和移动、统计增删，按需提取文件搜索所需的路径和行号 | 还原来源引用，按区域设置排序 | audit、trace、file-change、analytics |
 | 09 轨迹 | audit/trajectory 按回合配对镜像、排序、建立父子关系并核对模型证据。audit/tools/detail 生成预览、附件数和跳转目标，可单独输出命令 | 按索引复用工具和步骤对象 | audit |
 | 10 搜索与下钻 | trace、audit/rows 和 audit/search 提取可见字段、对话分页、匹配、行号去重、目录索引、常驻分页和多引用事件预览 | 按字节切片、按需加载和取消查询 | trace、audit、analytics、lifecycle、archive-integrity |
 | 11 多会话 | database 与 timeline 常驻索引、紧凑快照生成与恢复、日期校验、默认项目键、模型日期筛选、项目主归属、分组和增量替换 | 输入版本、本地日历与自定义项目键，验证追加保证 | database、timeline、tail、refresh、rollout-collection、timeline-ranking |

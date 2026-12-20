@@ -445,3 +445,33 @@ test('independent read checks reject output paths in place of input operands', a
   assert.equal(changed.errors['read source'], 1)
   assert.equal(changed.errors['read count'], undefined)
 })
+
+test('independent verification detects missing FileChange rows and wrong paths or operations', async () => {
+  const input = raw({
+    type: 'event_msg',
+    payload: {
+      type: 'item_completed',
+      item: {
+        type: 'FileChange',
+        status: 'completed',
+        id: 'edit',
+        changes: { '/repo/a.ts': { type: 'add', content: 'x' } }
+      }
+    }
+  })
+  const { stats, errors } = await verify(input)
+  assert.deepEqual(errors, {})
+  assert.equal(stats.fileChanges, 1)
+  for (const mutate of [
+    (files) => files.pop(),
+    (files) => {
+      files[0].patches[0].path = '/repo/other.ts'
+    },
+    (files) => {
+      files[0].patches[0].operation = 'delete'
+    }
+  ]) {
+    const bad = await verify(input, (_, __, { result }) => mutate(result.fileAudit.changes))
+    assert.ok(bad.errors['patch evidence'])
+  }
+})

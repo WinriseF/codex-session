@@ -49,6 +49,15 @@ pub fn normalize(value: &str, cwd: Option<&str>) -> Option<Path> {
     {
         return None;
     }
+    resolve_path(raw, cwd)
+}
+
+// A structured patch key is already a literal path. Shell heuristics
+// would discard valid extensionless names and filenames containing '$'.
+fn resolve_path(raw: &str, cwd: Option<&str>) -> Option<Path> {
+    if raw.is_empty() {
+        return None;
+    }
     let mut s = raw.replace('\\', "/");
     if !s.starts_with('/')
         && !drive(&s)
@@ -307,6 +316,8 @@ pub struct Change {
     target: Option<String>,
     kind: String,
     diff: Option<String>,
+    #[serde(skip)]
+    content_lines: Option<usize>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -337,7 +348,7 @@ pub fn changes(input: Vec<Change>) -> Vec<Changes> {
     let mut groups = indexmap::IndexMap::<String, Changes>::new();
     let mut ordinal = 0;
     for (index, c) in input.into_iter().enumerate() {
-        let Some(target) = normalize(c.target.as_deref().unwrap_or(&c.path), c.cwd.as_deref())
+        let Some(target) = resolve_path(c.target.as_deref().unwrap_or(&c.path), c.cwd.as_deref())
         else {
             continue;
         };
@@ -352,18 +363,25 @@ pub fn changes(input: Vec<Change>) -> Vec<Changes> {
             }
         };
         let old_path = if moved {
-            normalize(&c.path, c.cwd.as_deref()).map(|p| p.path)
+            resolve_path(&c.path, c.cwd.as_deref()).map(|p| p.path)
         } else {
             None
         };
         let path = target.path.clone();
-        let stats = crate::patch::Patch {
+        let mut stats = crate::patch::Patch {
             path: path.clone(),
             old_path: old_path.clone(),
             operation: operation.into(),
             diff: c.diff,
         }
         .analyze();
+        if let Some(lines) = c.content_lines {
+            match operation {
+                "create" => stats.additions = lines,
+                "delete" => stats.deletions = lines,
+                _ => {}
+            }
+        }
         let group = groups.entry(target.key.clone()).or_insert_with(|| Changes {
             path: target,
             operations: vec![],
@@ -372,7 +390,7 @@ pub fn changes(input: Vec<Change>) -> Vec<Changes> {
             additions: 0,
             deletions: 0,
         });
-        for original in [clean(&c.path), clean(c.target.as_deref().unwrap_or(""))] {
+        for original in [c.path.as_str(), c.target.as_deref().unwrap_or("")] {
             if !original.is_empty() && !group.original_paths.iter().any(|p| p == original) {
                 group.original_paths.push(original.into())
             }

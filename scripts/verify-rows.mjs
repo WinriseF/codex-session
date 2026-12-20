@@ -1,5 +1,6 @@
 // Independent checks for the local rollout verifier. Retain counters and
 // locations, never whole transcripts. Only fixed labels and counts escape.
+import { posix } from 'node:path'
 import { ExecutionEvidence } from './verify-execution.mjs'
 import { observeRolloutShape } from './rollout-shapes.mjs'
 
@@ -96,6 +97,14 @@ export async function verifyRows(
   const turns = new Map()
   const calls = new Map()
   const locations = new Map()
+  const patches = new Map()
+  for (const file of result.fileAudit.changes) {
+    for (const patch of file.patches) {
+      const line = patch.sourceRef?.line
+      if (!patches.has(line)) patches.set(line, [])
+      patches.get(line).push({ file, patch })
+    }
+  }
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
   let currentTurn,
     cumulative,
@@ -129,6 +138,8 @@ export async function verifyRows(
       continue
     }
     observeRolloutShape(row, stats)
+    verifyPatch(row, patches.get(at.line) ?? [], stats, check)
+    patches.delete(at.line)
     execution.observe(row, at.line, currentTurn)
     const { type, payload: p } = row ?? {}
     check('record type', typeof type === 'string' && record?.type === type)
@@ -245,6 +256,7 @@ export async function verifyRows(
     [summary.recordCount, result.source.recordCount, index.length].every((n) => n === stats.records)
   )
   check('decoded size', summary.bytesRead === stats.decodedBytes)
+  check('patch source', patches.size === 0)
 
   function reference(ref, full = false) {
     const original = locations.get(ref?.line)
@@ -288,6 +300,54 @@ export async function verifyRows(
     check
   )
   return { stats, errors }
+}
+
+// Compare the original change map with the projected patches on that physical
+// line. Paths are labels only. Do not resolve them against the host filesystem.
+function verifyPatch(row, actual, stats, check) {
+  const p = row?.type === 'event_msg' && row.payload
+  const modern = p?.type === 'item_completed' && p.item?.type === 'FileChange'
+  const legacy = p?.type === 'patch_apply_end'
+  if (!modern && !legacy) {
+    if (actual.length) check('unexpected patch source', false)
+    return
+  }
+  const event = modern ? p.item : p
+  const success = modern ? event.status === 'completed' : event.success === true
+  if (
+    !success ||
+    event.success === false ||
+    event.is_error ||
+    event.exit_code ||
+    ['failed', 'declined'].includes(event.status)
+  ) {
+    check('unsuccessful patch', actual.length === 0)
+    return
+  }
+  const entries = Object.entries(event.changes ?? {}).filter(
+    ([path, item]) => path && ['add', 'delete', 'update'].includes(item?.type)
+  )
+  stats.patchEvents = (stats.patchEvents ?? 0) + 1
+  stats.fileChanges = (stats.fileChanges ?? 0) + entries.length
+  check('patch count', actual.length === entries.length)
+  const matches = (path, raw) => {
+    const target = posix.normalize(raw.replaceAll('\\', '/'))
+    return path === target || (!posix.isAbsolute(target) && path?.endsWith('/' + target))
+  }
+  for (const [name, item] of entries) {
+    const move = item.move_path ?? item.movePath
+    const op = move ? 'move' : { add: 'create', delete: 'delete', update: 'modify' }[item.type]
+    const i = actual.findIndex(
+      ({ file, patch }) =>
+        file.originalPaths.includes(name) &&
+        patch.callId === (modern ? event.id : event.call_id) &&
+        patch.operation === op &&
+        matches(patch.path, move || name) &&
+        (!move || matches(patch.oldPath, name))
+    )
+    check('patch evidence', i >= 0)
+    if (i >= 0) actual.splice(i, 1)
+  }
 }
 
 function verifyTools(result, calls, reference, check) {

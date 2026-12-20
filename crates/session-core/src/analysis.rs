@@ -115,6 +115,12 @@ fn detail_fields(row: &Record) -> Option<serde_json::Value> {
             json!({"turn_id":p["turn_id"].as_str(),"cwd":p["cwd"].as_str(),"model":p["model"].as_str()})
         }
         ("token_usage_record", _) => json!({"turn_id":p["turn_id"].as_str()}),
+        ("event_msg", Some("item_completed"))
+            if p["item"]["type"].as_str() == Some("FileChange") =>
+        {
+            // Only these completed items need the original changes map.
+            json!({"file_change":true,"turn_id":p["turn_id"].as_str()})
+        }
         ("event_msg", Some("item_completed")) => {
             let session = crate::audit::handles::ended_session(p)?;
             json!({"turn_id":p["turn_id"].as_str(),"ended_session":session})

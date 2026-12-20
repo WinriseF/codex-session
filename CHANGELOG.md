@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Restore file changes in paginated Codex sessions. File audits, path searches and trace evidence now include successful `FileChange` completion records alongside legacy patches. Rebuild file reports and search indexes from the original input after upgrading.
+
 ## 0.3.0
 
 This release adds the standalone `/analytics` entry, updates token and tool tracking, and speeds up large browser imports. See the [upgrade guide](docs/guide.en.md#upgrading-from-the-stable-release) and [local measurements](docs/guide.en.md#measurements).

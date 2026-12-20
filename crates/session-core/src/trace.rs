@@ -97,7 +97,10 @@ impl State {
         let p = row.payload();
         let loc = row.location;
         let kind = (row.kind.as_deref(), p["type"].as_str());
+        let file_change = kind == (Some("event_msg"), Some("item_completed"))
+            && p["item"]["type"] == "FileChange";
         if p["_truncated"] == true
+            || (file_change && p["item"]["changes"]["_truncated"] == true)
             || [
                 "content",
                 "message",
@@ -143,8 +146,12 @@ impl State {
             }
         } else if self.messages_only {
             return Ok(());
-        } else if kind == (Some("event_msg"), Some("patch_apply_end")) && outcome(p) == Some(true) {
-            if let Some(paths) = p["changes"]["changes"].as_object() {
+        } else if file_change || kind == (Some("event_msg"), Some("patch_apply_end")) {
+            let event = if file_change { &p["item"] } else { p };
+            if (file_change && event["status"] != "completed") || outcome(event) != Some(true) {
+                return Ok(());
+            }
+            if let Some(paths) = event["changes"]["changes"].as_object() {
                 for (path, op) in paths {
                     let operation = match op.as_str() {
                         Some("add") => "add",

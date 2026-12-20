@@ -127,6 +127,7 @@ enum Body {
     Web(Box<Descriptor>, Status),
     Output(Text, Box<ResultData>, bool),
     ProcessEnd(Text),
+    FileChange,
     Other,
 }
 
@@ -205,12 +206,11 @@ impl Journal {
             }
             let kind = h["kind"].as_str().unwrap_or_default();
             let sub = h["sub"].as_str().unwrap_or_default();
+            let file_change = h["fields"]["file_change"] == true;
             let skip = matches!(
                 (kind, sub),
-                ("compacted" | "world_state", _)
-                    | ("event_msg", "item_completed")
-                    | ("response_item", "reasoning")
-            );
+                ("compacted" | "world_state", _) | ("response_item", "reasoning")
+            ) || (kind == "event_msg" && sub == "item_completed" && !file_change);
             if !skip
                 && !h["kind"].is_null()
                 && source["byteEnd"]
@@ -238,6 +238,10 @@ impl Journal {
                     response: false,
                     window: fields["info"]["model_context_window"].as_f64(),
                 },
+                ("event_msg", "item_completed") if file_change => {
+                    body = true;
+                    Body::FileChange
+                }
                 ("event_msg", "item_completed") => {
                     text(&fields["ended_session"]).map_or(Body::Other, Body::ProcessEnd)
                 }
@@ -301,6 +305,15 @@ impl Journal {
         let kind = doc["type"].text().unwrap_or_default();
         let event = kind == "event_msg";
         row.timestamp = doc["timestamp"].text().map(Rc::from);
+        // This is the patch outcome, not another invocation of the tool.
+        if matches!(row.body, Body::FileChange) {
+            let item = &p["item"];
+            if event && sub == "item_completed" && item["type"].text() == Some("FileChange") {
+                self.files
+                    .patch(seq, item, row.timestamp.clone(), !self.outputs.selection);
+            }
+            return Ok(None);
+        }
         if kind != "response_item"
             && (!event
                 || !matches!(
@@ -458,13 +471,7 @@ impl Journal {
                 let name = project::event_name(sub, p);
                 let id = p["call_id"].text().map(Rc::from);
                 if sub == "patch_apply_end" {
-                    self.files.patch(
-                        seq,
-                        &p["changes"],
-                        p["success"].bool() == Some(true),
-                        id.clone(),
-                        row.timestamp.clone(),
-                    );
+                    self.files.patch(seq, p, row.timestamp.clone(), preview);
                 }
                 let d = project::describe(
                     &name,

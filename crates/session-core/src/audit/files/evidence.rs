@@ -190,26 +190,69 @@ impl Collector {
     pub(crate) fn patch(
         &mut self,
         seq: u32,
-        value: &Value<'_>,
-        success: bool,
-        call_id: Option<Text>,
+        event: &Value<'_>,
         timestamp: Option<Text>,
+        detail: bool,
     ) {
+        let (id, success) = if event["type"].text() == Some("FileChange") {
+            let success = match event["status"].text() {
+                Some("completed") => true,
+                Some("declined" | "failed") => false,
+                _ => return,
+            };
+            ("id", success)
+        } else {
+            ("call_id", event["success"].bool() == Some(true))
+        };
+        // An explicit conflicting flag cannot prove a successful write.
+        if success
+            && ((!event["success"].missing() && event["success"].bool() != Some(true))
+                || (!event["is_error"].missing() && event["is_error"].bool() != Some(false))
+                || (!event["exit_code"].missing() && event["exit_code"].finite() != Some(0.))
+                || (!event["status"].missing()
+                    && !matches!(
+                        event["status"].text(),
+                        Some("completed" | "success" | "succeeded")
+                    )))
+        {
+            return;
+        }
+        let call_id = event[id].text().map(Text::from);
         self.report.patch_attempts += 1;
-        let Some(map) = value.object().filter(|_| success) else {
+        let Some(map) = event["changes"].object().filter(|_| success) else {
             self.report.failed_patch_attempts += 1;
             return;
         };
         for (path, item) in map {
             let property =
                 |a: &str, b: &str| item[a].text().or_else(|| item[b].text()).map(str::to_owned);
+            let Some(kind @ ("add" | "delete" | "update")) = item["type"].text() else {
+                continue;
+            };
+            // Added/deleted files normally have content instead of a diff.
+            // Count it here without retaining another copy of the file.
+            let diff = if detail {
+                property("unified_diff", "unifiedDiff")
+            } else {
+                None
+            };
+            let content_lines = if detail && kind != "update" && diff.is_none() {
+                item["content"].text().map(|s| s.lines().count())
+            } else {
+                None
+            };
             self.patches.push(PatchInput {
                 change: Change {
                     path: path.to_string(),
                     cwd: None,
-                    target: property("move_path", "movePath"),
-                    kind: item["type"].text().unwrap_or("update").to_lowercase(),
-                    diff: property("unified_diff", "unifiedDiff"),
+                    target: if kind == "update" {
+                        property("move_path", "movePath").filter(|s| !s.is_empty())
+                    } else {
+                        None
+                    },
+                    kind: kind.to_owned(),
+                    diff,
+                    content_lines,
                 },
                 seq,
                 call_id: call_id.clone(),

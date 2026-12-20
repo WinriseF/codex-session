@@ -263,6 +263,8 @@ try {
 - `wait` 的 Cell ID 与 `write_stdin` 的进程 ID 分开匹配，保留冒号和字符串中的前导零。数字 ID 必须是 JS 安全整数。若同名字段的两种写法冲突、值无效或动态值无法确认，关联保持未知。`wait` 需要明确的 Cell ID。`write_stdin` 只有确实缺少标识时，才允许按同回合唯一运行的命令推断。明确的失败、退出或回合中断会停止这种推断。单条命令依次打印输出和 `session_id` 时，要求脚本完成头、输出、数字 ID 各占一块。输出末行的数字不能单独证明关联。并行结果只能归属批次时，子进程状态仍为未知。多任务轮询的共同结果只提供来源，不重复分配耗时。可通过详情轨迹中的 `resolvedInput` 查看由已保存函数还原的输入，原始记录仍以 `refs` 为准。
 - `await timeline.analyze(file)` 单遍分析用量、工具批次、关联来源、步骤窗口和回合。工具结果可先于调用到达。共享批次仅有一份耗时。缺少显式耗时时尝试通过时间戳关联，无法确定则保留 null。超长工具正文字段按 256 KiB 上限跳过，检查 truncatedFields、opaqueExecs、partialExecs 和 unlinkedContinuations 决定是否回退。
 - 同一调用 ID 在返回结果后再次使用时，工具和进程保留各自的来源、状态和输出。原始 `callId` 可重复，引用请使用返回的 `id`。多个同名调用同时等待结果时，无法判定归属的结果记为 `TOOL_RESULT_AMBIGUOUS`。结果中的明确状态优先于正文，普通命令在独立的 `Output:` 或 `Final output:` 分隔行之后的正文不提供退出码、耗时和句柄。脚本输出中的进程 JSON 必须同时满足两项条件，静态分析能证明该次调用只打印了完整的工具返回，且对象包含 `chunk_id` 和输出或耗时字段。仅打印 `r.output`、混合打印或来源不明时，即使正文形似进程返回也不采用其中的句柄和退出码。可证实的单独 ID 仍按打印规则匹配。脚本结束本身不能证明内部命令成功。`Script failed` 和 `Script terminated` 分别对应外层的失败和中断。仅有运行中的 Cell 时，不能据此推断 `write_stdin` 的目标。按明确 Cell ID 续接的 `wait` 可以返回原脚本打印的进程证据。
+- `fileAudit.changes` 按路径归并成功的文件变更。`patchAttempts` 统计补丁尝试次数，`changes.length` 是变更文件数，各文件的 `patches.length` 是该文件的变更次数。移动记录保留 `oldPath`。同一文件可同时出现在 `reads` 和 `changes`，用 `mergeFiles(fileAudit)` 可合并查看。
+- 开发版补充了[分页日志的文件变更](codex-rollout.md#文件变更)。`0.3.0` 只识别旧版补丁事件。升级后请重新分析原始日志，并清空旧的路径搜索索引。
 - `fileAudit.readOperations` 包含直接读取工具的调用数，以及至少有一个可识别文件路径的 Shell 读取命令数。一个命令读取多个文件只计一次操作，每个文件分别记录来源。例如 `nl -ba src/lib.rs | sed -n '1,8p'` 记一次，单独对标准输入编号不计。文件的 `occurrences[].status` 来自对应工具或进程，不能作为逐个文件确实读出的证明。
 - Shell 文件读取只统计命令的显式文件参数。`cat -n a.txt > b.txt 2> err.txt` 只记录 `a.txt`，`cat < a.txt` 没有显式文件参数。带引号、转义或由直接参数数组传入的 `>` 可以是文件名的一部分。
 - [进程 ID 有效期](codex-rollout.md#进程-id-有效期)按记录顺序判断。收到明确退出结果后，新轮询不再关联旧进程。遇到可核实的后台结束标记时，可按显式 ID 继续收取输出，也允许随后启动的新进程使用同一 ID。归属不明时保持未关联。并发轮询返回互相矛盾的终止证据时，进程状态为 `unknown`，退出码为空，详情保留来源和 `TOOL_RESULT_CONFLICT` 诊断。
@@ -322,7 +324,7 @@ try {
 
 `await inspectTrace(input, { query, maxMatches, signal, onProgress, wasm })` 在 Rust 中单遍扫描。支持与摘要相同的流、Gzip 和 Zstd 输入。按 Unicode 小写后的字面子串搜索 user、assistant 消息及 user_message、agent_message 事件。query 为空时匹配所有非空可见消息。按物理记录返回位置，镜像事件分别保留。跳过推理密文、图片和历史替换快照。query 最多 4096 个 UTF-8 字节。matchingMessages 为命中行数，messages 默认最多返回 1000 条，可设为 0 到 100000。
 
-files 独立于搜索条件。仅关联具有唯一 call_id 且有结构化成功结果的 read_file，允许结果先到。补丁要求 patch_apply_end 带有明确成功标记及 changes 映射，支持 add、update、delete。不会从正文、Shell 命令或搜索命中推断访问。路径仅作不可信标签。source 指向读取调用或补丁事件，result 指向读取结果。所有位置均相对解压后的 JSONL。
+files 独立于搜索条件。仅关联具有唯一 call_id 且有结构化成功结果的 read_file，允许结果先到。补丁来源包括明确成功的 `patch_apply_end` 和开发版支持的 `item_completed` 中状态为 `completed` 的 `FileChange`。按原始路径输出 `add`、`update` 和 `delete`。移动在这里按原路径计为 `update`，详情中可查看目标路径。不会从正文、Shell 命令或搜索命中推断访问。路径仅作不可信标签。source 指向读取调用或补丁事件，result 指向读取结果。所有位置均相对解压后的 JSONL。
 
 消息文本、拼接内容和参数以 256 KiB 为上限，单个补丁最多保留 1024 个路径，路径键原文最多 256 字节。检查 truncatedRecords 和 invalidRecords 以识别不完整结果。文件证据和关联标识使用 16 MiB 逻辑预算，超限返回 RESOURCE_LIMIT。
 

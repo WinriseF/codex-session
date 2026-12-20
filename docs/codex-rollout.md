@@ -39,6 +39,13 @@ SDK 用以下规则区分这些证据。
 - 轮询明确返回退出码后，旧进程停止接受新轮询。对并行批次的单一轮询只结束指定句柄。同一 ID 有多个未区分的持有者时保持未知。Cell 与进程句柄分开处理。
 - 已经发出的多个轮询可以乱序返回。迟到的运行状态不能重新打开进程。终止证据互相矛盾时保留来源，清除退出码，给出 `TOOL_RESULT_CONFLICT`。工具、进程和文件读取使用同一归属判断。
 
+## 文件变更
+
+[补丁结束时的写入逻辑](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/core/src/tools/events.rs#L613-L640)生成 [`FileChangeItem`](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/protocol/src/items.rs#L504-L522)，其中 `id` 是工具调用标识。[保存策略](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/rollout/src/policy.rs#L158-L185)将 `patch_apply_end` 留给旧版历史。[分页历史](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/rollout/src/policy.rs#L260-L308)写入 `event_msg` 中的 `item_completed`，文件变更位于 `payload.item.changes`。
+
+- `item.type` 为 `FileChange` 且 `status` 为 `completed` 时提取文件。失败和拒绝计入失败尝试，缺失状态、开始事件和脚本正文不能证明写入成功。文件变更记录只提供补丁证据，不额外增加工具调用数。
+- [变更类型](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/protocol/src/protocol.rs#L4808-L4822)按路径区分新增、删除和修改。新增和删除可直接按 `content` 统计行数，修改使用 `unified_diff`，有 `move_path` 时保留移动前后的路径。文件详情的来源位置指向完成记录。
+
 ## Shell 文件读取
 
 上游[命令解析器](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/shell-command/src/parse_command.rs#L2712-L2728)区分带文件操作数的 `nl` 和仅用于格式化的管道阶段。[官方管道测试](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/shell-command/src/parse_command.rs#L893-L906)覆盖 `nl -ba 文件 | sed -n '起始,末尾p'`。SDK 只提取可确认的路径，跳过行号格式、分隔符及选项参数。Shell 读取次数按有可识别路径的命令计，多个文件仍各自保留来源。读取状态描述关联进程的结果，不能凭一次成功退出断言每个操作数的内容均已读取。

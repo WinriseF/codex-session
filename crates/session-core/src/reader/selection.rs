@@ -27,6 +27,7 @@ pub(super) enum Scope {
     Timing,
     Blocks,
     Changes,
+    Change,
     Origin,
     Subagent,
     Spawn,
@@ -50,7 +51,10 @@ impl Scope {
             Self::Item if selection == Selection::Timeline => {
                 keys!("type" | "status" | "id" | "exit_code" | "source" | "process_id")
             }
-            Self::Item => keys!("type"),
+            Self::Item if selection == Selection::Trace => {
+                keys!("type" | "status" | "changes" | "success" | "is_error" | "exit_code")
+            }
+            Self::Item | Self::Change => keys!("type"),
             Self::Blocks | Self::Changes => None,
             Self::Payload if selection == Selection::Trace => keys!(
                 "type"
@@ -58,6 +62,7 @@ impl Scope {
                     | "message"
                     | "content"
                     | "changes"
+                    | "item"
                     | "name"
                     | "call_id"
                     | "arguments"
@@ -194,8 +199,9 @@ impl Scope {
             )
             | (Self::Blocks, _) => Self::Tool,
             (Self::Tool, "output" | "result" | "data") => Self::Timing,
-            (Self::Payload, "changes") => Self::Changes,
-            (Self::Changes, _) | (Self::Payload, "item") => Self::Item,
+            (Self::Payload | Self::Item, "changes") => Self::Changes,
+            (Self::Changes, _) => Self::Change,
+            (Self::Payload, "item") => Self::Item,
             (Self::Item, "duration") => Self::ItemDuration,
             (Self::Payload, "git") => Self::Git,
             (Self::Payload, "thread_source") => Self::Thread,

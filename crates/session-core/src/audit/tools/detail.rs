@@ -11,7 +11,7 @@ mod stream;
 mod trace;
 pub use stream::{Script, Stream};
 
-use super::{Row, Status, command, continuation};
+use super::{Row, Status, continuation, leaf};
 use crate::{
     Error,
     audit::{
@@ -50,7 +50,7 @@ enum Origin {
 }
 
 struct Command {
-    command: String,
+    command: Text,
     argv: Option<Vec<String>>,
     cwd: Option<Text>,
     shell: Option<String>,
@@ -71,8 +71,38 @@ struct Descriptor {
     stored: Option<Text>,
 }
 impl Descriptor {
+    // Same process eligibility as State::register. A namespace alone does
+    // not create a process. Preserve polls even if their owner is not known yet.
     fn needs_output(&self) -> bool {
-        self.name.contains("__") || command(&self.normalized) || continuation(&self.normalized)
+        self.command.is_some() || continuation(leaf(&self.name.trim().to_lowercase()))
+    }
+}
+
+#[derive(Default)]
+struct Outputs {
+    selection: bool,
+    omitted: HashSet<Text>,
+}
+
+impl Outputs {
+    fn observe(&mut self, call: &Descriptor) {
+        let Some(id) = &call.call_id else { return };
+        // A colon can name a nested call directly. Never infer its owner
+        // from the parent, or exclude a result arriving before its call.
+        if self.selection || call.synthetic || id.is_empty() || id.contains(':') {
+            return;
+        }
+        // Only a sole child can inherit a batch's output. Reused IDs
+        // replace the previous decision when a new call is observed.
+        if call.needs_output() || matches!(&call.children[..], [child] if child.needs_output()) {
+            self.omitted.remove(id);
+        } else {
+            self.omitted.insert(id.clone());
+        }
+    }
+
+    fn keep(&self, id: &str, synthetic: bool) -> bool {
+        !self.selection && (synthetic || !self.omitted.contains(id))
     }
 }
 
@@ -130,7 +160,7 @@ pub struct Journal {
     bodies: VecDeque<Row>,
     pending: Option<Row>,
     aliases: HashMap<Text, String>,
-    omit: HashMap<Text, bool>,
+    outputs: Outputs,
     stored_keys: HashSet<Text>,
     notices: Vec<(Row, &'static str, String)>,
     coverage: Coverage,
@@ -308,6 +338,7 @@ impl Journal {
             return Ok(None);
         }
         let mut hint = None;
+        let preview = !self.outputs.selection;
         row.body = match (event, sub) {
             (true, "user_message" | "agent_message") | (false, "message") => {
                 row.turn = p["turn_id"].text().map(Rc::from);
@@ -335,7 +366,7 @@ impl Journal {
                     None,
                     Origin::Direct,
                     input,
-                    input.or(&p["action"]),
+                    preview.then_some(input.or(&p["action"])),
                     Target::document(name, input),
                 );
                 desc.synthetic = synthetic;
@@ -360,18 +391,13 @@ impl Journal {
                                 Some(id.clone()),
                                 Origin::ExecNested,
                                 &value,
-                                &value,
+                                preview.then_some(&value),
                                 call.target(),
                             ));
                             native.push(entry);
                         }
                         self.aliases.remove(&id);
-                        if !id.is_empty() && !id.contains(':') {
-                            self.omit.insert(
-                                id.clone(),
-                                desc.children.len() != 1 || !desc.children[0].needs_output(),
-                            );
-                        }
+                        self.outputs.observe(&desc);
                         hint = Some(Hint {
                             native,
                             print,
@@ -388,9 +414,7 @@ impl Journal {
                     if exec {
                         self.coverage.observe_exec(Decoded::Opaque);
                     }
-                    if !synthetic && !id.is_empty() && !id.contains(':') {
-                        self.omit.insert(id, false);
-                    }
+                    self.outputs.observe(&desc);
                 }
                 Body::Call(Box::new(desc))
             }
@@ -404,8 +428,8 @@ impl Journal {
                 let id = project::call_id(p, seq);
                 let alias = self.aliases.remove(&id);
                 let synthetic = sub == "tool_search_output";
-                let keep = synthetic || !self.omit.get(&id).copied().unwrap_or(false);
-                let parsed = results::parse(p, alias.as_deref(), keep);
+                // Status, identifiers and exit evidence are always parsed.
+                let parsed = results::parse(p, alias.as_deref(), self.outputs.keep(&id, synthetic));
                 if parsed.ids.session_id.is_some() {
                     hint = Some(Hint {
                         session_id: parsed.ids.session_id.clone(),
@@ -421,7 +445,7 @@ impl Journal {
                     None,
                     Origin::Direct,
                     &Value::Missing,
-                    &p["action"],
+                    preview.then_some(&p["action"]),
                     Target::Implicit,
                 );
                 Body::Web(Box::new(d), results::parse(p, None, false).status)
@@ -448,7 +472,7 @@ impl Journal {
                     None,
                     Origin::Event,
                     &Value::Missing,
-                    &p["action"],
+                    preview.then_some(&p["action"]),
                     Target::Implicit,
                 );
                 Body::End(Box::new(d), results::event_status(p))
@@ -494,10 +518,10 @@ impl Journal {
                 Some(id.clone()),
                 Origin::ExecNested,
                 &input,
-                &input,
+                (!self.outputs.selection).then_some(&input),
                 target,
             );
-            if stored {
+            if stored && !self.outputs.selection {
                 // Call IDs in a log need not be unique. Keep the original
                 // child key for the first input. A normal key always ends in
                 // ":ordinal", so a sequence suffix cannot shadow another key.
@@ -512,12 +536,46 @@ impl Journal {
             }
             outer.children.push(d);
         }
-        if !id.is_empty() && !id.contains(':') {
-            self.omit.insert(
-                id,
-                outer.children.len() != 1 || !outer.children[0].needs_output(),
-            );
-        }
+        self.outputs.observe(outer);
         Ok(keys)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keep_output_only_when_a_process_can_use_it() {
+        let args = Value::parse(r#"{"cmd":"cat a.rs"}"#).unwrap();
+        let tool = |id: &str, name: &str| {
+            project::describe(
+                name,
+                Some(id.into()),
+                None,
+                Origin::Direct,
+                &args,
+                None,
+                Target::Implicit,
+            )
+        };
+        let mut outputs = Outputs::default();
+        assert!(outputs.keep("early", false));
+        let mut batch = tool("same", "exec");
+        batch.children.push(tool("same:0", "mcp__repo__read_file"));
+        outputs.observe(&batch);
+        assert!(!outputs.keep("same", false));
+        assert!(outputs.keep("same", true));
+        assert!(outputs.keep("same:0", false));
+        batch.children[0] = tool("same:0", "mcp__repo__exec_command");
+        outputs.observe(&batch);
+        assert!(outputs.keep("same", false));
+        batch.children.push(tool("same:1", "exec_command"));
+        outputs.observe(&batch);
+        assert!(!outputs.keep("same", false));
+        outputs.observe(&tool("same", "mcp__repo__write_stdin"));
+        assert!(outputs.keep("same", false));
+        let mut selection = Stream::for_selection(1024).unwrap();
+        assert!(!selection.journal().outputs.keep("early", false));
     }
 }

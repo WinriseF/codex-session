@@ -5,6 +5,8 @@ import {
   analyzeDetail,
   defaults,
   estimateApiCost,
+  searchFile,
+  exportCommands,
   prepare,
   scanSessionCompression,
   usageBuckets,
@@ -13,6 +15,7 @@ import {
 } from '../dist/audit/index.js'
 import {
   priceCoverage,
+  commandSources,
   queryCollection,
   sessionCard,
   summarizePerformance,
@@ -603,6 +606,46 @@ const processHeader = (n) =>
 const exitHeader = (n) =>
   'Chunk ID: b\nWall time: 0.0456 seconds\nProcess exited with code ' + n + '\nOutput:\n'
 const poll = (id, n = 73) => call(id, 'write_stdin', { session_id: n, chars: '' })
+test('discarded tool text never changes namespaced command output or selective evidence', async () => {
+  const exec = (call_id, input) =>
+    item('response_item', { type: 'custom_tool_call', name: 'exec', call_id, input })
+  const start = processHeader(73) + 'begin'
+  const end = exitHeader(3) + 'end'
+  const input = file(
+    context(),
+    exec('x', "text(await tools.mcp__repo__read_file({path:'alpha.txt'}))"),
+    result('x', { exit_code: 4, output: 'unused '.repeat(20000) }),
+    call('x', 'mcp__repo__exec_command', { cmd: 'cat beta.txt' }),
+    result('x', start),
+    exec('w', "text(await tools.mcp__repo__write_stdin({session_id:73,chars:''}))"),
+    result('w', end),
+    result('z', { exit_code: 0, output: 'early' }),
+    exec('z', "await tools.mcp__repo__exec_command({cmd:'cat after.txt'})")
+  )
+  const { result: raw } = await analyzeDetail(input, { shell: false })
+  assert.deepEqual(
+    raw.processes.map((p) => [p.output, p.exitCode, p.sourceRefs.map((r) => r.line)]),
+    [
+      [start + '\n' + end, 3, [4, 5, 6, 7]],
+      ['early', 0, [9, 8]]
+    ]
+  )
+  const { result: full } = await analyzeDetail(input)
+  assert.deepEqual(
+    full.fileAudit.reads.map((f) => [f.path, f.occurrences[0].status]),
+    [
+      ['/demo/after.txt', 'completed'],
+      ['/demo/alpha.txt', 'failed'],
+      ['/demo/beta.txt', 'failed']
+    ]
+  )
+  assert.deepEqual((await searchFile({ file: input, query: 'beta.txt', mode: 'files' })).lines, [4])
+  assert.deepEqual(await exportCommands(input, commandSources(raw.activity.tools)), [
+    'cat beta.txt',
+    'cat after.txt'
+  ])
+})
+
 test('a collected exit retires the session before a later poll and permits a new owner', async () => {
   for (const finish of [exitHeader(0), { exit_code: 0 }, { status: 'completed' }]) {
     const input = file(

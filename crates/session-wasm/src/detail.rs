@@ -46,12 +46,18 @@ pub(super) fn command(
     out: &mut Vec<u8>,
 ) -> Result<(), Error> {
     if let Command::Start(max) | Command::StartSelection(max) = cmd {
+        let selective = matches!(cmd, Command::StartSelection(_));
+        let stream = if selective {
+            Stream::for_selection(max)?
+        } else {
+            Stream::new(max)?
+        };
         *task = Some(Box::new(Task {
-            stream: Some(Stream::new(max)?),
+            stream: Some(stream),
             report: None,
             files: None,
             shell: None,
-            selective: matches!(cmd, Command::StartSelection(_)),
+            selective,
             lines: vec![],
             paths: Default::default(),
             commands: Default::default(),

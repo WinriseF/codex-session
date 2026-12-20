@@ -32,6 +32,13 @@ impl Stream {
             deferred: VecDeque::new(),
         })
     }
+    /// Path and command projections never render process output.
+    pub fn for_selection(max: usize) -> Result<Self, Error> {
+        let mut stream = Self::new(max)?;
+        stream.journal.outputs.selection = true;
+        Ok(stream)
+    }
+
     pub fn journal(&mut self) -> &mut Journal {
         &mut self.journal
     }

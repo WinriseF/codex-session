@@ -312,7 +312,7 @@ fn runs(rows: &mut [Entry], graph: &Graph, tools: &[Activity]) -> Result<VecDequ
             turn_id: tool.turn_id.clone(),
             timestamp: r.timestamp.clone(),
             tool_name: tool.name.clone(),
-            command: Text::from(args.command.as_str()),
+            command: args.command.clone(),
             argv: args.argv.clone(),
             execution_mode: if tool.normalized_name == "local_shell_call" {
                 "argv"
@@ -422,14 +422,14 @@ impl Journal {
             let desc = row(&self.rows, tool.seq).description(tool.child);
             let cmd = &desc.command.as_ref().ok_or(Error::Limit)?.command;
             if !cmd.trim_matches(crate::text::space).is_empty() {
-                out.push(cmd.clone());
+                out.push(cmd.to_string());
             }
         }
         Ok(out)
     }
 
     fn file_evidence(&mut self) -> Result<(Graph, Vec<Activity>), Error> {
-        self.omit = Default::default();
+        self.outputs = Default::default();
         self.aliases = Default::default();
         self.stored_keys = Default::default();
         let graph = self.join()?;

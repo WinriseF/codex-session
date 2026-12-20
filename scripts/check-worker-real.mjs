@@ -74,16 +74,31 @@ async function nodeResult(build, source, mode) {
 }
 
 const worker = `${evaluate.toString()}
-self.onmessage = async ({data:{file,mode}}) => {
+self.onmessage = async ({data:{file,mode,measure}}) => {
+  const Instance = WebAssembly.Instance
+  const memories = []
+  // Only the SDK reader is relevant. Exclude Zstd and language grammars.
+  if (measure) WebAssembly.Instance = class extends Instance {
+    constructor(...args) {
+      super(...args)
+      if (this.exports.begin_activity_v1) memories.push(this.exports.memory)
+    }
+  }
   try {
     const api = await import('/sdk/index.js')
     const audit = mode==='detail' ? await import('/sdk/audit/index.js') : undefined
-    postMessage(await evaluate(api,audit,file,mode))
+    const result = await evaluate(api,audit,file,mode)
+    if (measure) {
+      if (!memories.length) throw Error()
+      result.readerBytes = Math.max(...memories.map(memory => memory.buffer.byteLength))
+    }
+    postMessage(result)
   }catch {postMessage(null)}
+  finally {WebAssembly.Instance = Instance}
 }
 `
 
-async function check(build, file, mode) {
+async function check(build, file, mode, measure) {
   const { server, origin } = await serveSdk(build, worker, '<!doctype html><input type="file">')
   let browser
   try {
@@ -99,7 +114,7 @@ async function check(build, file, mode) {
     await page.goto(origin)
     await page.locator('input').setInputFiles(file)
     const result = await page.evaluate(
-      (mode) =>
+      ({ mode, measure }) =>
         new Promise((resolve) => {
           const worker = new Worker('/worker.js', { type: 'module' })
           const timer = setTimeout(() => finish(null), 180000)
@@ -110,9 +125,9 @@ async function check(build, file, mode) {
           }
           worker.onmessage = ({ data }) => finish(data)
           worker.onerror = worker.onmessageerror = () => finish(null)
-          worker.postMessage({ file: document.querySelector('input').files[0], mode })
+          worker.postMessage({ file: document.querySelector('input').files[0], mode, measure })
         }),
-      mode
+      { mode, measure }
     )
     if (!result) throw Error('worker')
     return result
@@ -130,19 +145,31 @@ async function run(root, builds) {
     .sort((a, b) => b.size - a.size)
   const file = candidates[0]
   if (!file || file.size < 1024 ** 3) throw Error('input')
+  const measure = builds[0] === '--bench-detail'
+  if (measure) builds.shift()
   if (!builds.length) builds.push('dist')
   console.log({ bytes: file.size })
-  for (const mode of ['timeline', 'snapshot', 'detail']) {
+  for (const mode of measure ? ['detail'] : ['timeline', 'snapshot', 'detail']) {
     const expected = JSON.stringify((await nodeResult(builds[0], file, mode)).digest)
-    for (const [i, build] of builds.entries()) {
-      const { ms, digest, steps } = await check(build, file.path, mode)
-      const current = statSync(file.path)
-      if (current.size !== file.size || current.mtimeMs !== file.mtimeMs || current.ino !== file.ino)
-        throw Error('changed')
-      const value = JSON.stringify(digest)
-      if (value !== expected) throw Error('mismatch')
-      console.log(mode, 'build', i, { ms, steps })
+    const results = builds.map(() => [])
+    for (let round = 0; round < (measure ? 5 : 1); round++) {
+      const order = [...builds.keys()]
+      if (round % 2) order.reverse()
+      for (const i of order) {
+        const { digest, ...stats } = await check(builds[i], file.path, mode, measure)
+        const current = statSync(file.path)
+        if (current.size !== file.size || current.mtimeMs !== file.mtimeMs || current.ino !== file.ino)
+          throw Error('changed')
+        if (JSON.stringify(digest) !== expected) throw Error('mismatch')
+        results[i].push(stats)
+        console.log(mode, 'build', i, stats)
+      }
     }
+    if (measure)
+      for (const [i, runs] of results.entries()) {
+        const median = (key) => runs.map((r) => r[key]).sort((a, b) => a - b)[2]
+        console.log(mode, 'median', i, { ms: median('ms'), readerBytes: median('readerBytes') })
+      }
   }
 }
 try {

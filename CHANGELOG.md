@@ -2,6 +2,7 @@
 
 ## 0.3.0-rc.1 · Unreleased
 
+- Reduce detail memory by retaining process output only for possible process owners. File search and command export skip output bodies and tool previews after extracting the evidence they need.
 - Read large Zstd Files and Blobs in independent 1 MiB pages on Node when the stream supports BYOB. Overlap reading with native decoding and check the physical length before committing the import.
 - Speed up repeated timeline queries by parsing step timestamps on insertion and grouping adjacent steps before updating project and daily totals. Existing snapshots and public types are unchanged.
 - Preserve file operands after `cat -n` and keep shell redirection targets out of the file audit. Preserve quoted and escaped characters and literal argv.

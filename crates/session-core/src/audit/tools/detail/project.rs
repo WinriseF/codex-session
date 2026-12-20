@@ -128,13 +128,14 @@ fn command_input(value: &Value<'_>) -> Option<Command> {
             .map(|a| a.text().map(str::to_owned))
             .collect::<Option<Vec<_>>>()
     });
-    let command = raw.text().map(str::to_owned).or_else(|| {
+    let command = raw.text().map(Rc::<str>::from).or_else(|| {
         Some(
             argv.as_ref()?
                 .iter()
                 .map(|s| display_arg(s))
                 .collect::<Vec<_>>()
-                .join(" "),
+                .join(" ")
+                .into(),
         )
     })?;
     if command.is_empty() {
@@ -180,7 +181,7 @@ pub(super) fn describe(
     parent: Option<Rc<str>>,
     origin: Origin,
     value: &Value<'_>,
-    display: &Value<'_>,
+    display: Option<&Value<'_>>,
     target: Target,
 ) -> Descriptor {
     let lower = name.trim_matches(space).to_lowercase();
@@ -199,7 +200,7 @@ pub(super) fn describe(
         call_id: id,
         parent,
         origin,
-        preview: tool_preview(display),
+        preview: display.map(tool_preview).unwrap_or_default(),
         command: if command(normalized) {
             command_input(value)
         } else {
@@ -242,7 +243,7 @@ mod tests {
     fn displayed_args_never_supply_an_extra_command() {
         let p = Value::parse(r#"{"command":["git","commit","-m","a;b","line\n2",""]}"#).unwrap();
         let cmd = command_input(&p).unwrap();
-        assert_eq!(cmd.command, r#"git commit -m "a;b" "line\n2" """#);
+        assert_eq!(cmd.command.as_ref(), r#"git commit -m "a;b" "line\n2" """#);
         assert_eq!(cmd.argv.unwrap().len(), 6);
     }
     #[test]

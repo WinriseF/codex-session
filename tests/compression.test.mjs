@@ -188,6 +188,48 @@ test('large compressed Files preserve exact pages, partial tails, and decoded of
   }
 })
 
+test('WASM Zstd borrows byte pages through short reads and keeps public bytes independent', async () => {
+  const zstdWasm = await WebAssembly.compile(readFileSync('dist/zstd.wasm'))
+  const engine = await createEngine()
+  const bytes = paddedZstd(2 ** 21 + 1)
+  const input = new Blob([bytes])
+  let pages = 0
+  input.stream = () => {
+    let offset = 0
+    return new ReadableStream({
+      type: 'bytes',
+      pull(controller) {
+        const request = controller.byobRequest
+        const part = bytes.subarray(offset, offset + 65537)
+        request.view.set(part)
+        request.respond(part.length)
+        pages++
+        offset += part.length
+        if (offset === bytes.length) controller.close()
+      }
+    })
+  }
+  const source = { compression: 'zstd', input, zstdWasm }
+  try {
+    assert.deepEqual(await index(engine, source), await index(engine, sample))
+    assert.deepEqual(Buffer.concat(await Array.fromAsync(decodeInput(source))), sample)
+    assert.equal(pages, 2 * Math.ceil(bytes.length / 65537))
+    const partial = new Blob([bytes.subarray(0, -1)])
+    await assert.rejects(index(engine, { ...source, input: partial }), { code: 'DECOMPRESSION_FAILED' })
+    const fallback = new Blob([bytes])
+    fallback.stream = () =>
+      new ReadableStream({
+        start(c) {
+          c.enqueue(bytes)
+          c.close()
+        }
+      })
+    assert.deepEqual(await index(engine, { ...source, input: fallback }), await index(engine, sample))
+  } finally {
+    engine.dispose()
+  }
+})
+
 test('a failed or cancelled Zstd Blob read releases the stream and preserves a prior import', async () => {
   const db = await createSessionDatabase()
   const sourceId = 'same'

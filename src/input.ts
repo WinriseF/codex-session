@@ -1,5 +1,5 @@
 import { limit, type bind } from './wasm.js'
-import { decode, describe, nodeZstdBlob } from './compression.js'
+import { decode, describe, zstdPages } from './compression.js'
 import { SessionError, type Input, type RawInput } from './types.js'
 
 // Stop waiting even when a producer stalls. A shared operation may outlive this caller.
@@ -15,8 +15,7 @@ export function waitFor<T>(read: () => Promise<T>, signal: AbortSignal): Promise
   })
 }
 
-// Only the synchronous feed path can return a borrowed buffer for the next
-// read. Decoders and public iterators may hold on to earlier chunks.
+// Borrow a page only when the consumer finishes with it before the next read.
 function byteReader(source: ReadableStream<Uint8Array>) {
   try {
     return source.getReader({ mode: 'byob' })
@@ -187,11 +186,7 @@ export async function* pump(
   // Keep both sides of the decoder responsive to progress and cancellation.
   async function* counted() {
     try {
-      for await (const chunk of readChunks(
-        source.input,
-        upstream,
-        nodeZstdBlob(source) ? 'owned' : undefined
-      )) {
+      for await (const chunk of readChunks(source.input, upstream, zstdPages(source))) {
         scheduler.sourceBytes += chunk.length
         check(signal)
         yield chunk
@@ -238,7 +233,7 @@ export async function* decodeInput(
   const signal = combineSignals(stop.signal, options.signal)
   const source = describe(input)
   const max = limit(source.maxDecodedBytes ?? Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER)
-  const raw = readChunks(source.input, signal, nodeZstdBlob(source) ? 'owned' : undefined)
+  const raw = readChunks(source.input, signal, zstdPages(source))
   const stream = source.compression === 'none' ? raw : decode(raw, source, signal)
   let bytes = 0
   try {

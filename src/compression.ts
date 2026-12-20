@@ -39,18 +39,15 @@ async function openDecoder(source?: WasmSource) {
   }
 }
 
-// Native Node decoding can overlap the next disk read with the current
-// write. Other stream producers retain their own chunk and queue limits.
+// WASM copies compressed fragments before requesting the next page.
+// Node can still be writing the previous page while reading the next one.
 /** @internal */
-export function nodeZstdBlob(source: EncodedInput) {
-  return (
-    source.compression === 'zstd' &&
-    source.zstdWasm === undefined &&
-    typeof process !== 'undefined' &&
-    !!process.versions?.node &&
-    source.input instanceof Blob &&
-    source.input.size >= 1024 ** 2
-  )
+export function zstdPages(source: EncodedInput) {
+  if (source.compression !== 'zstd' || !(source.input instanceof Blob) || source.input.size < 1024 ** 2)
+    return
+  return source.zstdWasm === undefined && typeof process !== 'undefined' && process.versions?.node
+    ? 'owned'
+    : 'reuse'
 }
 
 // Dynamic imports keep Node built-ins out of browser bundles.
@@ -156,7 +153,7 @@ export async function* decode(
   try {
     if (options.compression === 'gzip') yield* gzip(chunks, signal)
     else if (options.zstdWasm === undefined && typeof process !== 'undefined' && process.versions?.node)
-      yield* nodeZstd(chunks, signal, nodeZstdBlob(options))
+      yield* nodeZstd(chunks, signal, zstdPages(options) === 'owned')
     else yield* wasmZstd(chunks, options.zstdWasm)
   } catch (e) {
     if (signal.aborted) throw new SessionError('ABORTED')

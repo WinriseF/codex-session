@@ -2,6 +2,8 @@
 
 ## 0.3.0-rc.1 · Unreleased
 
+- Start local timeline imports while the helper Worker initializes. Stop an unused helper as soon as the batch finishes and release local input locks on cancellation or callback failure.
+- Reuse a single input page for large Zstd Files and Blobs decoded by WebAssembly when BYOB is available.
 - Reduce detail memory by retaining process output only for possible process owners. File search and command export skip output bodies and tool previews after extracting the evidence they need.
 - Read large Zstd Files and Blobs in independent 1 MiB pages on Node when the stream supports BYOB. Overlap reading with native decoding and check the physical length before committing the import.
 - Speed up repeated timeline queries by parsing step timestamps on insertion and grouping adjacent steps before updating project and daily totals. Existing snapshots and public types are unchanged.

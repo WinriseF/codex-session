@@ -83,7 +83,7 @@ Chrome 159.0.8154.110 模块 Worker 在 100 MiB 档的耗时从 71.25 ms 降至 
 ## 批量文件导入
 
 - `timeline.test.mjs` 检查跨时区同一时刻、无时区、交错模型、日期和项目、重复查询及同名替换。检查整数用量、最后使用时间、分组内文件数与未分配量。跨段再次出现的文件在同一分组只计一次。
-- `timeline.test.mjs` 对照混合压缩输入的串行和双线程导入，检查顺序、缓存回放、失败隔离、重复标识、资源限制、取消和销毁。另用磁盘 Blob 切片验证 Node 从原线程读取文件。
+- `timeline.test.mjs` 对照混合压缩输入的串行和双线程导入，检查顺序、缓存回放、失败隔离、重复标识、资源限制、取消和销毁。辅助端未就绪时检查常驻端能独立读完。用停滞流检查另一端回调失败后的取消、锁释放、迟到消息和复用。另用磁盘 Blob 切片验证 Node 从原线程读取文件。
 - `scripts/check-package.mjs` 在 Chrome 模块 Worker 中启动已安装包的辅助 Worker，检查实际返回的文件条目和常驻数据库的总用量。
 - 测速时使用相同输入、上限和缓存状态，计入 Worker 启动、文件读取、解压、解析、提交与查询。核对文件数、失败数、各项覆盖计数和查询结果。单独报告进程 RSS，避免将其等同于 WASM 线性内存。
 
@@ -514,7 +514,7 @@ CODEX_SESSION_BENCH_MODES=import,query,files npm run bench:real -- "$ROLLOUTS" "
 - `query` 的 `importMs` 单列从创建时间线到全目录导入及首次全局查询的耗时。随后轮换全量、文件大小至少 1 GiB、用量最高的项目、从活跃日期列表中点开始的日期范围四种查询。缺少对应的项目或日期时使用全量。预热一组，`ms` 统计后续十组共 40 次同步查询的合计耗时，包含结果解码。比对逐文件报告、首次全局结果和最后一组的四份结果。RSS 仍为进程峰值，包含导入，不能当作查询独占内存。
 - `npm run test:real -- "$ROLLOUTS" --zstd-blobs` 让 SDK 从磁盘 Blob 读取 Zstd 文件，独立对账仍使用 Node 文件流。测试期间只允许未压缩的 JSONL 追加。
 - Node 24 用 `CODEX_SESSION_BENCH_MODES=blob-import,blob-detail` 比较磁盘文件入口。`blob-import` 顺序导入全年目录，Zstd 文件使用 `openAsBlob` 的固定前缀，其他文件使用限定读取长度的流以支持正在追加的 JSONL。`blob-detail` 以 File 调用最大文件的 `analyzeDetail`。两种模式均在计时前创建文件对象，比较导入报告、汇总或详情的完整结果摘要。磁盘 Blob 对应的文件在测试期间必须保持不变。与同一输入方式的基线比较，单列 Node 流、Node Blob 及浏览器结果。
-- `tests/compression.test.mjs` 覆盖压缩文件恰好填满一页、多页和多出一个字节的尾页、声明大小不一致、帧截断、普通流回退、读取取消与同名重试。检查原始存储大小、解码后位置、读取锁和旧结果。
+- `tests/compression.test.mjs` 验证 WASM 解码器在 BYOB 连续短读后保留完整的公开输出。覆盖压缩文件恰好填满一页、多页和多出一个字节的尾页、声明大小不一致、帧截断、普通流回退、读取取消与同名重试。检查原始存储大小、解码后位置、读取锁和旧结果。
 - 每次比较固定目录清单及文件字节前缀，适用于末尾追加。最大文件用于 File 搜索，运行期间应保持不变。不要在测试中覆写或替换文件。
 - 目录按顺序运行时间线分析、入库与总查询。最大文件分开测单遍详情、带 8 MiB 临时索引预算的可见消息首查和轨迹首查。两个搜索使用同一个固定词 `codex`。各用例的每轮使用独立的 Node 进程，交替运行构建，取 5 轮中位数。保留操作系统磁盘缓存。
 - 除上述单独计时的重复查询外，计时覆盖读取、解压和分析，排除入口模块导入与输出比对。RSS 为每个进程截至分析结束的峰值，包含启动开销。堆和外部内存按 40 ms 采样，可能遗漏短时峰值。内存单位为 MiB。
@@ -526,6 +526,12 @@ CODEX_SESSION_BENCH_MODES=import,query,files npm run bench:real -- "$ROLLOUTS" "
 
 脚本通过本机回环地址提供 SDK 资源和测试页面。Playwright 把最大的原始文件选入本地文件控件，由页面将 File 交给模块 Worker，日志不经过 HTTP。每个构建分别在新的 Chrome 进程中执行单文件时间线、批量导入快照和详情解析。单次耗时包含读取、解压和分析，不含模块导入及结果摘要计算。默认的单轮耗时仅供冒烟检查。
 
-用 `npm run test:worker:real -- "$ROLLOUTS" --bench-detail "$BASE_DIST" dist` 单独核对最大文件详情。每个构建运行五轮，逐轮反转执行顺序，分别报告中位数。仅在此模式下，专用 Worker 在加载 SDK 前记录导出 `begin_activity_v1` 的核心实例内存。每次运行取其中最大的线性内存容量 `readerBytes`，单位为字节。内存对象保留到本轮测量结束。该指标不含 Zstd 和语法模块、JS 堆或其他浏览器进程开销，不能与 Node 峰值 RSS 直接比较。
+用 `npm run test:worker:real -- "$ROLLOUTS" --bench-detail "$BASE_DIST" dist` 单独核对最大文件详情。每个构建运行五轮，逐轮反转执行顺序，分别报告中位数。专用 Worker 在加载 SDK 前记录导出 `begin_activity_v1` 的核心实例内存。每次运行取其中最大的线性内存容量 `readerBytes`，单位为字节。内存对象保留到本轮测量结束。该指标不含 Zstd 和语法模块、JS 堆或其他浏览器进程开销，不能与 Node 峰值 RSS 直接比较。
 
-Node 先用第一个构建处理同一文件。每个 Chrome Worker 都分段计算结果摘要，与 Node 结果比较。即使只提供当前构建，也会核验这两种环境。只输出大小、耗时、步骤数量和可选的核心内存容量。文件被替换或变更、结果不同、单轮超时均视为失败。测试期间应保持最大文件不变。Chrome 通道由 CHROME_CHANNEL 指定，默认 chrome。
+用 `npm run test:worker:real -- "$ROLLOUTS" --folder dist` 核验整批导入。目录还需至少一份小于 256 MiB 的日志。固定开始时的文件清单和长度，只允许未压缩 JSONL 末尾追加。每轮重新选择文件并截取相同前缀。若浏览器因文件变动拒绝读取，待写入暂停后重新运行。Node 串行导入，Chrome 用 `concurrency: 2`。Chrome 在首个文件提交后取消，核验只有该项保留，再用同一实例完整重试。检查辅助线程确实完成文件并按批次终止。此模式的耗时包含取消和重试。
+
+用 `npm run test:worker:real -- "$ROLLOUTS" --bench-folder "$BASE_DIST" dist` 交替运行五轮。每次从空库开始，计时包含时间线初始化、辅助 Worker 启动、全部读取与提交、首次总查询和释放。记录最大文件的首次进度时间 `firstProgressMs` 和辅助端完成数 `remote`。常驻端依次记录各文件读取器和数据库的线性内存容量，取单个实例的最大值 `readerBytes`，不累加，不含辅助端或 JS 堆。目录测试保留回调返回的文件快照以便计时后逐项核对。
+
+在提供 `/bin/ps` 且 RSS 单位为 KiB 的系统，可另跑 `CODEX_SESSION_RENDERER_RSS=1 npm run test:worker:real -- "$ROLLOUTS" --bench-folder "$BASE_DIST" dist`。`--bench-detail` 也支持此开关。测试页面选择文件后，记录该 Chrome 进程已有的渲染进程 ID。在 Worker 启动至结果摘要返回期间，每 100 ms 采样一次，`rendererMiB` 取单个渲染进程的最大采样值。采样可能漏掉短时峰值和随后创建的进程，不代表整个浏览器的总占用。采样会引入额外开销，正常计时请关闭此开关。
+
+Node 先用第一个构建处理相同输入。每个 Chrome Worker 都分段计算结果摘要，与 Node 结果比较。目录模式核对按输入顺序排列的快照、报告和总查询。即使只提供当前构建，也会核验这两种环境。只输出汇总计数、耗时、重试状态和可选的核心内存容量。文件被替换或缩短、压缩文件变动、结果不同、单轮超时均视为失败。单文件模式要求最大文件保持不变。Chrome 通道由 CHROME_CHANNEL 指定，默认 chrome。

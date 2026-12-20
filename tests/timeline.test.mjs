@@ -875,6 +875,20 @@ test('data-only discovery excludes unknown callbacks and holes outside strings',
   db.dispose()
 })
 
+// Keep tiny local fixtures pending until the helper actually reads its inputs.
+function holdResident(file) {
+  const ready = Promise.withResolvers()
+  file.stream = () =>
+    new ReadableStream({
+      async start(controller) {
+        await ready.promise
+        controller.enqueue(new Uint8Array(await file.arrayBuffer()))
+        controller.close()
+      }
+    })
+  return ready.resolve
+}
+
 test('batch files keep input order, coverage, compression, cached entries and custom policies', async () => {
   const raw = bytes(context(), execRow('cmd', 'tools.exec_command({cmd:"pwd"})'), step(10))
   const sources = [
@@ -888,8 +902,10 @@ test('batch files keep input order, coverage, compression, cached entries and cu
   const db = await createTimeline(options)
   const entries = new Map(),
     progress = new Set()
+  const release = holdResident(sources[1].input)
   const actual = await db.importFiles(sources, {
     concurrency: 2,
+    signal: AbortSignal.timeout(5000),
     onProgress(index, n) {
       if (n === raw.length) progress.add(index)
     },
@@ -902,8 +918,10 @@ test('batch files keep input order, coverage, compression, cached entries and cu
       assert.equal(report.sizeBytes, sources[index].input.size)
       assert.equal(report.stepCount, 1)
       entries.set(entry.id, entry)
+      if (entries.size === 2) release()
     }
   })
+  assert.equal([...entries.keys()].at(-1), 'raw')
   assert.deepEqual(progress, new Set([0, 1, 2]))
   assert.equal(entries.size, 3)
   assert.deepEqual(actual, reference)
@@ -976,7 +994,16 @@ test('cancellation releases both readers, does not publish a late result and all
   await assert.rejects(pending, { code: 'ABORTED' })
 })
 
-test('batch files keep custom decoders local and recover from an unavailable worker', async () => {
+function restoreWorkerAfterTest(t, db) {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'Worker')
+  t.after(() => {
+    if (descriptor) Object.defineProperty(globalThis, 'Worker', descriptor)
+    else delete globalThis.Worker
+    db.dispose()
+  })
+}
+
+test('batch files keep custom decoders local and recover from an unavailable worker', async (t) => {
   const input = new Blob([bytes(context(), execRow('a', 'unresolved()'), step(1))])
   const sources = ['a', 'b', 'c'].map((sourceId) => ({ sourceId, input }))
   let count = 0
@@ -990,47 +1017,135 @@ test('batch files keep custom decoders local and recover from an unavailable wor
   assert.equal(count, 3)
   db.dispose()
   const fallback = await createTimeline()
-  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'Worker')
-  try {
-    globalThis.Worker = class {
-      constructor() {
-        throw Error('blocked')
+  restoreWorkerAfterTest(t, fallback)
+  globalThis.Worker = class {
+    constructor() {
+      throw Error('blocked')
+    }
+  }
+  const reports = await fallback.importFiles(sources, { concurrency: 2 })
+  assert.deepEqual(
+    reports.map((r) => r.opaqueExecs),
+    [1, 1, 1]
+  )
+  let attempts = 0,
+    terminated = 0
+  globalThis.Worker = class {
+    postMessage(message) {
+      if ('wasm' in message) this.onmessage({ data: 'ready' })
+      else {
+        attempts++
+        throw new DOMException('blocked', 'DataCloneError')
       }
     }
-    const reports = await fallback.importFiles(sources, { concurrency: 2 })
-    assert.deepEqual(
-      reports.map((r) => r.opaqueExecs),
-      [1, 1, 1]
-    )
-    let attempts = 0,
-      terminated = 0
-    globalThis.Worker = class {
-      postMessage(message) {
-        if ('wasm' in message) this.onmessage({ data: 'ready' })
-        else {
-          attempts++
-          throw new DOMException('blocked', 'DataCloneError')
+    terminate() {
+      terminated++
+    }
+  }
+  const commits = []
+  const onFile = (index) => commits.push(index)
+  await fallback.importFiles(sources, { onFile })
+  assert.equal(attempts, 0)
+  commits.length = 0
+  const retried = await fallback.importFiles(sources, { concurrency: 2, onFile })
+  assert.deepEqual(retried, reports)
+  assert.deepEqual(commits.sort(), [0, 1, 2])
+  assert.equal(attempts, 1)
+  assert.equal(terminated, 1)
+})
+
+test('the resident drains a batch without waiting for an unresponsive helper', async (t) => {
+  const db = await createTimeline()
+  const input = new Blob([bytes(context(), step(1))])
+  const sources = ['a', 'b'].map((sourceId) => ({ sourceId, input }))
+  const calls = []
+  restoreWorkerAfterTest(t, db)
+  globalThis.Worker = class {
+    postMessage() {
+      calls.push('opening')
+    }
+    terminate() {
+      calls.push('stopped')
+    }
+  }
+  const results = await db.importFiles(sources, {
+    concurrency: 2,
+    signal: AbortSignal.timeout(2000),
+    onFile(index) {
+      calls.push(index)
+    }
+  })
+  assert.deepEqual(calls, ['opening', 0, 1, 'stopped'])
+  assert.deepEqual(
+    results.map((r) => r.sourceId),
+    ['a', 'b']
+  )
+  calls.length = 0
+  const abort = new AbortController()
+  await assert.rejects(
+    db.importFiles(sources, {
+      concurrency: 2,
+      signal: abort.signal,
+      onProgress() {
+        abort.abort()
+      }
+    }),
+    { code: 'ABORTED' }
+  )
+  assert.deepEqual(calls, ['opening', 'stopped'])
+  assert.deepEqual(db.query().sourceIds, ['a', 'b'])
+})
+
+test('a remote callback failure releases a stalled local read before the batch rejects', async (t) => {
+  const db = await createTimeline()
+  const input = new Blob([bytes(context(), step(1))])
+  const page = timelineSnapshot('b', await db.analyze(input))
+  let cancelled = false,
+    stopped = 0,
+    worker
+  const stream = new ReadableStream({
+    cancel() {
+      cancelled = true
+    }
+  })
+  const stalled = input.slice()
+  stalled.stream = () => stream
+  restoreWorkerAfterTest(t, db)
+  globalThis.Worker = class {
+    postMessage(message) {
+      worker = this
+      this.onmessage({ data: 'wasm' in message ? 'ready' : page })
+    }
+    terminate() {
+      stopped++
+    }
+  }
+  let locked
+  await assert.rejects(
+    db.importFiles(
+      [
+        { sourceId: 'a', input: stalled },
+        { sourceId: 'b', input }
+      ],
+      {
+        concurrency: 2,
+        onFile() {
+          locked = stream.locked
+          throw Error('stop')
         }
       }
-      terminate() {
-        terminated++
-      }
-    }
-    const commits = []
-    const onFile = (index) => commits.push(index)
-    await fallback.importFiles(sources, { onFile })
-    assert.equal(attempts, 0)
-    commits.length = 0
-    const retried = await fallback.importFiles(sources, { concurrency: 2, onFile })
-    assert.deepEqual(retried, reports)
-    assert.deepEqual(commits.sort(), [0, 1, 2])
-    assert.equal(attempts, 1)
-    assert.equal(terminated, 1)
-  } finally {
-    if (descriptor) Object.defineProperty(globalThis, 'Worker', descriptor)
-    else delete globalThis.Worker
-    fallback.dispose()
-  }
+    ),
+    { code: 'INPUT_READ' }
+  )
+  assert.equal(locked, true)
+  assert.equal(cancelled, true)
+  assert.equal(stream.locked, false)
+  assert.equal(stopped, 1)
+  assert.deepEqual(db.query().sourceIds, ['b'])
+  db.clear()
+  worker.onmessage({ data: page })
+  await db.importFiles([{ sourceId: 'a', input }])
+  assert.deepEqual(db.query().sourceIds, ['a'])
 })
 
 test('disk-backed Node Blob slices are read in the originating isolate', async () => {
@@ -1038,12 +1153,22 @@ test('disk-backed Node Blob slices are read in the originating isolate', async (
   const file = await openAsBlob(new URL('./fixtures/usage.jsonl', import.meta.url))
   const db = await createTimeline()
   const sources = [file, file.slice()].map((input, i) => ({ sourceId: String(i), input }))
-  const reports = await db.importFiles(sources, { concurrency: 2 })
-  assert.deepEqual(
-    reports.map((r) => r.stepCount),
-    [1, 1]
-  )
-  db.dispose()
+  const release = holdResident(file)
+  try {
+    const reports = await db.importFiles(sources, {
+      concurrency: 2,
+      signal: AbortSignal.timeout(5000),
+      onFile(index) {
+        if (index === 1) release()
+      }
+    })
+    assert.deepEqual(
+      reports.map((r) => r.stepCount),
+      [1, 1]
+    )
+  } finally {
+    db.dispose()
+  }
 })
 
 test('native step pages keep host dates and provisional snapshots isolated', async () => {

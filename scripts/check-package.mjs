@@ -209,7 +209,18 @@ try {
               this.addEventListener('message',({data})=>{if(data?.entry)remote++})
             }
           }
-          const imported=await timeline.importFiles(['x','y'].map(sourceId=>({sourceId,input:file})),{concurrency:2})
+          // Keep one local read pending until the helper has processed the other File.
+          const ready=Promise.withResolvers()
+          const local=new Blob([data])
+          local.stream=()=>new ReadableStream({async start(controller){
+            await ready.promise
+            controller.enqueue(data)
+            controller.close()
+          }})
+          const imported=await timeline.importFiles([{sourceId:'x',input:local},{sourceId:'y',input:file}],{
+            concurrency:2,signal:AbortSignal.timeout(5000),
+            onFile(index){if(index===1) ready.resolve()}
+          })
           self.Worker=Native
           if(remote!==1||imported.some(r=>r.stepCount!==1)||timeline.query().total.total!==600)throw Error('parallel timeline import')
           timeline.dispose()

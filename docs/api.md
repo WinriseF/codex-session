@@ -52,7 +52,7 @@ ESM 包 `@winrisef/codex-session` 包含类型声明和预编译 WASM。可在�
 ## 流式解压
 
 - 具名 File 使用 `.jsonl.gz`、`.jsonl.zst` 自动识别。普通字节流显式传入 `{ input: stream, compression: 'zstd', maxDecodedBytes: 1024 ** 3 }`。也可选择 `gzip`，已解压但保留原文件名时用 `none`。解压上限按每次输入的解码字节数计算，默认 JS 安全整数上限。
-- Node 24 优先使用原生 Zstd，每个输出块为 2 MiB，可预读两个输出块。至少 1 MiB 的 Zstd File 或 Blob 在支持 BYOB 的字节流上按 1 MiB 分块读取，压缩输入队列的高水位为 2 MiB。大文件可用 `createReadStream(path, { highWaterMark: 1024 * 1024 })` 减少读请求。浏览器按需加载 `zstd.wasm`，也可在输入描述中用 `zstdWasm` 指定可信 URL、字节或模块来强制使用独立解码器。Zstd 支持连续帧，窗口上限 8 MiB，无外部字典。Gzip 依赖平台的 `DecompressionStream`。
+- Node 24 优先使用原生 Zstd，每个输出块为 2 MiB，可预读两个输出块。至少 1 MiB 的 Zstd File 或 Blob 在支持 BYOB 的字节流上按 1 MiB 分块读取，压缩输入队列的高水位为 2 MiB。大文件可用 `createReadStream(path, { highWaterMark: 1024 * 1024 })` 减少读请求。浏览器按需加载 `zstd.wasm`，也可在输入描述中用 `zstdWasm` 指定可信 URL、字节或模块来强制使用独立解码器。WASM 解码至少 1 MiB 的 Zstd File 或 Blob 时，在支持 BYOB 的流上复用一页输入缓冲区。Zstd 支持连续帧，窗口上限 8 MiB，无外部字典。Gzip 依赖平台的 `DecompressionStream`。
 - 进度、索引和追加偏移均指向已解压字节。压缩文件不能按这些偏移直接切片。数据库默认统计读到的原始输入大小，外部已解压时可显式传入 `sizeBytes`。每次追加须提供独立完整的压缩流，不能跨调用截断压缩帧。
 - 解压失败返回 `DECOMPRESSION_FAILED`，超预算返回 `RESOURCE_LIMIT`。扫描时此前的批次可能已发出，需要完整性保证的调用方应在迭代成功结束后再提交。摘要和常驻库在流结束并验证通过后才返回或替换。
 
@@ -246,7 +246,7 @@ try {
 
 - File 按文件名识别压缩。无文件名的 Blob 可在每项指定 `compression` 为 `gzip`、`zstd` 或 `none`。同批 sourceId 必须唯一。若需要流、输入工厂或按顺序遇错停止，请用 `import`。
 - 默认 `concurrency: 'auto'`。至少两个文件且合计达到 8 MiB 时尝试增加一个模块 Worker。已知逻辑处理器不超过 2 个或设备内存提示不超过 4 GiB 时保留串行。设置 1 禁用并行，2 跳过设备提示和总量门槛。自定义解码函数、缺少 Worker 支持或启动失败时保留本地解析。
-- 并行时优先解析大文件，物理大小达到 256 MiB 的文件只由常驻端逐个处理。文件大小不能预测解压后内存。可按文件设置统一的 `maxDecodedBytes`、`maxSamples`、`maxDiagnostics` 上限。辅助线程按批次释放。部署时保留同目录的 `timeline-batch.js` 和 `timeline-worker.js`。
+- 常驻端在辅助 Worker 启动时就开始读取。小批次可能在辅助端就绪前完成，此时会直接结束辅助线程。并行时优先解析大文件，物理大小达到 256 MiB 的文件只由常驻端逐个处理。文件大小不能预测解压后内存。可按文件设置统一的 `maxDecodedBytes`、`maxSamples`、`maxDiagnostics` 上限。辅助线程按批次释放。部署时保留同目录的 `timeline-batch.js` 和 `timeline-worker.js`。
 - 成功项按完成顺序写入同一索引。同步回调 `onFile(index, entry, report)` 在提交后执行，entry 可供缓存。进度 `onProgress(index, bytesRead)` 使用原始下标和该文件已解压字节数，不同文件可交错。返回数组按输入顺序排列，失败项为 `{sourceId, error}`，旧版保留。取消或销毁会中止未完成任务，已提交的结果不会回滚。读取期间可查询，其他写操作返回 ENGINE_BUSY。
 
 ### 单文件与常驻查询

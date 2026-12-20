@@ -199,12 +199,25 @@ export async function importFiles(
   let small = largeEnd
   let retry: (typeof files)[number] | undefined
   let callbackFailed = false
-  let extra: Awaited<ReturnType<typeof helper>>
-  async function lane(remote: boolean) {
+  let startup: AbortController | undefined
+  async function assist(decodeExec: boolean) {
+    startup = new AbortController()
+    const signal = combineSignals(active, startup.signal)
+    const remote = await helper(wasm, decodeExec, signal).catch(() => undefined)
+    startup = undefined
+    if (remote) await lane(remote).finally(remote.stop)
+  }
+
+  async function lane(remote?: Awaited<ReturnType<typeof helper>>) {
     while (true) {
       check(active)
       const source = !remote && next < largeEnd ? files[next++] : files[small++]
-      if (!source) return
+      if (!source) {
+        // A fast resident can finish the batch before the helper is ready.
+        // Never wait for its startup timeout or cancel a job already assigned.
+        startup?.abort()
+        return
+      }
       const { sourceId: id, input, compression, index } = source
       const job: Job = {
         id,
@@ -224,7 +237,7 @@ export async function importFiles(
       let page: Page
       try {
         if (remote) {
-          const response = await extra!.request(job, progress)
+          const response = await remote.request(job, progress)
           check(active)
           if (!response || response === 'ready') {
             // Requeue this unread slot for the single remaining reader.
@@ -245,21 +258,24 @@ export async function importFiles(
       opts.onFile?.(index, page.entry, page.report)
     }
   }
+  // Start the first read while the helper loads its module.
+  const lanes = [useWorker && assist(decodeExec), lane()]
   try {
-    if (useWorker) extra = await helper(wasm, decodeExec, active).catch(() => undefined)
-    await Promise.all([lane(false), extra && lane(true).finally(extra.stop)])
+    await Promise.all(lanes)
     if (retry) {
       small = files.length
       files.push(retry)
-      await lane(false)
+      await lane()
     }
     check(active)
     return results
   } catch (error) {
+    // A callback can fail while the other lane still owns an input lock.
+    stop.abort()
+    await Promise.allSettled(lanes)
     if (callbackFailed) throw new SessionError('INPUT_READ')
     throw error
   } finally {
     stop.abort()
-    extra?.stop()
   }
 }

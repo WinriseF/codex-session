@@ -17,7 +17,7 @@
 - [事件别名](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/protocol/src/protocol.rs#L1593-L1605)允许读入 `turn_started` 和 `turn_complete`。默认写法是 `task_started` 和 `task_complete`。分析时统一行为，构成统计保留实际拼写。
 - [开始和结束](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/protocol/src/protocol.rs#L2518-L2582)与[中断](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/protocol/src/protocol.rs#L4832-L4860)使用整数 Unix 秒。[计时实现](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/core/src/turn_timing.rs#L229-L248)独立测量毫秒耗时。时间线将秒转换为毫秒，详情返回 UTC 字符串。终止事件可补缺失的开始时间。保留明确的 `duration_ms`、`time_to_first_token_ms`，包括零。行时间是写入时刻。
 - [用量协议](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/protocol/src/protocol.rs#L2656-L2705)定义逐响应的 `usage`、当前回合累计的 `turn_token_usage` 与线程累计的 `thread_token_usage`。[累计逻辑](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/core/src/state/session.rs#L265-L305)在回合变化时重置回合计数。三个计数不能相加。模型可缺失，当前写入器在能取得采样模型时优先记录该模型。
-- [响应记账](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/core/src/session/mod.rs#L6526-L6552)和[不完整响应](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/core/src/session/mod.rs#L6445-L6476)说明有用量记录不保证响应正常结束。SDK 在 `analysis/usage.rs` 中按回合和完整分类计数与 `token_count` 一对一配对。模型缺失不外推价格。配对、冲突标志与目录汇总属于 SDK 对账规则。
+- [响应记账](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/core/src/session/mod.rs#L6526-L6552)和[不完整响应](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/core/src/session/mod.rs#L6445-L6476)说明有用量记录不保证响应正常结束。SDK 在 `analysis/usage.rs` 中按回合和完整分类计数与 `token_count` 一对一配对。模型缺失不外推价格。配对、冲突标志与目录汇总属于 SDK 的用量统计规则。
 - [压缩项](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/history/src/lib.rs#L622-L642)中的 `latest_token_usage_record` 供[恢复线程](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/core/src/session/mod.rs#L2366-L2379)读取。嵌套快照和替换历史不能再算一次请求。
 
 ## 工具与命令
@@ -48,5 +48,5 @@ SDK 用以下规则区分这些证据。
 ## 回归与后续核验
 
 - `tests/codex-rollout.test.mjs` 用合成记录检查上述格式、独立时钟、脚本和命令状态、物理命令构成与未知字段。`tests/accuracy.test.mjs` 检查打印依据和项目筛选。`tests/reconcile.test.mjs` 故意改变预期来源、时间和覆盖数。
-- [本地对账](validation.md#本地对账)使用 `scripts/rollout-shapes.mjs` 和 `scripts/verify-rows.mjs` 从原始行独立计算，只输出固定分类与数值。对准同一输入前缀。不能用当前上游代码推断旧文件一定存在某个可选字段。
+- [本地数据验证](validation.md#本地数据验证)使用 `scripts/rollout-shapes.mjs` 和 `scripts/verify-rows.mjs` 从原始行独立计算，只输出固定分类与数值。对准同一输入前缀。不能用当前上游代码推断旧文件一定存在某个可选字段。
 - `scripts/verify-execution.mjs` 独立检查能确认的命令结束和轮询归属。复杂动态脚本及多子命令仍需扩大验证范围。后续核对回合累计、压缩恢复边界和外置图片封装。保持 SDK 与上游源码目录相互独立。

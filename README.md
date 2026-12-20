@@ -2,11 +2,11 @@
 
 [![SDK checks](https://github.com/WinriseF/codex-session/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/WinriseF/codex-session/actions/workflows/ci.yml) · [简体中文](README.zh-CN.md) · [Developer guide](docs/guide.en.md) · [Changelog](CHANGELOG.md) · [MIT](LICENSE)
 
-Read Codex rollout JSONL locally in Node.js or a desktop browser Worker. Reconcile token counters, locate records by byte range and query many sessions without reopening files. Rust handles the core calculations. One ESM package includes the session engine, TypeScript declarations, Acorn and on-demand WASM for Zstandard, shell grammars and image analysis. No separate runtime packages are needed.
+Read Codex rollout JSONL locally in Node.js or a desktop browser Worker. Count tokens across old and new log formats, locate records by byte range and query many sessions without reopening files. Rust handles the core calculations. One ESM package includes the session engine, TypeScript declarations, Acorn and on-demand WASM for Zstandard, shell grammars and image analysis. No separate runtime packages are needed.
 
 Rust applications can use the [native streaming reader](docs/native.md) from this workspace for JSONL, Gzip and Zstd inputs.
 
-This guide covers **0.3.0-rc.1** on the npm `next` channel. It adds a standalone `/analytics` entry and updates usage reconciliation, tool evidence and browser imports. See the [release notes](CHANGELOG.md) and [upgrade guide](docs/guide.en.md#upgrading-from-the-stable-release).
+This guide covers **0.3.0-rc.1** on the npm `next` channel. It adds a standalone `/analytics` entry and improves token counts, tool tracking and browser imports. See the [release notes](CHANGELOG.md) and [upgrade guide](docs/guide.en.md#upgrading-from-the-stable-release).
 
 ## Installation
 
@@ -92,9 +92,19 @@ The host owns file access, scheduling and presentation. Browser Zstandard loads 
 
 ## Measured performance
 
-For a current checkout, [reconcile the input](docs/validation.md#本地对账) before [comparing SDK builds](docs/validation.md#sdk-构建对照). Supply a directory containing at least one log of 1 GiB or larger. Compare elapsed time and peak process memory separately for directory imports, detail reads and search.
+On an Apple M6, a Chrome Worker imported **89 session files (4.18 GiB) in 5.38 seconds** including the first summary query. Throughput averaged **796 MiB/s**.
 
-The [v0.2.0 synthetic results](docs/validation.md#摘要解析速度与峰值内存) document the historical summary benchmark. Measure current end-to-end performance on the target runtime.
+| Task | Runtime | Time | Peak memory |
+| --- | --- | ---: | ---: |
+| Import 4.18 GiB and run the first query | Chrome 159 Worker | 5.38 s | 354 MiB |
+| Import 4.18 GiB and run the first query | Node.js 24 | 5.96 s | 210 MiB |
+| Analyze one 2.79 GiB file in detail | Chrome 159 Worker | 6.13 s | 425 MiB |
+| Analyze one 2.79 GiB file in detail | Node.js 24 | 4.71 s | 435 MiB |
+| Search file paths in the 2.79 GiB session | Node.js 24 | 4.38 s | 280 MiB |
+
+Once the data was in memory, Node.js ran **40 queries in 8 ms**, averaging **0.2 ms per query**. The queries included full summaries and filters by file size, project and date. None reopened a file.
+
+Results are medians of five local runs with `0.3.0-rc.1`. [Benchmark details](docs/guide.en.md#measurements)
 
 ## Scope and verification
 

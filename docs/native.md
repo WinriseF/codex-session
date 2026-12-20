@@ -1,6 +1,6 @@
 # 原生 Rust 读取
 
-`codex-session-native` 是 SDK 工作区内的 Rust 库。它与 npm 包共用读取器、用量对账、时间线和工具执行关联。它不要求 Node、浏览器或 WebAssembly。现有 npm 入口继续使用 WASM。这个库尚未单独发布，也不安装 Node 原生扩展。
+`codex-session-native` 是 SDK 工作区内的 Rust 库。它与 npm 包共用读取器、用量统计、时间线和工具执行关联。它不要求 Node、浏览器或 WebAssembly。现有 npm 入口继续使用 WASM。这个库尚未单独发布，也不安装 Node 原生扩展。
 
 如果应用与 SDK 仓库位于同一父目录，可以在应用的 Cargo.toml 引入本地依赖。只读摘要和基础时间线可以省略 `features`。需要完整脚本分析时选 `scripts`，还需要 Shell 命令分析时选 `shell`。
 

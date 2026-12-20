@@ -26,7 +26,7 @@ Database storage uses physical input bytes by default. Offsets and progress use 
 
 ## Inspect a file
 
-Use `await engine.inspect(input)` for metadata, diagnostics, a record inventory and explicit timing distributions without token reconciliation. To include the same measurements in a summary, set `includeInspection: true` on summarize, summarizeMany, createSessionDatabase or createSessionTail. Read `summary.inspection` after a single pass. This option defaults to off.
+Use `await engine.inspect(input)` for metadata, diagnostics, a record inventory and explicit timing distributions without computing token totals. To include the same measurements in a summary, set `includeInspection: true` on summarize, summarizeMany, createSessionDatabase or createSessionTail. Read `summary.inspection` after a single pass. This option defaults to off.
 
 Inventory levels overlap. Each bucket counts decoded row bytes including line endings, excluding the BOM, blank lines and invalid records. Each level supports 256 labels of up to 256 UTF-8 bytes each. Recorded timing uses the last valid explicit value per field per terminal turn ID for task_complete and turn_aborted. Missing IDs are counted separately. Percentiles use nearest rank. Up to 100,000 distinct IDs and 8 MiB of ID text are allowed.
 
@@ -62,7 +62,7 @@ Physical line and nonempty record sequence start at one. `byteStart` and `byteEn
 ### Read the counters
 
 - `tokenUsage.status` is `available`, `missing` or `invalid`. Check `complete` for damaged or incomplete evidence. A fork or subagent may have `scope` set to `possibly-inherited`.
-- `total` is the selected cumulative count or a reconstruction from samples. `totalSource` and `totalRef` distinguish them. `stepTotals` sums reconciled steps. Cumulative records can omit category breakdowns. `unallocatedTokens` is the positive gap between the selected total and the step sum, or null when no total exists.
+- `total` is the selected cumulative count or a reconstruction from samples. `totalSource` and `totalRef` distinguish them. `stepTotals` sums the matched steps. Cumulative records can omit category breakdowns. `unallocatedTokens` is the positive gap between the selected total and the step sum, or null when no total exists.
 - Conflicting usage, turn or model evidence for a repeated response ID raises `TOKEN_RESPONSE_CONFLICT` and marks usage incomplete. A new turn clears turn-specific model and directory defaults.
 - Valid response IDs deduplicate repeated responses. A legacy sample pairs once with a response in the same turn when all six recorded counters match. `sourceRef` and `responseRef` preserve their locations. Cached input is part of input. Reasoning output is part of output. Both derived differences clamp at zero.
 - `meta.models` includes metadata, context and response models. Map `meta.turnModelIndices` into that list for distinct context models in first-seen order. Never infer a missing response model from a later step.
@@ -167,26 +167,29 @@ Catch `SessionError` by `code`. `WASM_INIT` indicates a load or ABI problem. Rec
 
 ## Architecture and integration
 
-The native `codex-session-core` crate owns JSON validation, byte offsets, reconciliation and aggregation. `codex-session-wasm` manages the input buffer and encodes results. TypeScript adapts streams, yields periodically and handles cancellation. Index batches use a 28-byte header with offsets and tags. One-shot summaries page steps internally and assemble the complete JS result. Resident imports move the vectors into Rust storage and only encode requested results.
+The native `codex-session-core` crate owns JSON validation, byte offsets, usage calculations and aggregation. `codex-session-wasm` manages the input buffer and encodes results. TypeScript adapts streams, yields periodically and handles cancellation. Index batches use a 28-byte header with offsets and tags. One-shot summaries page steps internally and assemble the complete JS result. Resident imports move the vectors into Rust storage and only encode requested results.
 
-Keep source access, cache invalidation, local time, price tables and presentation in the host. The SDK reconciles usage and applies the supplied rates. During migration compare stable counters, original byte ranges and severity on synthetic fixtures. Version caches when the output changes. Use the timeline for tool execution windows and first response latency. Use inspectTrace to locate user and assistant messages and explicit file evidence. The host controls display and any additional shell semantics. Keep a fallback for records beyond projection limits.
+Keep source access, cache invalidation, local time, price tables and presentation in the host. The SDK calculates usage and applies the supplied rates. During migration compare stable counters, original byte ranges and severity on synthetic fixtures. Version caches when the output changes. Use the timeline for tool execution windows and first response latency. Use inspectTrace to locate user and assistant messages and explicit file evidence. The host controls display and any additional shell semantics. Keep a fallback for records beyond projection limits.
 
 ## Measurements
 
-For current builds, [verify the same local inputs](validation.md#本地对账) before measuring. With at least one log of 1 GiB or larger, run `CODEX_SESSION_BENCH_MODES=import,files npm run bench:real -- /path/to/rollouts /path/to/baseline/dist dist`. Use only trusted local builds. Compare the five-run medians for a sequential import and a file search independently. Keep private reports local.
+On December 20, 2026, we ran `0.3.0-rc.1` on an Apple M6 with 89 local session files totaling 4.18 GiB. The largest file was 2.79 GiB. Each row reports the median of five runs.
 
-The [historical benchmark](validation.md#摘要解析速度与峰值内存) compares v0.2.0 with the [previous TypeScript parser](https://github.com/WinriseF/2025-blog-public/tree/6e4cc131498edea36d2181e00b0c95b8969329ea/src/lib/codex-session). All inputs are synthetic. The two tests on Apple M6 measure different parts of summary parsing.
+| Task | Runtime | Time | Throughput | Peak RSS |
+| --- | --- | ---: | ---: | ---: |
+| Import and first query | Chrome 159 Worker | 5.38 s | 796 MiB/s | 354 MiB |
+| Import and first query | Node.js 24 | 5.96 s | 717 MiB/s | 210 MiB |
+| Single-file detail | Chrome 159 Worker | 6.13 s | 467 MiB/s | 425 MiB |
+| Single-file detail | Node.js 24 | 4.71 s | 607 MiB/s | 435 MiB |
+| Single-file path search | Node.js 24 | 4.38 s | 653 MiB/s | 280 MiB |
 
-- **In-memory parsing** uses Chrome 159.0.8154.110 in a module Worker. The benchmark rotates execution order, warms up twice and times 12 rounds. It compares the old summary pipeline (`full`), a streaming reader that keeps only metadata and usage (`jsUsage`) and `engine.summarize` (`summary`). The three paths agree on record counts, usage totals and per-step token fields. Speedup is the median baseline time divided by the median SDK time. The separate `jsIndex` and `wasmIndex` timings measure record offsets only.
-- **Disk reads and memory** use Node.js 24.22.1 with a 64 KiB log and one extra record containing a simulated inline image. Each method runs in a fresh process with both implementations loaded. The test alternates order, discards the first pair and takes the median of five runs. Elapsed time includes reading the file. Peak RSS covers the whole process, including JS, WASM and I/O buffers. With a 200 MiB field, elapsed time fell from 181.07 to 64.13 ms and peak RSS from 836.17 to 118.64 MiB. The SDK streams past the image string when computing usage.
-
-To reproduce, run `npm run build` in the SDK checkout. Run `npm run bench:js` to compare indexing times. For both summary tests, [bundle the reference parser](validation.md#复现) and pass the same trusted module to `npm run bench:js -- /path/to/baseline.mjs` and `node scripts/compare-blob.mjs /path/to/baseline.mjs`. See the [full results](validation.md#摘要解析速度与峰值内存).
+Chrome used `timeline.importFiles` with one helper Worker. Node.js imported files sequentially. We measured throughput using bytes on disk and sampled Chrome renderer memory through the end of analysis. Node.js reported peak process RSS. Both detail tests used `analyzeDetail`. The path search used `searchFile` with the query `src/`.
 
 ### Resident queries
 
-The following query measurements come from a separate Chrome 158 run.
+After import, Node.js ran ten rounds of four queries in **8 ms**. Each round requested a full summary and filtered by file size, project and date. The average was **0.2 ms per query** without reopening the files.
 
-`npm run bench:database` opens 100 synthetic sources once, with 1,000 steps and four models per source. After 10 warm-up queries, 100 filters each counted 25,000 matching steps. Worker import took 35.9 ms, queries took 0.2 ms median and 0.3 ms P95. WASM linear memory was 22,740,992 bytes both after import and after querying. This excludes JS memory, disk and rendering. See [validation](validation.md) for additional workloads and [contributing](../CONTRIBUTING.md) for verification commands.
+[Benchmark scripts and settings](validation.md#候选版性能实测)
 
 ## Timelines, selective reads and archives
 

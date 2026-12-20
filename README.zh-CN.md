@@ -2,11 +2,11 @@
 
 [![SDK checks](https://github.com/WinriseF/codex-session/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/WinriseF/codex-session/actions/workflows/ci.yml) · [English](README.md) · [接口](docs/api.md) · [架构](docs/architecture.md) · [更新记录](CHANGELOG.md) · [MIT](LICENSE)
 
-在 Node.js 或桌面浏览器 Worker 中本地分析 Codex 会话。按字节定位记录，核对新旧格式的 Token 用量，导入一次后反复筛选多份会话。Rust 负责核心计算。一个 ESM 包提供会话引擎、TypeScript 声明、Acorn，以及按需加载的 Zstandard、Shell 与图片分析 WASM，无需另装运行时依赖。
+在 Node.js 或桌面浏览器 Worker 中本地分析 Codex 会话。按字节定位记录，统计新旧格式的 Token 用量，导入一次后反复筛选多份会话。Rust 负责核心计算。一个 ESM 包提供会话引擎、TypeScript 声明、Acorn，以及按需加载的 Zstandard、Shell 与图片分析 WASM，无需另装运行时依赖。
 
 Rust 宿主可以在 SDK 源码工作区直接使用[原生流式读取器](docs/native.md)，支持普通 JSONL、Gzip 和 Zstd。
 
-本文对应 npm `next` 渠道的候选版 **0.3.0-rc.1**。本版新增独立的 `/analytics` 入口，更新用量对账、工具调用证据和浏览器导入。升级前请查看[变更记录](CHANGELOG.md)和[迁移说明](docs/migration.md#从稳定版升级)。
+本文对应 npm `next` 渠道的候选版 **0.3.0-rc.1**。本版新增独立的 `/analytics` 入口，改进了 Token 统计、工具调用分析和浏览器批量导入。升级前请查看[变更记录](CHANGELOG.md)和[迁移说明](docs/migration.md#从稳定版升级)。
 
 ## 安装
 
@@ -38,7 +38,7 @@ npm run demo
 
 | 需求 | 入口 | 数据保留方式 |
 | --- | --- | --- |
-| 单文件元数据与用量对账 | `createEngine()` → `summarize(input)` | JS 收到包含全部步骤的摘要 |
+| 查看单文件元数据和 Token 用量 | `createEngine()` → `summarize(input)` | JS 收到包含全部步骤的摘要 |
 | 统计记录类型、字节占比及显式耗时 | `engine.inspect(input)` | 返回分类计数和耗时分布，省去模型步骤明细 |
 | 按字节定位记录 | `engine.scan(input)` | 分批消费索引，按需读取正文 |
 | 一次处理多个文件 | [`summarizeMany(inputs)`](docs/api.md#多文件处理) | 最多两个任务，按完成顺序返回 |
@@ -92,9 +92,19 @@ File / Blob / Node stream
 
 ## 性能实测
 
-从源码核对当前构建时，先做[本地对账](docs/validation.md#本地对账)，再做[同一批文件的构建对照](docs/validation.md#sdk-构建对照)。测试需显式指定包含至少一份 1 GiB 或更大日志的目录。分别比较全目录导入、单文件详情和搜索的耗时及进程峰值内存。
+在 Apple M6 上，Chrome Worker 用 **5.38 秒**导入了 89 个会话文件（共 4.18 GiB）并完成首次汇总，平均每秒处理 **796 MiB**。
 
-[v0.2.0 的合成样本结果](docs/validation.md#摘要解析速度与峰值内存)只用于复现旧版摘要基准。当前构建的端到端性能应在目标环境重新测量。
+| 任务 | 运行环境 | 耗时 | 峰值内存 |
+| --- | --- | ---: | ---: |
+| 导入 4.18 GiB 并首次汇总 | Chrome 159 Worker | 5.38 秒 | 354 MiB |
+| 导入 4.18 GiB 并首次汇总 | Node.js 24 | 5.96 秒 | 210 MiB |
+| 解析 2.79 GiB 单文件详情 | Chrome 159 Worker | 6.13 秒 | 425 MiB |
+| 解析 2.79 GiB 单文件详情 | Node.js 24 | 4.71 秒 | 435 MiB |
+| 在 2.79 GiB 文件中搜索路径 | Node.js 24 | 4.38 秒 | 280 MiB |
+
+导入后，Node.js 连续执行 40 次查询共用 **8 毫秒**，平均每次 **0.2 毫秒**。查询覆盖全量汇总和按文件大小、项目、日期筛选，全程无需重读文件。
+
+以上为 `0.3.0-rc.1` 本地实测，取 5 次运行的中位数。[测试方法](docs/validation.md#候选版性能实测)
 
 ## 验收与范围
 

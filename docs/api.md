@@ -27,7 +27,7 @@ ESM 包 `@winrisef/codex-session` 包含类型声明和预编译 WASM。可在�
 | `createSessionTail` | 对单个只追加来源持续更新摘要 | 保留解析状态，调用方提供连续的增量字节，使用完毕后 dispose |
 | `summarizeMany` | 批量获取独立输入的摘要 | 顶层异步生成器，默认同时处理两个输入，按完成顺序返回原下标和结果 |
 | `engine.summarize` | 分析一个输入 | 返回摘要、用量来源、完整性和诊断。默认不返回正文或媒体 |
-| `engine.inspect` | 查看文件构成和显式耗时 | 包含元数据及诊断，省去 Token 对账和步骤分配 |
+| `engine.inspect` | 查看文件构成和显式耗时 | 包含元数据及诊断，跳过用量统计和步骤分配 |
 | `engine.scan` | 顺序消费记录索引 | 异步逐批输出，调用方消费后继续。支持提前停止 |
 | `engine.dispose` | 释放引擎 | 可重复调用。释放后拒绝新任务 |
 | `./session.wasm` | 可选静态资源导出 | 供打包器拷贝或宿主自定义加载 |
@@ -173,7 +173,7 @@ try {
 - `tokenUsage.total` 是采用的累计或重建结果，`stepTotals` 是配对后所有已知步骤的和。累计记录只报告总数时，缺少的分类计数按基线规则填零。需要已知输入和输出明细时用 `stepTotals`。步骤携带 `sourceRef` 和可选的 `responseRef`。大于零的差额单列为 `unallocatedTokens`。
 - 同一 response ID 的有效记录只计一次。用量或明确的模型、回合互相冲突时保留首次有效记录，报告 `TOKEN_RESPONSE_CONFLICT` 并将 `complete` 设为 false。切换到新回合时清除上一回合的专属目录与模型，保留会话元数据明确提供的默认值。
 - 当采用的累计总量小于步骤和，或两者总量相等但输入、缓存、缓存写入或输出分类不一致时，摘要和详情的 `tokenUsage.pricingConflict` 及 `TimelineFile.pricingConflict` 为 true。完整估价和分组计价都排除这份文件。正常情况下省略该字段。`complete` 只说明用量记录是否完整，不能单独证明可以计价。旧快照请从原始日志重新生成。
-- 没有独立响应的旧日志若累计为 15，已知两步各 10，摘要和卡片 `recordedTokens` 保留 15，时间线和卡片 `tokens` 采用 20。若累计为 25，未分配量为 5，允许对 20 个已知 Token 分组计价，完整估价仍为空。目录统计逐文件对账后相加。累计回退时放弃已重置的计数，优先使用能覆盖已知步骤的有效线程总量，否则按步骤重建。没有用量证据时保留未知，明确记录的零用量仍是有效样本。
+- 没有独立响应的旧日志若累计为 15，已知两步各 10，摘要和卡片 `recordedTokens` 保留 15，时间线和卡片 `tokens` 采用 20。若累计为 25，未分配量为 5，允许对 20 个已知 Token 分组计价，完整估价仍为空。目录总量由各文件的用量统计相加得到。累计回退时放弃已重置的计数，优先使用能覆盖已知步骤的有效线程总量，否则按步骤重建。没有用量证据时保留未知，明确记录的零用量仍是有效样本。
 - 摘要最多接收 100,000 个配对前的有效样本，可调低。样本文本与去重 ID 合计上限 16 MiB，模型名最多 1,024 种。超限返回 `RESOURCE_LIMIT`。诊断默认保留前 32 条，最多可配置 1,024 条，诊断总数独立计算。
 - 输入按 64 KiB 的块送入 WASM。嵌套深度上限 128，选中字符串最多 16 KiB 原始内容，数字等字面量最多 256 字节。超过这些限制时该行记录 `JSON_DEPTH_LIMIT` 或 `JSON_FIELD_LIMIT`，后续行仍可读取。未选中的图片和正文不受这个字符串上限约束。
 - 解压后内容须为 UTF-8 JSONL。不会从输入中展开附件、执行脚本或读取外部引用。私有信息仍可能出现在元数据和工作目录字段中。
@@ -252,7 +252,7 @@ try {
 ### 单文件与常驻查询
 
 - `createTimeline()` 默认使用 Rust 静态识别参数为字面量的直接工具调用，复杂的 exec 源码使用随包提供的 Acorn 生成语法树，交给 Rust 静态展开。传入 `decodeExec: false` 可禁用，传入自定义静态解析函数可覆盖。普通摘要和轻量数据库不会加载 Acorn。execCount 是外层 exec 记录数，opaqueExecs 是无法识别内层调用的记录数，后者只计外层执行。支持有限静态展开，包括常量、模板、解构、局部函数、数组 map/filter、Promise.all 和 for..of。单段最多保留 128 个调用，函数和循环共享 128 次展开预算，另限制输入和中间值。动态属性和无法确认的分支可能被跳过。不能从静态命中推断操作成功。
-- `await timeline.import([{sourceId, input, sizeBytes}])` 按顺序打开输入，逐文件原子替换。返回每个文件的物理大小、解压字节数、记录数、步骤数、回合数和诊断计数。complete 仅表示用量对账完整性，工具投影另看 truncatedFields 等字段。sizeBytes 可省略，默认取实际输入字节数。支持输入工厂、取消、进度及样本上限。失败时保留之前已提交的文件和当前文件的旧版。导入期间查询可见已提交的结果，其他写请求返回 ENGINE_BUSY。
+- `await timeline.import([{sourceId, input, sizeBytes}])` 按顺序打开输入，逐文件原子替换。返回每个文件的物理大小、解压字节数、记录数、步骤数、回合数和诊断计数。`complete` 表示用量记录是否完整，工具投影另看 truncatedFields 等字段。sizeBytes 可省略，默认取实际输入字节数。支持输入工厂、取消、进度及样本上限。失败时保留之前已提交的文件和当前文件的旧版。导入期间查询可见已提交的结果，其他写请求返回 ENGINE_BUSY。
 - `timeline.query(filter).storage` 和 `timeline.storageRanking({...filter, offset, limit})` 使用同一组选中文件。统计口径及分页限制与常驻数据库相同，支持日期范围。日期必须有效且起点不能晚于终点。
 - `storage.top5Bytes` 和 `storage.top10Bytes` 按命中文件从大到小统计。给 `storageRanking` 传入 `order` 可按 largest（默认）、smallest、steps、duration、tokens、newest 或 oldest 排序，排序后再分页。
 - `order: 'tokens'` 使用文件的记录总量与正的步骤合计中较大的值。缺少记录总量且步骤合计为零时保留未知。排序不改写原始累计值，也不增加可计价用量。步骤合计超出安全整数范围时返回 `UNSAFE_INTEGER`，之前提交的同名文件保持不变。
@@ -273,7 +273,7 @@ try {
 - 单文件 `analysis.activity` 与 `analysis.performance` 给出完整会话的活动及性能汇总。详情步骤的推理条数、助手消息和起始记录按回合分别结算。没有时间证据的批次仍计入执行次数。
 - `timeline.query(filter)` 的 `cacheRate` 等于缓存输入除以总输入。`outputPerStep` 使用命中回合的输出量除以对应步骤数。分母为零时返回 null。项目键由适配器提供，Rust 对每份文件决定唯一存储归属，项目 Token 仍按步骤拆分。
 - `timeline.put(timelineFile(id, analysis))` 提交或替换文件，也可用缓存中的 TimelineFile 恢复。单文件关联最多收集 25 万条事件，事件 JSON 字符总量上限为 48 × 1024²。单次命令上限 64 MiB，索引按编码大小限 128 MiB、最多一万个文件。调用 `query({ dateFrom, dateTo, project, model, minBytes, maxBytes })` 按闭区间日期查询，字节上界不含，未分配量只在未指定日期、模型及项目时加入。分位数由命中的原始样本重算。文件按时间跨度入选，跨度覆盖文件首尾、步骤和回合的日期，乱序记录同样可筛选。每个命中文件只计算一次存储量。标准带时区时间按实际时刻比较，`lastUsedAt` 返回原始字符串。
-- `timeline.follow(id)` 为已验证只追加的来源保留一个解析实例。按已解压偏移调用 `append(offset, suffix)`，解析末行快照并原子替换索引。不要让多个写入者共用同一 ID。对账和关联仍基于已收集的全部证据。读取失败后丢弃跟踪器并重建。跟踪器与时间线各自调用 dispose。追加期间其他写请求返回 ENGINE_BUSY。若首条无换行记录被后缀破坏且无其他可识别记录，撤销该跟踪器的临时摘要，返回 null。
+- `timeline.follow(id)` 为已验证只追加的来源保留一个解析实例。按已解压偏移调用 `append(offset, suffix)`，解析末行快照并原子替换索引。不要让多个写入者共用同一 ID。计算用量和关联工具调用时会使用此前收到的所有记录。读取失败后丢弃跟踪器并重建。跟踪器与时间线各自调用 dispose。追加期间其他写请求返回 ENGINE_BUSY。若首条无换行记录被后缀破坏且无其他可识别记录，撤销该跟踪器的临时摘要，返回 null。
 - `decodeInput(input, { signal })` 逐块返回独立字节数组，用于需要按解压偏移读取的详情快照。对任意外部归档建议显式设置 maxDecodedBytes。
 
 ## 按需读取与原件归档
@@ -350,7 +350,7 @@ console.log(result.tokenUsage.total.total, result.trajectory.length, coverage)
 - `analyzeDetail(input, options)` 单次消费输入，保留选中字段、轨迹与工具关系。需要正文的单行默认最多 64 MiB，可用 maxRecordBytes 调至 512 MiB，超限返回 RESOURCE_LIMIT。压缩流按输入描述声明 compression，建议指定 maxDecodedBytes。source.size 统计原始输入字节，记录位置相对解压数据。内存随记录数和保留字段增长。
 - `parseDetail(file, options)` 在同一次读取中将实际解析的字节独立保存为可随机读取的 snapshot，源文件后续变更不影响下钻。默认解压上限 8 GiB，读取正文时单行上限 512 MiB。以该快照调用 `searchTrace(snapshot, query)`、`inspectTrace(snapshot, event)` 和 `conversation(snapshot, result.trajectory)`。这里的 inspectTrace 与包根入口同名，参数不同。
 - 两个入口都返回 result 和 coverage。检查 truncatedFields、opaqueExecs、partialExecs、unlinkedContinuations 和 unlinkedResults。详情按实际解码的正文统计 `opaqueExecs` 和 `partialExecs`。当 `JSON_FIELD_LIMIT` 导致时间线跳过整条记录而详情能从原文恢复时，这些计数可能不同。重复使用调用 ID 仍会产生诊断，轨迹中的预览和辅助函数参数按各自的来源记录关联。静态识别有上限，未知状态不能当作执行成功。默认启用 Bash、PowerShell 和 CMD 分析，按需加载本地 Tree-sitter 资源。shellBaseUrl 可指定以斜杠结尾的可信资源目录。设置 shell 为 false 可跳过命令语法解析及相关文件推断。
-- `estimateApiCost(result.tokenUsage, catalog, fallbackModel)` 按调用方提供的 PriceCatalog 估算费用。用量不完整、模型缺价或无法对账时返回 undefined。单步输入与输出之和必须等于该步总量。仅有正总量时不显示零费用。自动计价不再使用文件中唯一出现过的回合模型补齐未知步骤。直接调用时可显式提供 `fallbackModel`，独立响应仍要求明确型号。
+- `estimateApiCost(result.tokenUsage, catalog, fallbackModel)` 按调用方提供的 PriceCatalog 估算费用。用量不完整、缺少模型价格或用量记录互相冲突时返回 `undefined`。单步输入与输出之和必须等于该步总量。仅有正总量时不显示零费用。自动计价不再使用文件中唯一出现过的回合模型补齐未知步骤。直接调用时可显式提供 `fallbackModel`，独立响应仍要求明确型号。
 - `scanSessionCompression(file)` 返回的 `sourceFingerprint` 绑定扫描时的文件内容。`prepare(file, scan, edits)` 对同一不可变 File 复用指纹，重新打开文件后流式校验。指纹缺失、文件变化或行范围越界时抛出 `SOURCE_MISMATCH`。请重新扫描并基于新行生成编辑计划。旧版扫描缓存需要重建一次。
 - Rust 在精简改写与重复判断时保留 JSON 数字原文，包括大整数、高精度小数、负零和指数。同一行的重复规则只计一次。整行删除与字段操作互斥。`edits.keep` 以记录序号为键，附件下标从 0 开始。选中行的无效附件下标会触发 `RangeError`。取消或校验失败时，传入的编辑缓存保持原样。
 - `verifyPrepared` 和 `verifyCompaction` 检查用量的继承范围与父会话标识。两者额外扫描最终输出，按保留记录顺序核对附件。未编辑的附件行按每块最多 1 MiB 比较原始字节，已编辑行逐条读取并核对保留的附件。附件不符会抛错。单独调用五参数的 `compareMedia` 只检查编辑缓存。
@@ -384,8 +384,8 @@ try {
 
 - 根入口的 `timelineSnapshot(sourceId, analysis)` 将 `timeline.analyze` 或非空的 `follow.append` 结果转成与批量导入相同的 `{entry, report}`。报告提供可选的 `sessionId` 和 `parentId`，子线程兼容 `source.subagent.thread_spawn.parent_thread_id`。文件名、大小和修改时间由调用方提供。
 - `/analytics` 的 `sessionCard({ key, file }, entry, report)` 汇总时间线卡片。文件目录规范化后为空（如只有空格或路径分隔符）时，主项目取步骤数最多的已知项目。并列时取最先达到最高计数的项目。`projectKeys` 包含默认筛选可选的已知文件项目和所有步骤项目。步骤缺少目录时回退到文件目录，明确给出空白或纯分隔符时保留 `UNKNOWN_PROJECT`。有已知项目的文件仍可按未知步骤筛选，每次查询的存储量只归入主项目。自定义 `project` 回调仅影响时间线索引，卡片和用量分组使用默认键。
-- `/audit` 的 `usageBuckets(entry, card, catalog?)` 按本地日期、规范化项目、明确模型分别汇总。价格表由调用方提供。没有匹配价格、缺少累计依据、可能继承、对账冲突及不完整记录均不计价。分组只对有明确模型且有费率的已知步骤计价，超出步骤之和的未分配量不参与。用 `priceCoverage(rows)` 查看计价覆盖，用 `usageBreakdown(index, ids, filters)` 查询命中步骤。`collectionQuery(timeline, index)` 仅用于同一索引版本，数据变更后重新创建。内置分组使用默认项目及本地日期键。
-- `analyzeDetail(input, {catalog})` 除原有的 result 与 coverage，还返回 commandStats、performanceMetrics、cost 和以步骤 sequence 为键的 inferredModels。仅当独立响应缺少明确模型、当前文件同 ID 的回合上下文只有一种型号、没有相反步骤证据且下一物理行是 compacted 时，才显示推断。回合上下文允许在响应之后出现。推断值与原始样本分离，不参与价格、筛选和归档对账。
+- `/audit` 的 `usageBuckets(entry, card, catalog?)` 按本地日期、规范化项目、明确模型分别汇总。价格表由调用方提供。没有匹配价格、缺少累计依据、可能继承、用量冲突及不完整记录均不计价。分组只对有明确模型且有费率的已知步骤计价，超出步骤之和的未分配量不参与。用 `priceCoverage(rows)` 查看计价覆盖，用 `usageBreakdown(index, ids, filters)` 查询命中步骤。`collectionQuery(timeline, index)` 仅用于同一索引版本，数据变更后重新创建。内置分组使用默认项目及本地日期键。
+- `analyzeDetail(input, {catalog})` 除原有的 result 与 coverage，还返回 commandStats、performanceMetrics、cost 和以步骤 sequence 为键的 inferredModels。仅当独立响应缺少明确模型、当前文件同 ID 的回合上下文只有一种型号、没有相反步骤证据且下一物理行是 compacted 时，才显示推断。回合上下文允许在响应之后出现。推断值与原始样本分离，不参与计价、筛选和归档校验。
 - `commandStats.count` 统计可见命令数。`successful` 和 `failed` 按含可见命令的进程计数，完成算成功，失败和中断算失败，未知、等待与运行中均不计。关闭 Shell 解析时，命令数为零，结果按所有进程统计。
 - `/analytics` 提供 tokenMetrics、chartSamples、commandRows、mergeFiles、filterFiles、indexTrace 和 matchEvents。已解析的补丁可直接读取 normalizedPatch，片段保留原 diff。
 - `/audit` 与包根均导出 `conversationPages(decodeInput(file), pageBytes?, pageSize?)` 顺序返回可见对话片段及物理行号。首次迭代按需加载随包 WASM。默认每页 4 MiB 或 12 条，跳过超过 512 KiB 的行。每条最多展示 2048 个 UTF-16 单元并保留完整字符。调用方可随时终止迭代。

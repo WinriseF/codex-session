@@ -66,6 +66,6 @@ The SDK checks workflow runs on main pushes, pull requests and manual dispatch. 
 - [x] 本地验证 Node 24.22.1、Chrome 158 页面与模块 Worker，以及[两种生产静态目录部署](docs/api.md#桌面部署)。
 - [x] 检查本地 npm tarball 的内容白名单，排除私有样本、凭据、调试路径和未使用的大资源。
 - [x] 在空白应用中安装本地 tarball，验证默认及自定义 WASM 位置、离线加载、取消、释放与初始化失败。
-- [x] 完成首版用量对账和超大流验收，更新中英文 README、实际安装方法、示例和变更记录。
+- [x] 完成首版用量统计和超大流验收，更新中英文 README、实际安装方法、示例和变更记录。
 
 由维护者决定版本、渠道和发布时间。发布后核对 npm 完整性摘要、安装结果和对应的 Git 标签。

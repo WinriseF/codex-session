@@ -29,7 +29,31 @@
 
 运行时导出按各入口模块命名空间的 `Object.keys` 计数，包含常量和类。类型检查使用 `scripts/check-contracts.mjs`，分别计入类型和值，同名声明可能计两次。表中按入口相加，未将跨入口的重导出去重。三个 WASM 资源路径单独发布。与 `0.2.0` 对照时，原有三个入口的 171 个类型和值均可用新版声明赋给旧声明，四个函数的反向赋值存在差异，详见[迁移说明](migration.md#从稳定版升级)。
 
-`npm run stats:source` 统计本版生产源码，Rust 23,812 行、TypeScript 5,183 行，Rust 占 82.12%。去除仅用于生成绑定的 Rust 属性并计入手写声明后为 81.79%。源码比例只反映代码构成。旧版合成基准仍按原版本标注，当前版本的真实输入对照仅在本机保留。
+`npm run stats:source` 统计本版生产源码，Rust 23,812 行、TypeScript 5,183 行，Rust 占 82.12%。去除仅用于生成绑定的 Rust 属性并计入手写声明后为 81.79%。源码比例只反映代码构成。
+
+## 候选版性能实测
+
+2026-12-20 在 Apple M6 上测试 `0.3.0-rc.1`，使用 89 个本地会话文件，共 4.18 GiB。最大文件为 2.79 GiB。各项取 5 次运行的中位数，吞吐量按磁盘文件字节数计算。
+
+| 任务 | 运行环境 | 耗时 | 平均吞吐量 | 峰值 RSS |
+| --- | --- | ---: | ---: | ---: |
+| 全目录导入及首次查询 | Chrome 159 Worker | 5.38 秒 | 796 MiB/s | 354 MiB |
+| 全目录导入及首次查询 | Node.js 24 | 5.96 秒 | 717 MiB/s | 210 MiB |
+| 最大文件详情解析 | Chrome 159 Worker | 6.13 秒 | 467 MiB/s | 425 MiB |
+| 最大文件详情解析 | Node.js 24 | 4.71 秒 | 607 MiB/s | 435 MiB |
+| 最大文件路径搜索 | Node.js 24 | 4.38 秒 | 653 MiB/s | 280 MiB |
+
+- Chrome 使用 `timeline.importFiles` 和一个辅助 Worker，最大文件首次报告进度用时 41 毫秒。峰值取渲染进程从启动 Worker 到 SDK 返回结果期间的 RSS，每 100 毫秒采样并在解析完成时补采一次。
+- Node.js 使用 `timeline.import` 顺序导入，Zstd 文件由磁盘 Blob 提供。峰值取进程完成分析时的最大 RSS。两端都用 `analyzeDetail` 解析详情。路径搜索使用 `searchFile`，搜索词为 `src/`。
+- 常驻查询先预热，再将全量汇总、按大小、按项目和按日期筛选四种查询各运行 10 次。40 次共 8 毫秒，平均每次 0.2 毫秒。
+
+复测使用以下命令，`ROLLOUTS` 指向本地会话目录。
+
+```sh
+CODEX_SESSION_BENCH_MODES=blob-import,blob-detail,files,query npm run bench:real -- "$ROLLOUTS" dist
+CODEX_SESSION_RENDERER_RSS=1 npm run test:worker:real -- "$ROLLOUTS" --bench-folder dist
+CODEX_SESSION_RENDERER_RSS=1 npm run test:worker:real -- "$ROLLOUTS" --bench-detail dist
+```
 
 ## 开发版验收顺序
 
@@ -53,7 +77,7 @@ npm run test:worker:real -- "$ROLLOUTS"
 npm run test:native:real -- "$ROLLOUTS" 1
 ```
 
-- [本地对账](#本地对账)使用独立参考实现核对来源、计数和字节范围。不同轮次可能读到正在追加的日志的不同长度，比较时以每轮固定的文件前缀为准。
+- [本地数据验证](#本地数据验证)使用独立参考实现核对来源、计数和字节范围。不同轮次可能读到正在追加的日志的不同长度，比较时以每轮固定的文件前缀为准。
 - [Chrome Worker 核验](#chrome-worker-真实文件核验)检查最大文件，原生与 WASM 六种模式逐文件比较。单轮用于判定一致性。评估性能请使用[五轮构建对照](#sdk-构建对照)。
 - `tests/analytics.test.mjs` 覆盖按需查询，`tests/timeline.test.mjs` 和 `tests/rollout-collection.test.mjs` 覆盖快照及排名，`tests/archive-policy.test.mjs` 覆盖附件保留与编辑冲突。更改这些行为时添加能够独立运行的合成反例。
 
@@ -62,8 +86,6 @@ npm run test:native:real -- "$ROLLOUTS" 1
 [原生读取说明](native.md)列出了显式本地验证命令、计时边界及内存口径。单元用例覆盖逐字节输入、多帧压缩、尾行、取消、损坏末帧和压缩前后的位置。对照脚本不写入真实会话。构建 SDK 后可用 `node scripts/check-grammars.mjs --native` 比较原生和浏览器的语法节点、UTF-16 范围与最终命令分析。全特性原生测试用 `cargo test --locked --workspace --all-features`。
 
 ## 摘要解析速度与峰值内存
-
-本节保留旧版本的合成摘要基准。当前构建请按[验收顺序](#开发版验收顺序)复测。
 
 2026-12-18 在 Apple M6 上复测 [SDK v0.2.0](https://github.com/WinriseF/codex-session/tree/ce3671c5d8d46cbbce8e8f677ba55fbab16eebe6) 和[迁移前的 TypeScript 解析器](https://github.com/WinriseF/2025-blog-public/tree/6e4cc131498edea36d2181e00b0c95b8969329ea/src/lib/codex-session)。两组测试使用合成 JSONL，分别测量内存文件的摘要解析速度和读取含内嵌图片的磁盘文件时的进程峰值内存。
 
@@ -116,7 +138,7 @@ Chrome 159.0.8154.110 模块 Worker 在 100 MiB 档的耗时从 71.25 ms 降至 
 
 按[官方源码对照](codex-rollout.md)核验版本、序列化和实际持久化策略。`tests/codex-rollout.test.mjs` 检查事件别名、Unix 秒与毫秒、压缩快照、脚本状态、Cell 续接及命令完成项。检查命令时混入大段无关正文、冲突退出码和无效纳秒值，要求按物理行计数且不增加调用。真实验收按每文件固定的长度额外调用一次 `inspect`，将命令构成与独立逐行计数比较。用独立时间字段核对回合开始、完成、耗时和首 Token 延迟。只记录聚合计数。
 
-## 命令执行的独立对账
+## 命令执行验证
 
 `scripts/verify-execution.mjs` 不导入 SDK。它从原始记录按物理顺序匹配有唯一调用 ID 的直接命令、轮询和读取。Code Mode 只用 Acorn 检查语法，接受单一、参数可静态确定、完整打印的调用。将结果行与原调用、时间线批次、直接或嵌套工具、进程和文件读取的来源交叉核对。额外一遍关闭 Shell 筛选的流式详情只保留进程标识、状态、退出码和来源，以覆盖在展示时被归入文件读取的进程。核对过程中不执行脚本，不根据路径读取文件。
 
@@ -287,7 +309,7 @@ Rust 逐字节比较临时快照与完整重读。SDK 测试覆盖 BOM、半行�
 | 10 MiB，128 B 行 | 20.592（20.348–20.644） | 14.015（13.979–14.132） | 0.137 | 0.056 | 0.083 |
 | 512 MiB 单字段 | 55.131（54.970–56.553） | 11.010（11.004–11.101） | 7.999 | 0.003 | 0.004 |
 
-- feed 包含增量校验、投影和更新计数。结束与分页包括最后一次 feed、对账、序列化和 next_steps 调用。长字段只模拟普通 ASCII 的连续运行，不能推算任意 JSON 或磁盘吞吐。
+- feed 包含增量校验、投影和更新计数。结束与分页包括最后一次 feed、用量汇总、序列化和 next_steps 调用。长字段只模拟普通 ASCII 的连续运行，不能推算任意 JSON 或磁盘吞吐。
 - `npm run bench` 的 Chrome Worker 测试中，100 MiB、25,600 行摘要为 11.0 ms（11.0–11.2），10 MiB、81,920 行为 12.8 ms（12.6–13.2）。`npm run test:large` 连跑六次，去掉首轮后 4 GiB 单字段的 SDK 扫描中位数为 213 ms（212–213）。三档数据均来自内存。
 - 默认 WASM 使用 SIMD128，大小从 167,236 B 增为 170,307 B。可执行 `CODEX_SESSION_SIMD=0 npm run verify` 构建并验证标量版，再用 `npm run build` 恢复默认产物。两种构建使用相同的 API、索引协议、校验及字节位置规则。需要整体回退时一起恢复 `0c7fdff` 的 JS 和 WASM。
 - 多文件基准需要单列文件打开、主机解压和总墙钟时间。对相同文件排序，轮换并发 1 和 2，按返回的 index 逐项对照结果。并发 2 会同时占用两份任务状态，收益取决于读取等待时间。单文件不会被分成两个独立的解析任务。
@@ -517,7 +539,7 @@ node scripts/compare-blob.mjs "$work/baseline.mjs"
 - `tests/audit.test.mjs` 覆盖 2,048 行轨迹页边界、仅包含标记的中间页、结果先到、跨页无效图片字符和损坏行恢复。重复命令须保持各自的父子 ID、方言和可变结果。带语法错误的树还须计入恢复时生成的缺失节点。
 - 比较完整详情时逐项校验命令、错误计数、进程输出、引用、工具与轨迹。精简扫描对比每行字段、两套预设和导出字节。时间线校验汇总与分步结果。超大文件使用能准确报告完整长度的流或文件适配器。
 
-## 本地对账
+## 本地数据验证
 
 `npm run test:real -- /path/to/rollouts` 仅在开发者显式提供目录时运行，要求至少一份磁盘大小达到 1 GiB 的日志。脚本以首次枚举时的长度为边界，用 Node 解压与 JSON.parse 独立核对物理行、类型和解压后的原始字节范围。再按回合和用量重新配对旧格式与响应记录，核验步骤计数、累计来源、未分配用量、直接工具调用、来源引用及压缩模型提示。只输出计数和固定的错误类别。没有独立响应的旧格式步骤单列为 legacyOnlySteps，并核对原始单步用量。`tests/reconcile.test.mjs` 会故意更改来源、配对、计数、可计价步数与估价，确认核对脚本能发现差异。无效行、不匹配或未配对响应使检查失败。对会覆写前缀的写入器请使用静止的原件。该脚本不参加自动化测试，不提交原始数据和实测报告。
 
@@ -538,13 +560,13 @@ CODEX_SESSION_BENCH_MODES=import,query,files npm run bench:real -- "$ROLLOUTS" "
 
 - `import` 使用 `timeline.import` 和一次全局查询，比较逐文件报告与聚合结果。`timeline` 使用 `analyze`、`timelineFile` 和 `put`。`files` 使用固定关键词 `src/` 搜索路径，不传入可复用的搜索索引。
 - `query` 的 `importMs` 单列从创建时间线到全目录导入及首次全局查询的耗时。随后轮换全量、文件大小至少 1 GiB、用量最高的项目、从活跃日期列表中点开始的日期范围四种查询。缺少对应的项目或日期时使用全量。预热一组，`ms` 统计后续十组共 40 次同步查询的合计耗时，包含结果解码。比对逐文件报告、首次全局结果和最后一组的四份结果。RSS 仍为进程峰值，包含导入，不能当作查询独占内存。
-- `npm run test:real -- "$ROLLOUTS" --zstd-blobs` 让 SDK 从磁盘 Blob 读取 Zstd 文件，独立对账仍使用 Node 文件流。测试期间只允许未压缩的 JSONL 追加。
+- `npm run test:real -- "$ROLLOUTS" --zstd-blobs` 让 SDK 从磁盘 Blob 读取 Zstd 文件，独立验证程序使用 Node 文件流。测试期间只允许未压缩的 JSONL 追加。
 - Node 24 用 `CODEX_SESSION_BENCH_MODES=blob-import,blob-detail` 比较磁盘文件入口。`blob-import` 顺序导入全年目录，Zstd 文件使用 `openAsBlob` 的固定前缀，其他文件使用限定读取长度的流以支持正在追加的 JSONL。`blob-detail` 以 File 调用最大文件的 `analyzeDetail`。两种模式均在计时前创建文件对象，比较导入报告、汇总或详情的完整结果摘要。磁盘 Blob 对应的文件在测试期间必须保持不变。与同一输入方式的基线比较，单列 Node 流、Node Blob 及浏览器结果。
 - `tests/compression.test.mjs` 验证 WASM 解码器在 BYOB 连续短读后保留完整的公开输出。覆盖压缩文件恰好填满一页、多页和多出一个字节的尾页、声明大小不一致、帧截断、普通流回退、读取取消与同名重试。检查原始存储大小、解码后位置、读取锁和旧结果。
 - 每次比较固定目录清单及文件字节前缀，适用于末尾追加。最大文件用于 File 搜索，运行期间应保持不变。不要在测试中覆写或替换文件。
 - 目录按顺序运行时间线分析、入库与总查询。最大文件分开测单遍详情、带 8 MiB 临时索引预算的可见消息首查和轨迹首查。两个搜索使用同一个固定词 `codex`。各用例的每轮使用独立的 Node 进程，交替运行构建，取 5 轮中位数。保留操作系统磁盘缓存。
 - 除上述单独计时的重复查询外，计时覆盖读取、解压和分析，排除入口模块导入与输出比对。RSS 为每个进程截至分析结束的峰值，包含启动开销。堆和外部内存按 40 ms 采样，可能遗漏短时峰值。内存单位为 MiB。
-- 在采样结束后比对目录查询、详情、搜索结果的序列化摘要。摘要不一致、目录变化、读取或解析失败均中止。另用 `test:real` 做独立对账。不要提交本地日志、目录名或测试报告。
+- 在采样结束后比对目录查询、详情、搜索结果的序列化摘要。摘要不一致、目录变化、读取或解析失败均中止。另用 `test:real` 验证每条记录的来源和用量。不要提交本地日志、目录名或测试报告。
 
 ### Chrome Worker 真实文件核验
 

@@ -18,6 +18,7 @@ This release candidate uses the `next` tag. Install `@winrisef/codex-session@0.3
 - Reuse a single input page for large Zstd Files and Blobs decoded by WebAssembly when BYOB is available.
 - Reduce detail memory by retaining process output only for possible process owners. File search and command export skip output bodies and tool previews after extracting the evidence they need.
 - Read large Zstd Files and Blobs in independent 1 MiB pages on Node when the stream supports BYOB. Overlap reading with native decoding and check the physical length before committing the import.
+- Keep the tool search state in a separate allocation so other directory searches no longer reserve space for its pattern matcher.
 - Speed up repeated timeline queries by parsing step timestamps on insertion and grouping adjacent steps before updating project and daily totals. Existing snapshots and public types are unchanged.
 
 ### Accuracy and evidence

@@ -221,7 +221,7 @@ impl Tools {
 
 enum Source {
     Messages(Box<Trace>),
-    Tools(Tools),
+    Tools(Box<Tools>),
     Files(String, BTreeSet<u64>),
 }
 struct Job {
@@ -271,11 +271,11 @@ impl Directory {
                 trace.project_messages();
                 Source::Messages(Box::new(trace))
             }
-            Mode::Tools => Source::Tools(Tools {
+            Mode::Tools => Source::Tools(Box::new(Tools {
                 lines: Lines::default(),
                 pattern: Finder::new(&query.to_lowercase()).into_owned(),
                 result: Matches::default(),
-            }),
+            })),
             Mode::Files => Source::Files(normalize(&query), BTreeSet::new()),
         };
         if budget > MAX_SAFE {

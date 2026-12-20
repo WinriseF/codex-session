@@ -377,7 +377,7 @@ try {
 从源码运行 `npm run build` 时会生成 `audit/policy.js` 等共享规则。按[桌面部署](#桌面部署)整体部署同一构建。宿主负责输入授权、版本校验和展示，详见[接入指南](migration.md#sdk-与宿主的分工)。
 
 - 根入口的 `timelineSnapshot(sourceId, analysis)` 将 `timeline.analyze` 或非空的 `follow.append` 结果转成与批量导入相同的 `{entry, report}`。报告提供可选的 `sessionId` 和 `parentId`，子线程兼容 `source.subagent.thread_spawn.parent_thread_id`。文件名、大小和修改时间由调用方提供。
-- `/analytics` 的 `sessionCard({ key, file }, entry, report)` 汇总时间线卡片。文件目录规范化后为空（如只有空格或路径分隔符）时，主项目取步骤数最多的已知项目。并列时取最先达到最高计数的项目。
+- `/analytics` 的 `sessionCard({ key, file }, entry, report)` 汇总时间线卡片。文件目录规范化后为空（如只有空格或路径分隔符）时，主项目取步骤数最多的已知项目。并列时取最先达到最高计数的项目。`projectKeys` 包含默认筛选可选的已知文件项目和所有步骤项目。步骤缺少目录时回退到文件目录，明确给出空白或纯分隔符时保留 `UNKNOWN_PROJECT`。有已知项目的文件仍可按未知步骤筛选，每次查询的存储量只归入主项目。自定义 `project` 回调仅影响时间线索引，卡片和用量分组使用默认键。
 - `/audit` 的 `usageBuckets(entry, card, catalog?)` 按本地日期、规范化项目、明确模型分别汇总。价格表由调用方提供。没有匹配价格、缺少累计依据、可能继承、对账冲突及不完整记录均不计价。分组只对有明确模型且有费率的已知步骤计价，超出步骤之和的未分配量不参与。用 `priceCoverage(rows)` 查看计价覆盖，用 `usageBreakdown(index, ids, filters)` 查询命中步骤。`collectionQuery(timeline, index)` 仅用于同一索引版本，数据变更后重新创建。内置分组使用默认项目及本地日期键。
 - `analyzeDetail(input, {catalog})` 除原有的 result 与 coverage，还返回 commandStats、performanceMetrics、cost 和以步骤 sequence 为键的 inferredModels。仅当独立响应缺少明确模型、当前文件同 ID 的回合上下文只有一种型号、没有相反步骤证据且下一物理行是 compacted 时，才显示推断。回合上下文允许在响应之后出现。推断值与原始样本分离，不参与价格、筛选和归档对账。
 - `commandStats.count` 统计可见命令数。`successful` 和 `failed` 按含可见命令的进程计数，完成算成功，失败和中断算失败，未知、等待与运行中均不计。关闭 Shell 解析时，命令数为零，结果按所有进程统计。

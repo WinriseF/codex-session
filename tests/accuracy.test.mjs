@@ -10,7 +10,12 @@ import {
   verifyCompaction,
   verifyPrepared
 } from '../dist/audit/index.js'
-import { sessionCard, summarizePerformance } from '../dist/audit/analytics.js'
+import {
+  queryCollection,
+  sessionCard,
+  summarizePerformance,
+  UNKNOWN_PROJECT
+} from '../dist/audit/analytics.js'
 import { call, analyze } from './rollout-helpers.mjs'
 
 const file = (...rows) =>
@@ -413,6 +418,98 @@ test('script print evidence stays local to each batch and provisional result', a
         const { result: r } = await analyzeDetail(batch, { shell: false })
         assert.equal(Boolean(r.activity.tools.at(-1).continuationTargetId), whole)
       }
+    }
+  } finally {
+    db.dispose()
+  }
+})
+
+test('unknown steps remain selectable without competing for storage in any import path', async () => {
+  const input = file(
+    ...[
+      ['a', '/A', 10],
+      ['b', '/', 5]
+    ].flatMap(([turn_id, cwd, n]) => [
+      item('turn_context', { turn_id, cwd, model: 'M' }),
+      item('token_usage_record', { turn_id, model: 'M', usage: counts(n) })
+    ])
+  )
+  for (const project of [undefined, (cwd) => (cwd === '/A' ? 'A' : 'missing')]) {
+    const db = await createTimeline({ project })
+    try {
+      const key = project ? 'missing' : UNKNOWN_PROJECT
+      const main = project ? 'A' : '/A'
+      const { entry, report } = timelineSnapshot('s', await db.analyze(input))
+      const check = () => {
+        const all = db.query()
+        assert.deepEqual(
+          all.projects.map((p) => [p.key, p.total]),
+          [
+            [main, 10],
+            [key, 5]
+          ]
+        )
+        assert.deepEqual(all.fileProjects, [{ key: main, count: 1, bytes: input.size }])
+        for (const [project, total] of [
+          [key, 5],
+          [main, 10]
+        ]) {
+          const metrics = db.query({ project })
+          assert.equal(metrics.total.total, total)
+          assert.deepEqual(metrics.sourceIds, ['s'])
+          assert.deepEqual(metrics.fileProjects, all.fileProjects)
+          assert.deepEqual(
+            db.storageRanking({ project }).map((f) => f.sourceId),
+            ['s']
+          )
+          assert.deepEqual(queryCollection(db, { projectKey: project }).ordered, ['s'])
+        }
+      }
+      db.put(entry)
+      check()
+      db.clear()
+      await db.import([{ sourceId: 's', input }])
+      check()
+      db.clear()
+      await db.importFiles([{ sourceId: 's', input }])
+      check()
+      const card = sessionCard({ file: input, key: 's' }, entry, report)
+      assert.equal(card.primary, '/A')
+      assert.deepEqual(card.projectKeys.sort(), ['/A', UNKNOWN_PROJECT])
+      db.put({ ...entry, total: 18 })
+      assert.equal(db.query().unallocatedTokens, 3)
+      assert.equal(db.query({ project: key }).total.total, 5)
+      assert.equal(db.query({ project: key }).unallocatedTokens, 0)
+      db.put({ ...entry, cwd: '/A', samples: [entry.samples[0]], turns: [], total: 10 })
+      assert.deepEqual(db.query({ project: key }).sourceIds, [])
+      assert.deepEqual(db.storageRanking({ project: key }), [])
+    } finally {
+      db.dispose()
+    }
+  }
+})
+
+test('missing step directories fall back to the root but explicit blanks retain unknown membership', async () => {
+  const db = await createTimeline()
+  try {
+    const input = file(context(), sample(counts(7)))
+    const { entry, report } = timelineSnapshot('s', await db.analyze(input))
+    for (const [cwd, unknown] of [
+      [undefined, false],
+      [null, false],
+      ['', true],
+      ['   ', true],
+      ['/\\', true],
+      ['/A/', false]
+    ]) {
+      const updated = { ...entry, cwd: '/A', samples: [{ ...entry.samples[0], cwd }] }
+      db.put(updated)
+      const card = sessionCard({ file: input, key: 's' }, updated, report)
+      assert.equal(card.primary, '/A')
+      assert.equal(card.projectKeys.includes(UNKNOWN_PROJECT), unknown)
+      assert.equal(db.query({ project: UNKNOWN_PROJECT }).total.total, unknown ? 7 : 0)
+      assert.equal(db.query({ project: '/A' }).total.total, unknown ? 0 : 7)
+      assert.equal(usageBuckets(updated, card, catalog)[0].project, unknown ? UNKNOWN_PROJECT : '/A')
     }
   } finally {
     db.dispose()

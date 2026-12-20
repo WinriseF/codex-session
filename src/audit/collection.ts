@@ -61,18 +61,20 @@ export function sessionCard(
   const { file, key } = source
   const root = normalizeProjectKey(entry.cwd)
   let primary = root
-  const projects = new Map([[primary, 0]])
+  const projects = new Map<string, number>()
+  if (root !== UNKNOWN_PROJECT || !entry.samples.length) projects.set(root, 0)
   const models = new Set(entry.models)
   for (const step of entry.samples) {
     if (step.model) models.add(step.model)
-    if (!step.cwd || step.cwd === entry.cwd) continue
-    const project = normalizeProjectKey(step.cwd)
-    if (project === UNKNOWN_PROJECT) continue
+    const project = step.cwd == null || step.cwd === entry.cwd ? root : normalizeProjectKey(step.cwd)
+    if (project === UNKNOWN_PROJECT) {
+      projects.set(project, 0)
+      continue
+    }
     const count = (projects.get(project) ?? 0) + 1
     projects.set(project, count)
     if (root === UNKNOWN_PROJECT && count > (projects.get(primary) ?? 0)) primary = project
   }
-  if (projects.size > 1) projects.delete(UNKNOWN_PROJECT)
   return {
     key,
     sessionId: report.sessionId,

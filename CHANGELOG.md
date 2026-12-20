@@ -2,6 +2,7 @@
 
 ## 0.3.0-rc.1 · Unreleased
 
+- Keep unknown step projects selectable in mixed files while counting storage once under the primary project.
 - Match printed JSON to the script that produced it. Command stdout alone cannot supply a process handle or exit code.
 - Keep separate process identities when calls reuse an ID. Reject ambiguous results, ignore command bodies after output delimiters and keep late terminal events scoped to their original turn.
 - Diagnose conflicting response IDs, clear turn-specific defaults on a turn change and reject unsupported pricing splits. Rebuild previous timeline snapshots to pick up the optional pricingConflict flag.

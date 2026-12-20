@@ -102,10 +102,12 @@ impl File {
             if let Some(model) = point.model.as_deref().filter(|s| !s.is_empty()) {
                 models.insert(model);
             }
+            // Unknown steps are filterable, but never outvote a known
+            // project for ownership of the physical file.
+            let count = counts.entry(&point.project).or_default();
             if point.project.as_ref() == self.unknown {
                 continue;
             }
-            let count = counts.entry(&point.project).or_default();
             *count += 1;
             if self.project == self.unknown && *count > highest {
                 highest = *count;

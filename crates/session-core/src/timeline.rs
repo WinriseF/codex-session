@@ -3,7 +3,7 @@
 pub mod activity;
 pub mod calendar;
 pub mod import;
-use crate::database::{RankedFile, Storage as StorageMetrics, StorageStats, rank_files};
+use crate::database::{RankedFile, Storage as StorageMetrics, StorageStats, rank_files, sort_page};
 use crate::{Counts, Error, MAX_SAFE, checked_sum};
 use activity::Activity;
 use serde::{Deserialize, Serialize};
@@ -463,23 +463,30 @@ impl Timeline {
         offset: usize,
         limit: usize,
     ) -> Vec<RankedFile<'_>> {
+        if limit == 0 || offset >= self.files.len() {
+            return vec![];
+        }
         if !matches!(order, Order::Largest) {
-            let mut files: Vec<_> = self
+            // Iteration already follows source ID order. Keep that ordinal
+            // as the final tie break while selecting the requested page.
+            let files: Vec<_> = self
                 .files
                 .values()
                 .filter(|(_, f)| filter.file(f))
-                .map(|(_, f)| f)
+                .enumerate()
+                .map(|(i, (_, f))| (f.score(order), f.size, i, f))
                 .collect();
-            files.sort_by_cached_key(|f| std::cmp::Reverse((f.score(order), f.size)));
-            return files
-                .into_iter()
-                .skip(offset)
-                .take(limit)
-                .map(|f| RankedFile {
-                    source_id: &f.id,
-                    size_bytes: f.size,
-                })
-                .collect();
+            return sort_page(files, offset, limit, |a, b| {
+                b.0.cmp(&a.0)
+                    .then_with(|| b.1.cmp(&a.1))
+                    .then_with(|| a.2.cmp(&b.2))
+            })
+            .into_iter()
+            .map(|(_, size_bytes, _, f)| RankedFile {
+                source_id: &f.id,
+                size_bytes,
+            })
+            .collect();
         }
         rank_files(
             self.files

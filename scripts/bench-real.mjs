@@ -20,18 +20,25 @@ function load(path, n) {
 }
 // Keep the import and first global query comparable with import mode.
 // Time a fixed number of resident queries, including result decoding.
-function residentQueries(db, metrics) {
+function residentQueries(db, metrics, mode) {
+  const rankings = ['largest', 'smallest', 'newest', 'oldest', 'tokens', 'steps', 'duration'].flatMap(
+    (order) => [0, 10].map((offset) => ({ order, offset, limit: 10 }))
+  )
   const filters = [
     {},
     { minBytes: GiB },
     { project: metrics.projects[0]?.key },
     { dateFrom: metrics.daily[Math.floor(metrics.daily.length / 2)]?.key }
   ]
-  const batch = () => filters.map((filter) => db.query(filter))
+  const batch =
+    mode === 'ranking'
+      ? () => rankings.map((page) => db.storageRanking(page))
+      : () => filters.map((filter) => db.query(filter))
   batch()
   const start = performance.now()
   let results
-  for (let i = 0; i < 10; i++) results = batch()
+  const rounds = mode === 'ranking' ? 500 : 10
+  for (let i = 0; i < rounds; i++) results = batch()
   return { queryMs: performance.now() - start, results }
 }
 
@@ -41,9 +48,11 @@ async function child() {
   const { sizes, key } = JSON.parse(process.env.ROLLOUT_BENCH)
   if (hash(paths) !== key || sizes.some((n, i) => statSync(paths[i]).size < n)) throw Error('changed')
   const api = await import(pathToFileURL(resolve(dir, 'index.js')))
-  const audit = !['timeline', 'import', 'query', 'blob-import'].includes(mode)
-    ? await import(pathToFileURL(resolve(dir, 'audit/index.js')))
-    : null
+  const resident = mode === 'query' || mode === 'ranking'
+  const audit =
+    !resident && !['timeline', 'import', 'blob-import'].includes(mode)
+      ? await import(pathToFileURL(resolve(dir, 'audit/index.js')))
+      : null
   const n = Math.max(...sizes)
   const largest = paths[sizes.indexOf(n)]
   // Exercise the disk Blob path on immutable archives. Plain JSONL may
@@ -93,16 +102,16 @@ async function child() {
   } else {
     const db = await api.createTimeline()
     try {
-      if (mode === 'import' || mode === 'query' || mode === 'blob-import') {
+      if (mode === 'import' || resident || mode === 'blob-import') {
         const reports = await db.import(
           sizes.flatMap((size, i) =>
             size ? [{ sourceId: String(i), input: () => archives.get(i) ?? load(paths[i], size) }] : []
           )
         )
         value = { reports, metrics: db.query() }
-        if (mode === 'query') {
+        if (resident) {
           importMs = Math.round(performance.now() - start)
-          const measured = residentQueries(db, value.metrics)
+          const measured = residentQueries(db, value.metrics, mode)
           queryMs = Math.round(measured.queryMs)
           value.queries = measured.results
         }
@@ -157,10 +166,10 @@ function parent() {
   const defaults = ['timeline', 'detail', 'messages', 'search']
   const modes = process.env.CODEX_SESSION_BENCH_MODES?.split(',') ?? defaults
   for (const mode of modes) {
-    if (![...defaults, 'import', 'files', 'query', 'blob-import', 'blob-detail'].includes(mode))
+    if (![...defaults, 'import', 'files', 'query', 'ranking', 'blob-import', 'blob-detail'].includes(mode))
       throw Error('mode')
     const fields = ['ms', 'rss', 'heapUsed', 'external', 'arrayBuffers']
-    if (mode === 'query') fields.push('importMs')
+    if (mode === 'query' || mode === 'ranking') fields.push('importMs')
     let digest
     const results = builds.map(() => [])
     for (let i = 0; i < 5; i++) {
@@ -182,7 +191,7 @@ function parent() {
           j,
           result.ms,
           Math.round(result.rss),
-          ...(mode === 'query' ? [result.importMs] : [])
+          ...(result.importMs !== undefined ? [result.importMs] : [])
         )
       }
     }

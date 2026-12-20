@@ -2,7 +2,7 @@
 mod groups;
 use crate::{Counts, Error, MAX_SAFE, Step, Summary, checked_sum};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::{cmp::Ordering, collections::BTreeMap};
 
 const MIB: u64 = 1024 * 1024;
 const MAX_ENTRIES: usize = 10_000;
@@ -362,20 +362,30 @@ pub(crate) fn rank_files<'a>(
     if limit == 0 {
         return Vec::new();
     }
-    let mut rows: Vec<_> = files
+    let rows: Vec<_> = files
         .map(|(source_id, size_bytes)| RankedFile {
             source_id,
             size_bytes,
         })
         .collect();
-    if offset >= rows.len() {
-        return vec![];
-    }
-    let key = |a: &RankedFile, b: &RankedFile| {
+    sort_page(rows, offset, limit, |a, b| {
         b.size_bytes
             .cmp(&a.size_bytes)
             .then_with(|| a.source_id.cmp(b.source_id))
-    };
+    })
+}
+
+// Partition before sorting. Include the unique source ID in the comparison
+// so equal scores cannot move between pages when selection reorders rows.
+pub(crate) fn sort_page<T>(
+    mut rows: Vec<T>,
+    offset: usize,
+    limit: usize,
+    key: impl Fn(&T, &T) -> Ordering + Copy,
+) -> Vec<T> {
+    if limit == 0 || offset >= rows.len() {
+        return vec![];
+    }
     if offset > 0 {
         rows.select_nth_unstable_by(offset, key);
         rows.drain(..offset);

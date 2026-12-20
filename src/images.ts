@@ -83,7 +83,7 @@ export async function analyzeInlineImage(blob: Blob, image: ImageOccurrence, opt
   if (end <= start) invalid()
   limit(end - start, 2 * Math.ceil(maxInput / 3) * 4 + 128)
   limit(image.binaryBytes, maxInput)
-  const url = new TextDecoder().decode(await readRange(blob, image)).replaceAll('\\/', '/')
+  const url = new TextDecoder().decode(await readRange(blob, image, options.signal)).replaceAll('\\/', '/')
   check(options.signal)
   const comma = url.indexOf(',')
   if (

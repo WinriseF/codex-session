@@ -2,7 +2,7 @@
 import { auditEngine } from './core.js'
 import { SessionError, type Input } from '../types.js'
 import { limit } from '../wasm.js'
-import { readRange, sliceOf } from '../input.js'
+import { readBytes, sliceOf } from '../input.js'
 import { decodeExecSource } from './projection.js'
 import { visitJsonlFile } from './jsonl-reader.js'
 import type { TraceEvent } from './types.js'
@@ -57,19 +57,26 @@ function bounded(text: string) {
   return text.slice(0, end) + '\n… 内容过长，已截断'
 }
 
-export async function inspectTrace(file: File, event: TraceEvent) {
+export function inspectTrace(file: File, event: TraceEvent) {
+  return inspectRecord(file, event)
+}
+
+/** @internal */
+export async function inspectRecord(file: File, event: TraceEvent, signal?: AbortSignal) {
+  signal?.throwIfAborted()
   const reader = auditEngine()
   let input = event.resolvedInput === undefined ? '' : bounded(display(event.resolvedInput))
   reader.audit({ records: { inspect: event.refs.map((r) => r.line) } })
   for (const ref of event.refs) {
-    if (event.kind === 'compact' && ref.byteEnd - ref.byteStart > FIELD_LIMIT) {
+    const part = sliceOf(file, ref)
+    if (event.kind === 'compact' && part.size > FIELD_LIMIT) {
       reader.record(
         'inspectPrefix',
-        await readRange(sliceOf(file, ref), { byteStart: 0, byteEnd: FIELD_LIMIT })
+        await readBytes(sliceOf(part, { byteStart: 0, byteEnd: FIELD_LIMIT }), signal)
       )
       continue
     }
-    const candidate = reader.record<string | undefined>('inspect', await readRange(file, ref))
+    const candidate = reader.record<string | undefined>('inspect', await readBytes(part, signal))
     if (!input && candidate) {
       const parent = event.tool?.parentCallId
       const child = parent

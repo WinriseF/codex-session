@@ -193,3 +193,23 @@ test('cancelling a pending query releases only its wait on the shared trace inde
     reader.dispose()
   }
 })
+
+test('immediate cancellation observes later failures of a shared index and permits retry', async (t) => {
+  const file = new File([row], 'trace.jsonl')
+  const stream = new ReadableStream({
+    start(controller) {
+      controller.error(new Error('provider failed'))
+    }
+  })
+  file.stream = () => stream
+  const reader = createTraceReader(file)
+  t.after(() => reader.dispose())
+  const ctrl = new AbortController()
+  const search = reader.search('first', ctrl.signal)
+  ctrl.abort()
+  await assert.rejects(search, { name: 'AbortError' })
+  await tick()
+  assert.equal(stream.locked, false)
+  delete file.stream
+  assert.deepEqual(await reader.search('retry'), [])
+})

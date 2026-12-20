@@ -2,7 +2,7 @@
 import { visitJsonlFile } from '../jsonl-reader.js'
 import { defaults, dropRules } from './rules.js'
 import { auditEngine } from '../core.js'
-import { readBytes, readRange, sliceOf } from '../../input.js'
+import { readBytes, sliceOf } from '../../input.js'
 import type { CachedEdit, Edits } from './export.js'
 import { estimateApiCost, type PriceCatalog } from '../api-cost.js'
 import type { SourceRef, SessionParseResult, SessionCompressionRecord as Entry } from '../types.js'
@@ -15,8 +15,8 @@ async function sameBytes(left: Blob, right: Blob, signal?: AbortSignal) {
   for (let start = 0; start < left.size; start += page) {
     signal?.throwIfAborted()
     const range = { byteStart: start, byteEnd: Math.min(start + page, left.size) }
-    const l = left.size <= page ? await readBytes(left) : await readRange(left, range)
-    const r = right.size <= page ? await readBytes(right) : await readRange(right, range)
+    const l = await readBytes(left.size <= page ? left : sliceOf(left, range), signal)
+    const r = await readBytes(right.size <= page ? right : sliceOf(right, range), signal)
     for (let j = 0; j < l.length; j++) if (l[j] !== r[j]) return false
   }
   return true
@@ -47,7 +47,7 @@ export async function compareAudit(
     return [a.length, b.length, i === a.length && i === b.length ? null : i]
   }
   const text = async (file: File, ref: SourceRef) =>
-    reader.record<string>('message', await readRange(file, ref))
+    reader.record<string>('message', await readBytes(sliceOf(file, ref), signal))
   const messages = await bodies(
     (r) => r.trajectory.filter((e) => e.kind === 'user' || e.kind === 'assistant'),
     async (a, b) =>
@@ -139,6 +139,7 @@ export async function compareMedia(
   signal: AbortSignal,
   output?: File
 ) {
+  signal.throwIfAborted()
   const actual = output && (await outputMedia(output, rows, edits, signal))
   let before = 0,
     after = 0
@@ -163,11 +164,11 @@ export async function compareMedia(
     reader.audit({
       records: { options: { rules: edits.plan.get(row.sequence), keep: edits.keep.get(row.sequence) } }
     })
-    reader.record('retained', await readRange(source, row.ref))
+    reader.record('retained', await readBytes(sliceOf(source, row.ref), signal))
     signal.throwIfAborted()
     const count = reader.record<number | null>(
       'compareMedia',
-      body ? await readBytes(body) : new Uint8Array()
+      body ? await readBytes(body, signal) : new Uint8Array()
     )
     signal.throwIfAborted()
     if (count === null) throw new Error('第 ' + row.line + ' 行的附件与保留计划不一致，已停止导出')

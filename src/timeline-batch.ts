@@ -67,7 +67,7 @@ function fileStream(blob: Blob, signal: AbortSignal) {
         check(signal)
         const end = Math.min(offset + 512 * 1024, blob.size)
         if (end > offset) {
-          const data = await readRange(blob, { byteStart: offset, byteEnd: end })
+          const data = await readRange(blob, { byteStart: offset, byteEnd: end }, signal)
           check(signal)
           controller.enqueue(data)
           offset = end

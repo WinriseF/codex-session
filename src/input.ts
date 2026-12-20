@@ -3,15 +3,21 @@ import { decode, describe, zstdPages } from './compression.js'
 import { SessionError, type Input, type RawInput } from './types.js'
 
 // Stop waiting even when a producer stalls. A shared operation may outlive this caller.
-export function waitFor<T>(read: () => Promise<T>, signal: AbortSignal): Promise<T> {
+export function waitFor<T>(read: Promise<T> | (() => Promise<T>), signal: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
     const stop = () => reject(signal.reason)
-    if (signal.aborted) return stop()
-    signal.addEventListener('abort', stop, { once: true })
-    Promise.resolve()
-      .then(read)
-      .then(resolve, reject)
-      .finally(() => signal.removeEventListener('abort', stop))
+    if (signal.aborted) stop()
+    else signal.addEventListener('abort', stop, { once: true })
+    // Always observe a shared promise, even when this caller already left.
+    // A lazy read can still be skipped before it touches the provider.
+    const pending =
+      typeof read === 'function'
+        ? Promise.resolve().then(() => {
+            signal.throwIfAborted()
+            return read()
+          })
+        : read
+    pending.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop))
   })
 }
 
@@ -55,16 +61,28 @@ export function sliceOf(blob: Blob, range: ByteRange) {
   }
 }
 
-export async function readRange(blob: Blob, range: ByteRange) {
-  return readBytes(sliceOf(blob, range))
+export async function readRange(blob: Blob, range: ByteRange, signal?: AbortSignal) {
+  check(signal)
+  try {
+    return await readBytes(sliceOf(blob, range), signal)
+  } catch (error) {
+    // The SDK range APIs use SessionError, while the editor uses the
+    // caller's AbortSignal reason for reads of individual Blob parts.
+    check(signal)
+    throw error
+  }
 }
 
-export async function readBytes(part: Blob) {
+export async function readBytes(part: Blob, signal?: AbortSignal) {
   try {
-    const bytes = new Uint8Array(await part.arrayBuffer())
+    // Blob.arrayBuffer has no cancellation hook. Stop waiting for late bytes.
+    const buffer = await (signal ? waitFor(() => part.arrayBuffer(), signal) : part.arrayBuffer())
+    signal?.throwIfAborted()
+    const bytes = new Uint8Array(buffer)
     if (bytes.byteLength !== part.size) throw new SessionError('INPUT_READ')
     return bytes
   } catch (error) {
+    signal?.throwIfAborted()
     throw inputError(error)
   }
 }

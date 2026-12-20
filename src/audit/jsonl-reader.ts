@@ -1,7 +1,7 @@
 import type { ArchivePageRow } from '../contracts.js'
 import { SessionError, type Input } from '../types.js'
 import { auditEngine } from './core.js'
-import { createScheduler, pump } from '../input.js'
+import { check, createScheduler, pump } from '../input.js'
 export type Progress = (value: { bytesRead: number; records: number; diagnostics: number }) => void
 
 // Same immutable File: no second read. Cloned scans and reopened Files
@@ -63,6 +63,7 @@ export async function visitJsonlFile(
     throw new SessionError('WASM_RUNTIME')
   feed()
   notify(scheduler.bytesRead)
+  check(signal)
   return {
     diagnosticCount,
     sourceFingerprint: visit && file instanceof File ? remember(file, reader) : undefined

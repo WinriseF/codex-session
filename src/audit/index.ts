@@ -28,7 +28,13 @@ export * from './source-reader.js'
 export * from './usage.js'
 export * from './patch-analysis.js'
 export * from './command-semantics.js'
-export * from './trajectory-reader.js'
+export {
+  createTraceIndex,
+  inspectTrace,
+  searchTrace,
+  type Inspection,
+  type TraceIndex
+} from './trajectory-reader.js'
 export * from './session-compression.js'
 export * from './archive/rules.js'
 export * from './archive/export.js'

@@ -4,7 +4,7 @@ import { SessionError } from '../types.js'
 import { auditTask } from './core.js'
 import { describe } from '../compression.js'
 import { selectPages } from './projection.js'
-import { searchTrace, inspectTrace, createTraceIndex, type TraceIndex } from './trajectory-reader.js'
+import { searchTrace, inspectRecord, createTraceIndex, type TraceIndex } from './trajectory-reader.js'
 
 // Bound the number of simultaneous Blob slices, including for multi-GiB logs.
 export async function* commandInput(file: File, refs: SourceRef[]) {
@@ -63,9 +63,9 @@ export async function searchCompressed(
 
 export async function inspectEvent(file: File, event: TraceEvent, signal?: AbortSignal) {
   signal?.throwIfAborted()
-  if (describe(file).compression === 'none') return inspectTrace(file, event)
+  if (describe(file).compression === 'none') return inspectRecord(file, event, signal)
   const extracted = await extractEvent(decodeInput(file, { signal }), event)
-  return inspectTrace(extracted.file, extracted.event)
+  return inspectRecord(extracted.file, extracted.event, signal)
 }
 
 export async function exportCommands(file: File, refs: SourceRef[], signal?: AbortSignal) {
@@ -93,8 +93,7 @@ export function createTraceReader(file: File, options: { maxBytes?: number } = {
         return undefined
       })
       // The index belongs to the reader. Abandon only this caller's wait.
-      const pending = index
-      const resident = await (cancel ? waitFor(() => pending, signal) : pending)
+      const resident = await (cancel ? waitFor(index, signal) : index)
       signal.throwIfAborted()
       if (!resident) return searchTrace(file, query, signal)
       const lines: number[] = []

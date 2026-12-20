@@ -280,10 +280,14 @@ export async function* indexedRecords(
           base = start
         if (byteStart < base || byteEnd > base + bytes.length) {
           base = byteStart
-          bytes = await readRange(blob, {
-            byteStart,
-            byteEnd: Math.min(blob.size, Math.max(byteEnd, base + 1024 ** 2))
-          })
+          bytes = await readRange(
+            blob,
+            {
+              byteStart,
+              byteEnd: Math.min(blob.size, Math.max(byteEnd, base + 1024 ** 2))
+            },
+            options.signal
+          )
           check(signal)
           if (bytes.length <= 1024 ** 2) {
             start = base

@@ -1,7 +1,7 @@
 import type { ArchiveExport, ArchiveProblem, ArchiveOperation } from '../../contracts.js'
 // Adapted from the MIT reference. See vendor/README.md.
 import { SessionError } from '../../types.js'
-import { readRange, sliceOf } from '../../input.js'
+import { readBytes, readRange, sliceOf } from '../../input.js'
 import { assertSource } from '../jsonl-reader.js'
 import type {
   SessionCompressionScan,
@@ -59,7 +59,9 @@ export async function prepare(
   const options = { ...edits.options }
   const first = scan.rows[0]
   const prefix =
-    first && first.ref.byteStart >= 3 ? await readRange(file, { byteStart: 0, byteEnd: 3 }) : undefined
+    first && first.ref.byteStart >= 3
+      ? await readBytes(sliceOf(file, { byteStart: 0, byteEnd: 3 }), signal)
+      : undefined
   const bom = prefix?.[0] === 0xef && prefix[1] === 0xbb && prefix[2] === 0xbf
   const run = auditEngine().audit
   run({
@@ -119,6 +121,7 @@ export async function prepare(
   }
   const blob = manifest ? new Blob(slices, { type: 'application/x-ndjson;charset=utf-8' }) : file
   if (blob.size !== report.outputBytes) throw new SessionError('SOURCE_MISMATCH')
+  signal?.throwIfAborted()
   cache.clear()
   for (const [seq, edit] of staged) cache.set(seq, edit)
   sources.set(cache, file)
@@ -133,7 +136,7 @@ export async function conversation(file: File, events: TraceEvent[], signal?: Ab
     signal?.throwIfAborted()
     if (event.kind !== 'assistant' && event.kind !== 'user') continue
     const ref = event.refs[0]
-    const text = reader.record<string>('markdown', await readRange(file, ref))
+    const text = reader.record<string>('markdown', await readBytes(sliceOf(file, ref), signal))
     if (event.turn !== turn) {
       turn = event.turn
       parts.push('\n## Turn ' + turn + '\n')

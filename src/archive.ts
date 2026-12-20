@@ -118,6 +118,7 @@ export async function createArchive(inputs: readonly ArchiveSource[], options: O
     const ranges = await scan<[number, number][]>(blob, 'archive')
     for (const [from, to] of ranges) parts.push(sliceOf(blob, { byteStart: from, byteEnd: to }))
   }
+  check(options.signal)
   const { prefix, ...stats } = archive<Native.MediaPackage>('finish')
   const blob = new Blob([prefix, ...parts], { type: 'application/octet-stream' })
   return { ...stats, blob, archiveBytes: blob.size }
@@ -133,12 +134,14 @@ export async function restoreArchive(
   if (options.signal) check(options.signal)
   const headerSize = MAGIC.length + 8 + 64
   if (archive.size < headerSize) invalid()
-  const header = new TextDecoder().decode(await readRange(archive, { byteStart: 0, byteEnd: headerSize }))
+  const header = new TextDecoder().decode(
+    await readRange(archive, { byteStart: 0, byteEnd: headerSize }, options.signal)
+  )
   if (!header.startsWith(MAGIC) || !/^[0-9a-f]{72}$/.test(header.slice(MAGIC.length))) invalid()
   const size = Number.parseInt(header.slice(MAGIC.length, MAGIC.length + 8), 16)
   if (size > MAX_MANIFEST || size + headerSize > archive.size) invalid()
   const payloadStart = headerSize + size
-  const data = await readRange(archive, { byteStart: headerSize, byteEnd: payloadStart })
+  const data = await readRange(archive, { byteStart: headerSize, byteEnd: payloadStart }, options.signal)
   let raw: string
   try {
     raw = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data)

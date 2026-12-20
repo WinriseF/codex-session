@@ -67,7 +67,7 @@ export async function rewriteRecord(
         )
       )
   }
-  const bytes = await readBytes(source)
+  const bytes = await readBytes(source, signal)
   signal?.throwIfAborted()
   const reader = engine(bytes.length)
   reader.audit(settings)

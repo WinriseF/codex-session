@@ -107,6 +107,8 @@ impl Journal {
                 Body::Invalid(_) => continue,
                 Body::Boundary(k) => *k,
                 Body::Error(_) => Kind::Error,
+                // A notification has no response mirror and cannot own a model step.
+                Body::AsyncMessage(_) => Kind::Message,
                 Body::Message(msg) => {
                     mirror = msg.mirror;
                     if !mirror || !msg.preview.is_empty() || msg.attachments != 0 {
@@ -232,6 +234,10 @@ impl Journal {
                         } else {
                             text.clone()
                         }
+                    }
+                    Body::AsyncMessage(text) => {
+                        kind = "assistant";
+                        text.clone()
                     }
                     Body::Message(msg) => {
                         kind = message_kind(msg);

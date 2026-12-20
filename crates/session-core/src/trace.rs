@@ -97,9 +97,11 @@ impl State {
         let p = row.payload();
         let loc = row.location;
         let kind = (row.kind.as_deref(), p["type"].as_str());
-        let file_change = kind == (Some("event_msg"), Some("item_completed"))
-            && p["item"]["type"] == "FileChange";
+        let completion = row.completion();
+        let file_change = completion == Some(crate::reader::Completion::FileChange);
+        let notification = completion == Some(crate::reader::Completion::AsyncMessage);
         if p["_truncated"] == true
+            || (notification && p["item"]["content"]["_truncated"] == true)
             || (file_change && p["item"]["changes"]["_truncated"] == true)
             || [
                 "content",
@@ -116,6 +118,7 @@ impl State {
             self.report.truncated_records += 1;
         }
         let message = match kind {
+            _ if notification => Some(("assistant", &p["item"]["content"]["text"])),
             (Some("event_msg"), Some("user_message")) => Some(("user", &p["message"])),
             (Some("event_msg"), Some("agent_message")) => Some(("assistant", &p["message"])),
             (Some("response_item"), Some("message")) => match p["role"].as_str() {
@@ -148,7 +151,13 @@ impl State {
             return Ok(());
         } else if file_change || kind == (Some("event_msg"), Some("patch_apply_end")) {
             let event = if file_change { &p["item"] } else { p };
-            if (file_change && event["status"] != "completed") || outcome(event) != Some(true) {
+            // A command exit code alone is not a patch outcome.
+            let terminal = if file_change {
+                event["status"] == "completed"
+            } else {
+                event.get("success").is_some() || event.get("status").is_some()
+            };
+            if !terminal || outcome(event) != Some(true) {
                 return Ok(());
             }
             if let Some(paths) = event["changes"]["changes"].as_object() {

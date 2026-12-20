@@ -207,7 +207,7 @@ impl Planner {
             }
         } else if matches!(
             r.kind,
-            Kind::Context | Kind::Compact | Kind::Abort | Kind::Error
+            Kind::Context | Kind::Compact | Kind::Abort | Kind::Error | Kind::Message
         ) {
             nodes.push(node())
         }

@@ -662,6 +662,15 @@ pub fn analyze(facts: Vec<Fact>, markers: Vec<Marker>) -> Result<Graph, Error> {
 
 /// Borrow the source pages until the last pending result has been resolved.
 pub fn analyze_pages(pages: &[Vec<Fact>], markers: Vec<Marker>) -> Result<Graph, Error> {
+    link_pages(pages, markers, |_| {})
+}
+
+// Apply supplemental evidence before deriving read statuses, counts and diagnostics.
+fn link_pages(
+    pages: &[Vec<Fact>],
+    markers: Vec<Marker>,
+    supplement: impl FnOnce(&mut Graph),
+) -> Result<Graph, Error> {
     let mut markers = markers.into_iter().peekable();
     let mut segments = HashMap::<Option<Id>, Segment>::new();
     let mut state = State::default();
@@ -774,6 +783,7 @@ pub fn analyze_pages(pages: &[Vec<Fact>], markers: Vec<Marker>) -> Result<Graph,
             }
         }
     }
+    supplement(&mut state.graph);
     let mut graph = state.finish();
     let summary = graph
         .diagnostics

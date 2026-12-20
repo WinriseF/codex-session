@@ -154,13 +154,17 @@ impl Projection {
                 {
                     parent.fields.change(path, op)
                 }
-            } else if parent.scope == Scope::Blocks {
+            } else if matches!(parent.scope, Scope::Blocks | Scope::AgentBlocks) {
                 // Result headers and process handles can be in separate blocks.
-                let visible = self.selection != Selection::Trace
-                    || matches!(
-                        value["type"].as_str(),
-                        None | Some("text" | "input_text" | "output_text")
-                    );
+                let visible = if parent.scope == Scope::AgentBlocks {
+                    value["type"].as_str() == Some("Text")
+                } else {
+                    self.selection != Selection::Trace
+                        || matches!(
+                            value["type"].as_str(),
+                            None | Some("text" | "input_text" | "output_text")
+                        )
+                };
                 let text = value["text"].as_str().or(value.as_str());
                 if self.selection == Selection::Timeline {
                     use BlockStage::*;
@@ -498,11 +502,13 @@ impl Projection {
                     {
                         *stop = end - input.len() as u64 - 1;
                     }
-                    self.accept(if f.array && f.scope != Scope::Blocks {
-                        FieldValue::Scalar(serde_json::Value::Array(Vec::new()))
-                    } else {
-                        FieldValue::Object(f.fields)
-                    });
+                    self.accept(
+                        if f.array && !matches!(f.scope, Scope::Blocks | Scope::AgentBlocks) {
+                            FieldValue::Scalar(serde_json::Value::Array(Vec::new()))
+                        } else {
+                            FieldValue::Object(f.fields)
+                        },
+                    );
                 }
                 (AfterValue, b',') => {
                     let f = frame.ok_or(Syntax)?;
@@ -539,6 +545,12 @@ impl Projection {
                                 )
                         }) {
                             Scope::Blocks
+                        } else if self.selection == Selection::Trace
+                            && frame
+                                .as_ref()
+                                .is_some_and(|f| f.scope == Scope::Item && f.key == Some("content"))
+                        {
+                            Scope::AgentBlocks
                         } else {
                             Scope::Skip
                         }

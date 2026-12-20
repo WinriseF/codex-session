@@ -16,6 +16,11 @@ const TRUNCATED: &str = "\n… 内容过长，已截断";
 
 pub fn message(source: &str) -> Result<String, Error> {
     let doc = Value::parse(source).ok_or(Error::Limit)?;
+    if doc["type"].text() == Some("event_msg")
+        && let Some(text) = doc["payload"].async_text()
+    {
+        return Ok(text);
+    }
     let key = if doc["type"].text() == Some("response_item") {
         "content"
     } else {
@@ -54,6 +59,11 @@ fn body<'a>(doc: &'a Value<'_>) -> Option<Field<'a>> {
     let p = &doc["payload"];
     let root = doc["type"].text().unwrap_or_default();
     let kind = p["type"].text().unwrap_or_default();
+    if root == "event_msg"
+        && let Some(text) = p.async_text()
+    {
+        return Some(Field::Message(Cow::Owned(text)));
+    }
     if root == "response_item" && kind == "message" {
         return Some(Field::Message(p["content"].extract()));
     }

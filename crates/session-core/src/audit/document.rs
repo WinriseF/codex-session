@@ -144,6 +144,33 @@ impl<'s> Value<'s> {
         Value::parse(text).filter(|v| matches!(v, Value::Object(_)))
     }
 
+    pub(crate) fn completion(&self) -> Option<crate::reader::Completion> {
+        if self["type"].text() != Some("item_completed") {
+            return None;
+        }
+        let item = &self["item"];
+        crate::reader::Completion::classify(item["type"].text(), item["delivery"].text())
+    }
+
+    /// Keep question metadata, tool arguments and other block types out of the message.
+    pub(crate) fn async_text(&self) -> Option<String> {
+        if self.completion() != Some(crate::reader::Completion::AsyncMessage) {
+            return None;
+        }
+        let mut text = String::new();
+        for block in self["item"]["content"].array()? {
+            if block["type"].text() == Some("Text")
+                && let Some(s) = block["text"].text()
+            {
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str(s);
+            }
+        }
+        (!text.is_empty()).then_some(text)
+    }
+
     pub fn extract(&self) -> Cow<'_, str> {
         self.extract_at(0)
     }

@@ -43,6 +43,11 @@ pub(super) fn kind(root: &str, p: &Value<'_>) -> &'static str {
         ) => "tool-call",
         ("event_msg", "user_message") => "user",
         ("event_msg", "agent_message") => "assistant",
+        ("event_msg", "item_completed")
+            if p.completion() == Some(crate::reader::Completion::AsyncMessage) =>
+        {
+            "assistant"
+        }
         ("token_usage_record", _) | ("event_msg", "token_count") => "token",
         ("turn_context" | "world_state", _) | (_, "thread_settings_applied") => "context",
         ("session_meta", _) => "metadata",
@@ -211,6 +216,9 @@ fn fallback(s: String, other: &str) -> String {
 pub(super) fn detail(kind: &str, p: &Value<'_>, settings: &Options) -> String {
     match kind {
         "user" | "assistant" | "system" | "developer" => {
+            if let Some(text) = p.async_text() {
+                return short(&text);
+            }
             fallback(short(&display(p["content"].or(&p["message"]))), "空消息")
         }
         "reasoning" => {

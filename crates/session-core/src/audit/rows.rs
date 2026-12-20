@@ -23,7 +23,9 @@ fn searchable(row: &Record) -> bool {
             sub == "message" || sub.ends_with("_call") || sub.ends_with("_output")
         }
         Some("event_msg") => {
-            matches!(sub, "user_message" | "agent_message" | "error") || sub.ends_with("_end")
+            row.completion() == Some(crate::reader::Completion::AsyncMessage)
+                || matches!(sub, "user_message" | "agent_message" | "error")
+                || sub.ends_with("_end")
         }
         _ => false,
     }

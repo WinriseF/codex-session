@@ -19,6 +19,7 @@ pub(super) enum Scope {
     Payload,
     Item,
     ItemDuration,
+    McpResult,
     Git,
     Thread,
     Info,
@@ -26,6 +27,7 @@ pub(super) enum Scope {
     Tool,
     Timing,
     Blocks,
+    AgentBlocks,
     Changes,
     Change,
     Origin,
@@ -47,15 +49,38 @@ impl Scope {
             Self::Item if matches!(selection, Selection::Inspect | Selection::Combined) => {
                 keys!("type" | "status" | "exit_code" | "duration")
             }
+            Self::McpResult => keys!("isError" | "is_error"),
             Self::ItemDuration => keys!("secs" | "nanos"),
             Self::Item if selection == Selection::Timeline => {
-                keys!("type" | "status" | "id" | "exit_code" | "source" | "process_id")
+                keys!(
+                    "type"
+                        | "status"
+                        | "id"
+                        | "exit_code"
+                        | "source"
+                        | "process_id"
+                        | "delivery"
+                        | "server"
+                        | "tool"
+                        | "error"
+                        | "result"
+                )
             }
             Self::Item if selection == Selection::Trace => {
-                keys!("type" | "status" | "changes" | "success" | "is_error" | "exit_code")
+                keys!(
+                    "type"
+                        | "delivery"
+                        | "content"
+                        | "status"
+                        | "changes"
+                        | "success"
+                        | "is_error"
+                        | "exit_code"
+                )
             }
-            Self::Item | Self::Change => keys!("type"),
-            Self::Blocks | Self::Changes => None,
+            Self::Item => keys!("type" | "delivery"),
+            Self::Change => keys!("type"),
+            Self::Blocks | Self::AgentBlocks | Self::Changes => None,
             Self::Payload if selection == Selection::Trace => keys!(
                 "type"
                     | "role"
@@ -107,7 +132,10 @@ impl Scope {
                     | "result"
                     | "data"
             ),
-            Self::Payload if matches!(selection, Selection::Compaction | Selection::Headers) => {
+            Self::Payload if selection == Selection::Headers => {
+                keys!("type" | "role" | "replacement_history" | "item")
+            }
+            Self::Payload if selection == Selection::Compaction => {
                 keys!("type" | "role" | "replacement_history")
             }
             Self::Payload => match key {
@@ -197,11 +225,12 @@ impl Scope {
                 Self::Payload,
                 "input" | "arguments" | "params" | "duration" | "output" | "result",
             )
-            | (Self::Blocks, _) => Self::Tool,
+            | (Self::Blocks | Self::AgentBlocks, _) => Self::Tool,
             (Self::Tool, "output" | "result" | "data") => Self::Timing,
             (Self::Payload | Self::Item, "changes") => Self::Changes,
             (Self::Changes, _) => Self::Change,
             (Self::Payload, "item") => Self::Item,
+            (Self::Item, "result") => Self::McpResult,
             (Self::Item, "duration") => Self::ItemDuration,
             (Self::Payload, "git") => Self::Git,
             (Self::Payload, "thread_source") => Self::Thread,

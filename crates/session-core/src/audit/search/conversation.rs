@@ -12,11 +12,23 @@ pub struct Visible {
     role: &'static str,
     text: String,
     mirror: bool,
+    #[serde(skip)]
+    standalone: bool,
 }
 
 pub fn visible(source: &str) -> Result<Option<Visible>, Error> {
     let doc = Value::parse(source).ok_or(Error::Limit)?;
     let p = &doc["payload"];
+    if doc["type"].text() == Some("event_msg")
+        && let Some(text) = p.async_text()
+    {
+        return Ok(Some(Visible {
+            role: "assistant",
+            text,
+            mirror: false,
+            standalone: true,
+        }));
+    }
     let (role, body, mirror) = match (doc["type"].text(), p["type"].text()) {
         (Some("event_msg"), Some("user_message")) => ("user", &p["message"], true),
         (Some("event_msg"), Some("agent_message")) => ("assistant", &p["message"], true),
@@ -54,7 +66,12 @@ pub fn visible(source: &str) -> Result<Option<Visible>, Error> {
     } else {
         return Ok(None);
     };
-    Ok((!text.is_empty()).then_some(Visible { role, text, mirror }))
+    Ok((!text.is_empty()).then_some(Visible {
+        role,
+        text,
+        mirror,
+        standalone: false,
+    }))
 }
 
 #[cfg_attr(
@@ -96,7 +113,7 @@ fn append(page: &mut Page, previous: &mut Option<Visible>, line: u64, text: Opti
         page.skipped += 1;
         return;
     };
-    if !body.contains("message") && !body.contains("\\u") {
+    if !body.contains("message") && !body.contains("AgentMessage") && !body.contains("\\u") {
         return;
     }
     let item = match visible(body) {
@@ -108,7 +125,11 @@ fn append(page: &mut Page, previous: &mut Option<Visible>, line: u64, text: Opti
         }
     };
     if previous.as_ref().is_some_and(|prior| {
-        prior.mirror != item.mirror && prior.role == item.role && prior.text == item.text
+        !item.standalone
+            && !prior.standalone
+            && prior.mirror != item.mirror
+            && prior.role == item.role
+            && prior.text == item.text
     }) {
         *previous = None;
         return;

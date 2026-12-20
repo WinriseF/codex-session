@@ -1,6 +1,7 @@
 //! One detail journal per input. Metadata and counter context come from
 //! validated headers. Only records needing a display body are projected.
 mod graph;
+mod mcp;
 pub(crate) mod project;
 mod render;
 mod steps;
@@ -121,6 +122,7 @@ enum Body {
     Boundary(Kind),
     Counters { response: bool, window: Option<f64> },
     Message(Message),
+    AsyncMessage(String),
     Error(String),
     Call(Box<Descriptor>),
     End(Box<Descriptor>, Status),
@@ -167,6 +169,7 @@ pub struct Journal {
     coverage: Coverage,
     limit: usize,
     files: Collector,
+    mcp: mcp::Evidence,
 }
 
 #[derive(Default)]
@@ -206,11 +209,11 @@ impl Journal {
             }
             let kind = h["kind"].as_str().unwrap_or_default();
             let sub = h["sub"].as_str().unwrap_or_default();
-            let file_change = h["fields"]["file_change"] == true;
+            let selected_item = h["fields"]["selected_item"] == true;
             let skip = matches!(
                 (kind, sub),
                 ("compacted" | "world_state", _) | ("response_item", "reasoning")
-            ) || (kind == "event_msg" && sub == "item_completed" && !file_change);
+            ) || (kind == "event_msg" && sub == "item_completed" && !selected_item);
             if !skip
                 && !h["kind"].is_null()
                 && source["byteEnd"]
@@ -238,11 +241,14 @@ impl Journal {
                     response: false,
                     window: fields["info"]["model_context_window"].as_f64(),
                 },
-                ("event_msg", "item_completed") if file_change => {
+                ("event_msg", "item_completed") if selected_item => {
                     body = true;
-                    Body::FileChange
+                    Body::Other
                 }
                 ("event_msg", "item_completed") => {
+                    if let Some(item) = fields.get("mcp") {
+                        self.mcp.outcome(seq as Row, &fields["turn_id"], item);
+                    }
                     text(&fields["ended_session"]).map_or(Body::Other, Body::ProcessEnd)
                 }
                 ("event_msg", "task_started") => Body::Boundary(Kind::Start),
@@ -305,12 +311,17 @@ impl Journal {
         let kind = doc["type"].text().unwrap_or_default();
         let event = kind == "event_msg";
         row.timestamp = doc["timestamp"].text().map(Rc::from);
-        // This is the patch outcome, not another invocation of the tool.
-        if matches!(row.body, Body::FileChange) {
-            let item = &p["item"];
-            if event && sub == "item_completed" && item["type"].text() == Some("FileChange") {
-                self.files
-                    .patch(seq, item, row.timestamp.clone(), !self.outputs.selection);
+        if event && sub == "item_completed" {
+            if p.completion() == Some(crate::reader::Completion::FileChange) {
+                self.files.patch(
+                    seq,
+                    &p["item"],
+                    row.timestamp.clone(),
+                    !self.outputs.selection,
+                );
+                row.body = Body::FileChange;
+            } else if let Some(text) = p.async_text() {
+                row.body = Body::AsyncMessage(project::preview(&text));
             }
             return Ok(None);
         }
@@ -382,6 +393,9 @@ impl Journal {
                     preview.then_some(input.or(&p["action"])),
                     Target::document(name, input),
                 );
+                if sub == "function_call" && p["call_id"].text().is_some_and(|id| !id.is_empty()) {
+                    self.mcp.call(seq, p["namespace"].text());
+                }
                 desc.synthetic = synthetic;
                 let exec = sub == "custom_tool_call" && name.eq_ignore_ascii_case("exec");
                 if exec && let Some(script) = input.text() {

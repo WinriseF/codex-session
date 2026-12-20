@@ -51,7 +51,35 @@ pub struct Record {
     payload: OnceLock<Value>,
 }
 
+/// Completed items that carry independent evidence in paginated history.
+/// Ordinary agent messages also have a response row and must not be replayed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Completion {
+    FileChange,
+    AsyncMessage,
+}
+
+impl Completion {
+    pub(crate) fn classify(item: Option<&str>, delivery: Option<&str>) -> Option<Self> {
+        match (item, delivery) {
+            (Some("FileChange"), _) => Some(Self::FileChange),
+            (Some("AgentMessage"), Some("async")) => Some(Self::AsyncMessage),
+            _ => None,
+        }
+    }
+}
+
 impl Record {
+    pub(crate) fn completion(&self) -> Option<Completion> {
+        if self.kind.as_deref() != Some("event_msg")
+            || self.payload_type() != Some("item_completed")
+        {
+            return None;
+        }
+        let item = &self.fields["item"];
+        Completion::classify(item["type"].as_str(), item["delivery"].as_str())
+    }
+
     pub(crate) fn projected(
         location: Location,
         kind: String,

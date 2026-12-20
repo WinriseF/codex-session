@@ -7,7 +7,7 @@ use crate::{
     audit::{
         handles::Target,
         results::Identifiers,
-        tools::{Call, Fact, Graph, Handle, Id, Kind, Marker, Role, Row, Status, analyze},
+        tools::{Call, Fact, Graph, Handle, Id, Kind, Marker, Role, Row, Status, link_pages},
     },
 };
 use indexmap::IndexSet;
@@ -263,6 +263,6 @@ impl Journal {
             }
         }
         drop(names);
-        analyze(facts, markers)
+        link_pages(&[facts], markers, |graph| self.mcp.apply(&self.rows, graph))
     }
 }

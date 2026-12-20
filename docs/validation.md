@@ -6,6 +6,31 @@
 
 [15 项计算职责](migration.md)按功能列出对应测试。下表 A01–A14 是跨功能的边界用例。安装包测试还在浏览器 Worker 中以同一份合成样本核对单文件活动、筛选比率、重复搜索分页接口、精简候选及跨文件图片复用。搜索索引的跨页、取消和释放由 audit.test.mjs 单独验证。
 
+## 候选版验收记录
+
+`0.3.0-rc.1` 于 2026-12-20 在 Node.js 24.22.1、npm 11.19.1、Rust 1.99.1 和 Chrome 159.0.8154.110 上验收。候选版使用 `next` 渠道。安装命令和升级注意事项见[迁移说明](migration.md#从稳定版升级)。
+
+| 验收范围 | 本地结果 |
+| --- | --- |
+| 标量与 SIMD128 | 两次 `npm run verify` 各通过 415 项 JS 测试，覆盖超过 4 GiB 的流、取消、失败重试和离线安装 |
+| Rust 全特性 | Debug、Release 各通过 108 项测试，包含文档示例。Clippy 和格式检查通过 |
+| 语法及安装包 | 120 个 Shell 语法样本通过对照。安装包包含 114 个文件，含 95 个 dist 文件。已检查文档链接、10 个 Node 示例、Chrome 页面和模块 Worker |
+| 额外合成验收 | 在离线安装的包上核对 960 组筛选、6,720 次排序及分页、654 个逐字节追加快照和 7 处归档字节篡改，另测替换、取消与重试。这些检查独立于常规 JS 测试 |
+
+### 公开入口统计
+
+| 入口 | 运行时导出 | 类型检查项 |
+| --- | ---: | ---: |
+| 根入口 | 15 | 64 |
+| `/audit` | 60 | 128 |
+| `/analytics` | 43 | 58 |
+| `/images` | 3 | 7 |
+| 合计 | 121 | 257 |
+
+运行时导出按各入口模块命名空间的 `Object.keys` 计数，包含常量和类。类型检查使用 `scripts/check-contracts.mjs`，分别计入类型和值，同名声明可能计两次。表中按入口相加，未将跨入口的重导出去重。三个 WASM 资源路径单独发布。与 `0.2.0` 对照时，原有三个入口的 171 个类型和值均可用新版声明赋给旧声明，四个函数的反向赋值存在差异，详见[迁移说明](migration.md#从稳定版升级)。
+
+`npm run stats:source` 统计本版生产源码，Rust 23,812 行、TypeScript 5,183 行，Rust 占 82.12%。去除仅用于生成绑定的 Rust 属性并计入手写声明后为 81.79%。源码比例只反映代码构成。旧版合成基准仍按原版本标注，当前版本的真实输入对照仅在本机保留。
+
 ## 开发版验收顺序
 
 在 SDK 根目录运行。先检查准确性和公开接口，再评估耗时与内存。初次检出请先完成[依赖安装](../CONTRIBUTING.md#local-verification)。
@@ -17,7 +42,7 @@ node scripts/check-grammars.mjs --native
 npm run stats:source
 ```
 
-`verify` 覆盖默认 Rust 和 JS 测试、构建、语法树、大流与离线安装包，包含文档链接、Node 示例、桌面 Chrome 页面与 Worker。Rust 文档示例来自[原生读取说明](native.md)。检查两种 WASM 时先运行 `CODEX_SESSION_SIMD=0 npm run verify`，再执行上面的默认构建，避免将标量版留在 `dist`。
+`verify` 覆盖默认 Rust 和 JS 测试、构建、语法树、大流与离线安装包，包含文档链接、Node 示例、桌面 Chrome 页面与 Worker。Rust 文档示例来自[原生读取说明](native.md)。检查两种 WASM 时先运行 `CODEX_SESSION_SIMD=0 npm run verify`，再执行上面的默认构建，避免将标量版留在 `dist`。同一 Cargo 构建目录中，原生语法对照、原生真实数据对照和全特性 Release 测试应串行运行，避免不同特性的产物互相覆盖。
 
 首条命令对比公开类型，将 `BASE_DIST` 设为可信的旧版完整构建目录。没有旧构建时可跳过这条命令。其余三条只读显式授权的真实数据目录，将 `ROLLOUTS` 设为该目录，其中至少有一份磁盘大小达到 1 GiB 的日志。数据和实测报告留在本机。
 
@@ -38,7 +63,7 @@ npm run test:native:real -- "$ROLLOUTS" 1
 
 ## 摘要解析速度与峰值内存
 
-本节仅保留旧版本的合成摘要基准。当前开发版按[开发版验收顺序](#开发版验收顺序)复测。
+本节保留旧版本的合成摘要基准。当前构建请按[验收顺序](#开发版验收顺序)复测。
 
 2026-12-18 在 Apple M6 上复测 [SDK v0.2.0](https://github.com/WinriseF/codex-session/tree/ce3671c5d8d46cbbce8e8f677ba55fbab16eebe6) 和[迁移前的 TypeScript 解析器](https://github.com/WinriseF/2025-blog-public/tree/6e4cc131498edea36d2181e00b0c95b8969329ea/src/lib/codex-session)。两组测试使用合成 JSONL，分别测量内存文件的摘要解析速度和读取含内嵌图片的磁盘文件时的进程峰值内存。
 

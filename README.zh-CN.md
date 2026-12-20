@@ -6,13 +6,15 @@
 
 Rust 宿主可以在 SDK 源码工作区直接使用[原生流式读取器](docs/native.md)，支持普通 JSONL、Gzip 和 Zstd。
 
-本文对应仓库的 `0.3.0-rc.1` 开发版。下面的安装命令获取 npm 默认版本，使用新接口前请核对[变更记录](CHANGELOG.md)。从源码验证见[贡献指南](CONTRIBUTING.md)。
+本文对应 npm `next` 渠道的候选版 **0.3.0-rc.1**。本版新增独立的 `/analytics` 入口，更新用量对账、工具调用证据和浏览器导入。升级前请查看[变更记录](CHANGELOG.md)和[迁移说明](docs/migration.md#从稳定版升级)。
 
 ## 安装
 
 ```sh
-npm install @winrisef/codex-session
+npm install --save-exact @winrisef/codex-session@0.3.0-rc.1
 ```
+
+上面的命令固定本文示例所用的版本。安装当前候选版可使用 `@winrisef/codex-session@next`，稳定版使用 `@winrisef/codex-session@latest`。
 
 [npm 包](https://www.npmjs.com/package/@winrisef/codex-session) 已包含预编译 WASM 和 TypeScript 类型声明，使用者无需安装 Rust。
 
@@ -95,6 +97,8 @@ File / Blob / Node stream
 [v0.2.0 的合成样本结果](docs/validation.md#摘要解析速度与峰值内存)只用于复现旧版摘要基准。当前构建的端到端性能应在目标环境重新测量。
 
 ## 验收与范围
+
+[候选版验收](docs/validation.md#候选版验收记录)覆盖四个 JS 入口。标量和 SIMD 构建各通过 415 项 JS 测试，Rust 全特性 Debug 和 Release 各通过 108 项测试。
 
 运行 `npm run verify` 验证 Rust、JS、超大流、离线安装包、Chrome 页面与 Worker。参见[贡献指南](CONTRIBUTING.md)和[第三方声明](THIRD_PARTY_NOTICES.txt)。
 

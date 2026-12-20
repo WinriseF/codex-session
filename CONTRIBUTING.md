@@ -57,7 +57,9 @@ The SDK checks workflow runs on main pushes, pull requests and manual dispatch. 
 
 ## npm 发布检查
 
-发布前运行 `npm whoami` 核实维护者身份和作用域权限。更新版本与变更记录，运行 `npm run verify`，再用 `npm publish --dry-run --access public` 核对包内容。
+发布前运行 `npm whoami` 和 `npm access list collaborators @winrisef/codex-session` 核实身份和写权限。核对 `package.json`、锁文件、中英文 README、API 文档、变更记录和 Git 标签的版本。按[验收顺序](docs/validation.md#开发版验收顺序)检查两种构建，最后保留默认 SIMD 产物。
+
+候选版演练时显式指定 `npm publish --dry-run --access public --tag next`。用 `npm pack --ignore-scripts` 生成要发布的 tarball，核对清单和摘要并从该文件离线安装。推送提交和对应的 `v<版本>` 标签后，使用已验收的同一份 tarball 发布到选定渠道。候选版发布后确认 `next` 指向本次版本，`latest` 仍为原稳定版。
 
 - [x] 记录包名、仓库地址和作者，采用 MIT，署名 WinriseF。打包锁定的 Cargo 依赖声明。
 - [x] 固定工具链和依赖，验证从干净检出可重建 WASM、ESM 和 TypeScript 声明。

@@ -2,6 +2,12 @@
 
 [Home](../README.md) · [Chinese API reference](api.md) · [Validation data](validation.md) · [Changes](../CHANGELOG.md)
 
+## Upgrading from the stable release
+
+To upgrade from 0.2.0, install `@winrisef/codex-session@0.3.0-rc.1` explicitly. This is the `next` release candidate. Use `latest` for the stable channel. Deploy all static SDK files together, including `session.wasm`, the module Workers and the shell grammars. Discard derived timeline, detail and search caches and reimport the original inputs.
+
+The root, `/audit` and `/images` entries remain available. The new [standalone analytics](#standalone-analytics) entry works on existing data. When migrating a dashboard, use the SDK's returned tool and process IDs, check `pricingConflict` before displaying costs and verify the final edited Blob before export.
+
 ## Local execution and trust
 
 The caller supplies UTF-8 JSONL as a `Uint8Array`, `Blob`, `File`, `ReadableStream<Uint8Array>` or `AsyncIterable<Uint8Array>`. A Node read stream implements the last interface. Each operation consumes its input. Open a fresh stream for a second operation. No API interprets a string as a file path or fetches references found inside a log.

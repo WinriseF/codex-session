@@ -6,13 +6,15 @@ Read Codex rollout JSONL locally in Node.js or a desktop browser Worker. Reconci
 
 Rust applications can use the [native streaming reader](docs/native.md) from this workspace for JSONL, Gzip and Zstd inputs.
 
-This checkout documents the `0.3.0-rc.1` development build. The command below installs the default npm release. Check the [changelog](CHANGELOG.md) for API availability or [build from source](CONTRIBUTING.md).
+This guide covers **0.3.0-rc.1** on the npm `next` channel. It adds a standalone `/analytics` entry and updates usage reconciliation, tool evidence and browser imports. See the [release notes](CHANGELOG.md) and [upgrade guide](docs/guide.en.md#upgrading-from-the-stable-release).
 
 ## Installation
 
 ```sh
-npm install @winrisef/codex-session
+npm install --save-exact @winrisef/codex-session@0.3.0-rc.1
 ```
+
+Use `@winrisef/codex-session@next` to try the current candidate or `@winrisef/codex-session@latest` for the stable release. The examples below target the pinned candidate.
 
 The [npm package](https://www.npmjs.com/package/@winrisef/codex-session) includes prebuilt WASM and TypeScript declarations. Consumers need no Rust toolchain.
 
@@ -95,6 +97,8 @@ For a current checkout, [reconcile the input](docs/validation.md#本地对账) b
 The [v0.2.0 synthetic results](docs/validation.md#摘要解析速度与峰值内存) document the historical summary benchmark. Measure current end-to-end performance on the target runtime.
 
 ## Scope and verification
+
+[Release checks](docs/validation.md#候选版验收记录) cover all four JS entries. Both scalar and SIMD builds passed 415 JS tests each. Rust passed 108 tests in each of the debug and release profiles with all features enabled.
 
 Run `npm run verify` for Rust and JS tests, large streams, an offline tarball install and Chrome page and Worker checks. See [contributing](CONTRIBUTING.md) and [third-party notices](THIRD_PARTY_NOTICES.txt).
 

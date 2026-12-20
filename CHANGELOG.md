@@ -1,6 +1,17 @@
 # Changelog
 
-## 0.3.0-rc.1 · Unreleased
+## 0.3.0-rc.1 · 2026-12-20
+
+This release candidate uses the `next` tag. Install `@winrisef/codex-session@0.3.0-rc.1` to pin it. The stable channel stays on `0.2.0`.
+
+### Upgrading from 0.2.0
+
+- Deploy all JS, WASM and compressed grammar assets from this build together. Rebuild saved timeline snapshots, detail data and file indexes from the original inputs.
+- Use `@winrisef/codex-session/analytics` for synchronous analysis of existing results without loading WASM.
+- `parseDetail` and `analyzeDetail` now return inferred models, performance metrics, command statistics and optional cost alongside the evidence graph. `searchTrace` accepts streaming inputs. `estimateApiCost` accepts a narrower set of usage fields and checks pricing conflicts.
+- See the [upgrade guide](docs/guide.en.md#upgrading-from-the-stable-release) and [release checks](docs/validation.md#候选版验收记录).
+
+### Performance and memory
 
 - In browsers, transfer detail commands, process output and trace previews as length-prefixed UTF-8 alongside page metadata. Node keeps the JSON page reader. Keep the JS and WASM assets from the same build.
 - Start local timeline imports while the helper Worker initializes. Stop an unused helper as soon as the batch finishes and release local input locks on cancellation or callback failure.
@@ -8,6 +19,9 @@
 - Reduce detail memory by retaining process output only for possible process owners. File search and command export skip output bodies and tool previews after extracting the evidence they need.
 - Read large Zstd Files and Blobs in independent 1 MiB pages on Node when the stream supports BYOB. Overlap reading with native decoding and check the physical length before committing the import.
 - Speed up repeated timeline queries by parsing step timestamps on insertion and grouping adjacent steps before updating project and daily totals. Existing snapshots and public types are unchanged.
+
+### Accuracy and evidence
+
 - Preserve file operands after `cat -n` and keep shell redirection targets out of the file audit. Preserve quoted and escaped characters and literal argv.
 - Recognize file operands of nl and count shell reads only when the command has an identifiable file path. Preserve separate evidence for repeated reads.
 - Retire collected process handles, distinguish later reuse from ambiguous ownership and keep conflicting exits unknown. Verify continuation targets, exit codes and read evidence against independent raw records.
@@ -19,6 +33,8 @@
 - Diagnose conflicting response IDs, clear turn-specific defaults on a turn change and reject unsupported pricing splits. Rebuild previous timeline snapshots to pick up the optional pricingConflict flag.
 - Include out-of-order steps and turns in date filtering, compare zoned timestamps by instant and preserve recorded zero durations across detail and analytics.
 - Check inherited usage and parent identity during compaction. Verify retained attachments against the exported file, including untouched rows.
+
+### SDK features and integration
 
 - Add a WASM-free analytics entry, optional usage pricing, structured compaction hints and one-pass timeline identity.
 - Provide conversation paging, file and trace search, command export, normalized patches and interactive archive checks through public APIs.

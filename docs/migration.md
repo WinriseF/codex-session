@@ -6,6 +6,15 @@
 
 Rust 应用可通过 [原生读取器](native.md) 直接传入字节流。摘要与时间线不要求 JavaScript 运行时。开启 scripts 后使用 Oxc 解析复杂脚本并支持分页详情，开启 shell 后使用本机 Tree-sitter 语法库。下表列出的是 npm 使用的绑定路径。
 
+## 从稳定版升级
+
+从 `0.2.0` 试用 `0.3.0-rc.1` 时，使用 `npm install --save-exact @winrisef/codex-session@0.3.0-rc.1` 固定候选版。此次候选版走 `next` 渠道。原有根入口、`/audit` 和 `/images` 保留，新增的 `/analytics` 可在不初始化 WASM 的情况下处理已有结果。
+
+1. 一次部署同一版的 JS、WASM、模块 Worker 和压缩语法资源。浏览器详情使用新的文本页，混用旧版 WASM 会导致初始化失败。
+2. 重新导入原始文件，更新派生快照、详情和搜索索引。按返回的工具和进程 ID 关联证据，使用 `pricingConflict` 判断计价冲突。
+3. `parseDetail` 和 `analyzeDetail` 新增模型推断、性能指标、命令统计和可选费用。更新手写的模拟返回值。`searchTrace` 可接收流式输入，`estimateApiCost` 可接收计价所需的用量字段子集。
+4. 从实际导出的 Blob 校验精简副本。需要回退时，恢复此前锁定的依赖及配套静态资源，并从原件重建该版本的索引。
+
 ## 15 项计算职责
 
 下表列出每项功能的实现位置和对应测试。Rust 路径以 `crates/session-core/src/` 为基准，测试名称对应 `tests/*.test.mjs` 或注明的检查脚本。

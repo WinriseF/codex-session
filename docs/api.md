@@ -1,10 +1,10 @@
-# SDK 接口 · 0.3.0-rc.1（开发版）
+# SDK 接口 · 0.3.0-rc.1（候选版）
 
 [English guide](guide.en.md) · [架构](architecture.md) · [迁移](migration.md) · [验收](validation.md)
 
 ESM 包 `@winrisef/codex-session` 包含类型声明和预编译 WASM。可在桌面浏览器模块 Worker 内直接导入根入口。原生 Rust 的内部结构不直接成为 npm 公共接口。
 
-本文对应仓库中的 npm 开发版本。已安装版本的接口请核对[变更记录](../CHANGELOG.md)。Rust 应用可直接使用[工作区原生库](native.md)。
+使用 `npm install --save-exact @winrisef/codex-session@0.3.0-rc.1` 安装本文对应的候选版。从 `0.2.0` 升级请先阅读[迁移说明](migration.md#从稳定版升级)和[变更记录](../CHANGELOG.md)。Rust 应用可直接使用[工作区原生库](native.md)。
 
 | npm 入口 | 浏览器静态模块 | 适用场景 |
 | --- | --- | --- |

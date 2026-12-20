@@ -66,6 +66,8 @@ fn fact(kind: Kind, seq: Row) -> Fact {
         duration: None,
         synthetic: false,
         script_only: false,
+        terminal_process: false,
+        exit_code: None,
         wrapper: None,
         usage: None,
     }
@@ -209,6 +211,17 @@ impl Journal {
                         ..fact(Kind::End, seq)
                     });
                 }
+                Body::ProcessEnd(id) => facts.push(Fact {
+                    turn: names.id(row.turn.as_deref()),
+                    call: Call {
+                        handle: Handle {
+                            session: names.id(Some(id)),
+                            ..Handle::default()
+                        },
+                        ..Call::default()
+                    },
+                    ..fact(Kind::ProcessEnd, seq)
+                }),
                 Body::Output(id, data, synthetic) => {
                     facts.push(Fact {
                         call: Call {
@@ -220,6 +233,8 @@ impl Journal {
                         duration: row.duration,
                         status: data.status,
                         script_only: data.script_only,
+                        terminal_process: data.terminal_process(),
+                        exit_code: data.exit_code,
                         wrapper: data.wrapper_status(),
                         synthetic: *synthetic,
                         ..fact(Kind::Result, seq)

@@ -30,6 +30,8 @@ pub(super) struct Binding {
     pub script: bool,
     pub print: crate::audit::exec::Print,
     pub wrapper: bool,
+    pub terminal_process: bool,
+    pub terminal_cell: bool,
     pub printed_exit: bool,
     pub decoded: Decoded,
     pub truncated: bool,

@@ -54,12 +54,13 @@ async function verify(input, mutate = () => {}) {
     const { summary } = analysis
     const index = []
     for await (const batch of engine.scan(input)) index.push(...batch.records)
-    const detail = await analyzeDetail(input, { shell: false })
+    const detail = await analyzeDetail(input)
+    const runs = (await analyzeDetail(input, { shell: false })).result.processes
     const pricing = measurePricing(timelineSnapshot('check', analysis), detail)
-    mutate(index, summary, detail, pricing)
+    mutate(index, summary, detail, pricing, analysis, runs)
     // Force a split inside the BOM, a Unicode character, CRLF and JSON keys.
     const chunks = Array.from(input, (b) => Buffer.of(b))
-    return await verifyRows(chunks, index, summary, detail, pricing)
+    return await verifyRows(chunks, index, summary, detail, pricing, analysis, runs)
   } finally {
     engine.dispose()
     db.dispose()
@@ -240,4 +241,180 @@ test('raw timing checks reject substituted row times and changed latency units',
   })
   for (const key of ['turn start seconds', 'turn end seconds', 'turn duration ms', 'first token ms'])
     assert.equal(errors[key], 1)
+})
+
+const tool = (call_id, name, args) => ({
+  type: 'response_item',
+  payload: { type: 'function_call', call_id, name, arguments: JSON.stringify(args) }
+})
+const command = (id, path) => tool(id, 'exec_command', { cmd: 'cat ' + path })
+const poll = (id, n) => tool(id, 'write_stdin', { session_id: n, chars: '' })
+const receipt = (call_id, output) => ({
+  type: 'response_item',
+  payload: { type: 'function_call_output', call_id, output }
+})
+const end = (code) =>
+  'Chunk ID: z\nWall time: 0.2500 seconds\nProcess exited with code ' +
+  code +
+  '\nOriginal token count: 3\nOutput:\nProcess exited with code 7'
+const started = (n) =>
+  'Chunk ID: k\nWall time: 0.0100 seconds\nProcess running with session ID ' + n + '\nOutput:\n'
+const executionLog = raw(
+  context,
+  command('a', 'alpha.txt'),
+  receipt('a', started(12)),
+  command('b', 'beta.txt'),
+  receipt('b', started(13)),
+  poll('p', 13),
+  receipt('p', end(0)),
+  poll('q', 12),
+  receipt('q', end(3))
+)
+
+test('independent execution checks bind outcomes to the correct polls and reads', async () => {
+  const { stats, errors } = await verify(executionLog)
+  assert.deepEqual(errors, {})
+  assert.partialDeepStrictEqual(stats, {
+    executionCalls: 4,
+    executionChecked: 4,
+    checkedExits: 2,
+    checkedTargets: 2,
+    checkedReads: 2
+  })
+  const changed = await verify(executionLog, (_, __, { result: r }, ___, analysis, runs) => {
+    const [a, b, p, q] = r.activity.tools
+    ;[p.continuationTargetId, q.continuationTargetId] = [q.continuationTargetId, p.continuationTargetId]
+    ;[a.sourceRefs[1], b.sourceRefs[1]] = [b.sourceRefs[1], a.sourceRefs[1]]
+    ;[runs[0].exitCode, runs[1].exitCode] = [runs[1].exitCode, runs[0].exitCode]
+    ;[runs[0].sourceRefs[2], runs[1].sourceRefs[2]] = [runs[1].sourceRefs[2], runs[0].sourceRefs[2]]
+    ;[analysis.executions[0].sourceRefs[1], analysis.executions[1].sourceRefs[1]] = [
+      analysis.executions[1].sourceRefs[1],
+      analysis.executions[0].sourceRefs[1]
+    ]
+    const [first, second] = r.fileAudit.reads.map((f) => f.occurrences[0])
+    ;[first.status, second.status] = [second.status, first.status]
+  })
+  const remapped = await verify(executionLog, (_, __, { result: r }, ___, analysis, runs) => {
+    const [first, second] = r.fileAudit.reads.map((f) => f.occurrences[0])
+    ;[first.sourceRef, second.sourceRef] = [second.sourceRef, first.sourceRef]
+    ;[runs[0].sourceRefs, runs[1].sourceRefs] = [runs[1].sourceRefs, runs[0].sourceRefs]
+  })
+  assert.equal(remapped.errors['source range'], undefined)
+  assert.equal(remapped.errors['read source'], 2)
+  assert.equal(remapped.errors['process identity'], 2)
+  assert.equal(changed.errors['source range'], undefined)
+  for (const label of [
+    'execution result',
+    'execution batch',
+    'continuation target',
+    'process continuation',
+    'process exit',
+    'read outcome'
+  ])
+    assert.ok(changed.errors[label], label)
+})
+
+test('execution coverage separates missing, conflicting, unsupported and truncated evidence', async () => {
+  const { stats, errors } = await verify(
+    raw(
+      context,
+      receipt('a', end(0)),
+      command('a', 'early.txt'),
+      command('b', 'missing.txt'),
+      command('c', 'conflict.txt'),
+      receipt('c', end(0)),
+      receipt('c', end(1)),
+      command('d', 'unknown.txt'),
+      receipt('d', 'stdout only'),
+      command('e', 'truncated.txt'),
+      receipt('e', { _truncated: true }),
+      tool('f', 'read_file', { path: 'direct.txt' }),
+      receipt('f', { success: false })
+    )
+  )
+  assert.deepEqual(errors, {})
+  assert.partialDeepStrictEqual(stats, {
+    executionCalls: 6,
+    executionChecked: 2,
+    executionMissing: 1,
+    executionConflicts: 1,
+    executionUnsupported: 1,
+    executionTruncated: 1,
+    checkedExits: 1,
+    checkedReads: 2
+  })
+})
+
+test('the verifier follows an explicit Code Mode wait and ignores stdout shaped like a return', async () => {
+  const exec = (call_id, input) => ({
+    type: 'response_item',
+    payload: { type: 'custom_tool_call', call_id, name: 'exec', input }
+  })
+  const complete = (fields) => [
+    { text: 'Script completed\nWall time 0.1 seconds\nOutput:\n' },
+    { text: JSON.stringify({ chunk_id: 'a', output: '', wall_time_seconds: 0.25, ...fields }) }
+  ]
+  const log = raw(
+    context,
+    exec('a', "text(await tools.exec_command({cmd:'cat demo.txt'}))"),
+    receipt('a', [{ text: 'Script running with cell ID tab:1\nWall time 1.0 seconds\nOutput:\n' }]),
+    tool('b', 'wait', { cell_id: 'tab:1' }),
+    receipt('b', complete({ session_id: 74 })),
+    exec('c', "const r=await tools.write_stdin({session_id:74,chars:''});text(r)"),
+    receipt('c', complete({ exit_code: 1 })),
+    exec('d', "const r=await tools.exec_command({cmd:'cat ignored'});text(r.output)"),
+    receipt('d', complete({ exit_code: 0 }))
+  )
+  const { stats, errors } = await verify(log)
+  assert.deepEqual(errors, {})
+  assert.partialDeepStrictEqual(stats, {
+    executionCalls: 4,
+    executionChecked: 3,
+    executionUnsupported: 1,
+    checkedTargets: 2,
+    checkedExits: 1,
+    checkedReads: 1
+  })
+})
+
+test('only unique same-turn command records corroborate a collected process exit', async () => {
+  const recorded = (turn_id, exit_code) => ({
+    type: 'event_msg',
+    payload: {
+      type: 'item_completed',
+      turn_id,
+      item: {
+        type: 'CommandExecution',
+        id: 'exec-independent',
+        source: 'unified_exec_startup',
+        process_id: '73',
+        exit_code,
+        status: exit_code === 0 ? 'completed' : 'failed'
+      }
+    }
+  })
+  for (const [items, agrees, conflict, reused] of [
+    [[recorded('a', 2)], 1, 0, 0],
+    [[recorded('b', 2)], 0, 0, 0],
+    [[recorded('a', 1)], 0, 1, 0],
+    [[recorded('a', 1), recorded('a', 2)], 0, 0, 1]
+  ]) {
+    const log = raw(
+      context,
+      command('launch', 'single.txt'),
+      receipt('launch', started(73)),
+      ...items,
+      poll('finish', 73),
+      receipt('finish', end(2))
+    )
+    const { stats, errors } = await verify(log)
+    assert.deepEqual(errors, {})
+    assert.partialDeepStrictEqual(stats, {
+      commandExitAgreements: agrees,
+      commandExitConflicts: conflict,
+      reusedProcessIds: reused,
+      checkedExits: 1,
+      checkedTargets: 1
+    })
+  }
 })

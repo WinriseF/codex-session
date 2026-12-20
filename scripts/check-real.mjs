@@ -65,17 +65,28 @@ async function run(root) {
       check('input size', analysis.sizeBytes === file.size)
       const index = []
       for await (const batch of engine.scan(source(file))) index.push(...batch.records)
-      const detail = await analyzeDetail(source(file), {
-        maxDecodedBytes: 8 * GiB,
-        maxRecordBytes: 512 * 1024 ** 2
-      })
+      const limits = { maxDecodedBytes: 8 * GiB, maxRecordBytes: 512 * 1024 ** 2 }
+      // Shell analysis can reduce read-only processes to file occurrences.
+      // Retain just the evidence needed to check their original exit codes.
+      const runs = (await analyzeDetail(source(file), { ...limits, shell: false })).result.processes.map(
+        ({ callId, status, exitCode, continuationCallIds, sourceRefs }) => ({
+          callId,
+          status,
+          exitCode,
+          continuationCallIds,
+          sourceRefs
+        })
+      )
+      const detail = await analyzeDetail(source(file), limits)
       check('detail size', detail.result.source.size === file.size)
       const { stats, errors } = await verifyRows(
         decoded(file),
         index,
         summary,
         detail,
-        measurePricing(snapshot, detail)
+        measurePricing(snapshot, detail),
+        analysis,
+        runs
       )
       const { inventory } = await engine.inspect(source(file))
       checkCommandInventory(stats, inventory, check)

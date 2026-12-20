@@ -96,6 +96,7 @@ enum Body {
     End(Box<Descriptor>, Status),
     Web(Box<Descriptor>, Status),
     Output(Text, Box<ResultData>, bool),
+    ProcessEnd(Text),
     Other,
 }
 
@@ -207,6 +208,9 @@ impl Journal {
                     response: false,
                     window: fields["info"]["model_context_window"].as_f64(),
                 },
+                ("event_msg", "item_completed") => {
+                    text(&fields["ended_session"]).map_or(Body::Other, Body::ProcessEnd)
+                }
                 ("event_msg", "task_started") => Body::Boundary(Kind::Start),
                 ("event_msg", "task_complete") => Body::Boundary(Kind::End),
                 ("event_msg", "turn_aborted") => Body::Boundary(Kind::Abort),

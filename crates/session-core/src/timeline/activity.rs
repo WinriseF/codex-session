@@ -8,7 +8,8 @@ pub(crate) mod output;
 pub mod projection;
 pub mod snapshot;
 use crate::audit::{
-    exec::{Decoded, Print},
+    exec::Decoded,
+    handles::Owners,
     tools::{command, continuation, leaf},
 };
 use crate::{Error, Location, checked_sum};
@@ -67,6 +68,7 @@ enum Kind {
     Call,
     Result,
     ToolEnd,
+    ProcessEnd,
 }
 
 #[derive(Deserialize)]
@@ -210,6 +212,8 @@ struct Execution {
     duration_source: Option<&'static str>,
     #[serde(skip)]
     explicit_end: bool,
+    #[serde(skip)]
+    process_closed: bool,
     #[serde(skip)]
     shared: bool,
     #[serde(skip)]
@@ -359,11 +363,12 @@ fn union(mut intervals: Vec<(f64, f64)>, start: Option<f64>, end: Option<f64>) -
 #[derive(Default)]
 struct Tools<'a> {
     units: Vec<Execution>,
-    calls: HashMap<&'a str, (usize, bool, Print)>,
+    calls: HashMap<&'a str, (usize, Option<&'a Event>)>,
     open_calls: HashSet<&'a str>,
     ambiguous: HashSet<&'a str>,
     shared_polls: HashMap<&'a str, Vec<usize>>,
-    handles: HashMap<&'a str, usize>,
+    sessions: Owners<&'a str>,
+    cells: Owners<&'a str>,
     owners: Vec<(Option<&'a str>, &'a Event)>,
     running: HashMap<Option<&'a str>, HashSet<usize>>,
     pending: HashMap<&'a str, Vec<&'a Event>>,
@@ -374,16 +379,40 @@ struct Tools<'a> {
 }
 
 impl<'a> Tools<'a> {
-    fn result(&mut self, i: usize, continued: bool, e: &'a Event, print: Print) {
-        let accepts = print.accepts(e.binding.wrapper);
+    fn result(&mut self, i: usize, poll: Option<&'a Event>, e: &'a Event) {
+        let owner = self.owners[i].1;
+        // An explicit wait on a live cell delivers the original script's prints.
+        let input = poll.and_then(|p| match p.calls.as_slice() {
+            [(name, Some(key))] => Some((name.as_str(), key.as_str())),
+            _ => None,
+        });
+        let source = match poll {
+            Some(p)
+                if p.binding.script
+                    || !matches!(input,Some(("wait",key)) if key.starts_with("cell:")) =>
+            {
+                p
+            }
+            _ => owner,
+        };
+        let accepts = source.binding.print.accepts(e.binding.wrapper);
+        let terminal = e.binding.terminal_process || (accepts && e.binding.printed_exit);
         let sessions = if accepts { e.sessions.as_slice() } else { &[] };
-        self.units[i].apply(e, continued);
+        self.units[i].apply(e, poll.is_some());
         // A cell identifies the outer execution, including non-shell and shared batches.
-        if let Some(cell) = e.cell.as_deref() {
-            self.handles.insert(cell, i);
+        if e.binding.terminal_cell {
+            self.cells.close(i);
+        } else if let Some(cell) = e.cell.as_deref() {
+            self.cells.bind(cell, i);
         }
         if self.units[i].command_batch {
             if self.units[i].shared {
+                if terminal
+                    && let Some((_, key)) = input
+                    && key.starts_with("session:")
+                {
+                    self.sessions.close_key(i, key);
+                }
                 // Identifiable at batch level only. Never split a shared result
                 // into synthetic per-process successes or timings.
                 for handle in sessions {
@@ -394,22 +423,26 @@ impl<'a> Tools<'a> {
                         .iter()
                         .any(|(_, key)| key.as_ref() == Some(handle))
                     {
-                        self.handles.entry(handle).or_insert(i);
+                        self.sessions.claim(handle, i, owner.source.sequence);
                     }
                 }
                 return;
             }
+            if self.units[i].process_closed {
+                return;
+            }
+            self.units[i].process_closed = terminal;
             let running = self.running.entry(self.owners[i].0).or_default();
             let printed = (sessions.len() == 1).then(|| sessions[0].as_str());
-            if (e.running || (printed.is_some() && e.binding.can_run))
-                && !(accepts && e.binding.printed_exit)
-            {
+            if (e.running || (printed.is_some() && e.binding.can_run)) && !terminal {
                 running.insert(i);
             } else {
                 running.remove(&i);
             }
-            if let Some(handle) = e.handle.as_deref().or(printed) {
-                self.handles.insert(handle, i);
+            if terminal {
+                self.sessions.close(i);
+            } else if let Some(handle) = e.handle.as_deref().or(printed) {
+                self.sessions.claim(handle, i, owner.source.sequence);
             }
         }
     }
@@ -441,8 +474,8 @@ impl<'a> Tools<'a> {
             }
         }
         if e.kind != Kind::Call {
-            if let Some((i, c, print)) = id.and_then(|k| self.calls.get(k)).copied() {
-                self.result(i, c, e, print);
+            if let Some((i, poll)) = id.and_then(|k| self.calls.get(k)).copied() {
+                self.result(i, poll, e);
                 return;
             }
             if e.kind == Kind::Result && id.is_some_and(|id| self.shared_result(id, e)) {
@@ -452,7 +485,7 @@ impl<'a> Tools<'a> {
                 && id.is_none()
                 && let Some(i) = self.web.entry(turn).or_default().pop()
             {
-                self.result(i, false, e, Print::Absent);
+                self.result(i, None, e);
                 return;
             }
             if let Some(id) = id {
@@ -486,7 +519,9 @@ impl<'a> Tools<'a> {
                             .find(|&&i| Some(self.owners[i].1.sequence()) == source)
                     })
                 }
-                Some(key) => self.handles.get(key),
+                Some(key) if key.starts_with("cell:") => self.cells.get(&key),
+                Some(key) => self.sessions.get(&key),
+                None if leaf(&name.trim().to_ascii_lowercase()) == "wait" => None,
                 None => self
                     .running
                     .get(&turn)
@@ -557,22 +592,13 @@ impl<'a> Tools<'a> {
             i
         };
         if let Some(id) = id {
-            // A live Code Mode wait delivers the original script's prints.
-            // Require an explicit cell target, never an implicit process poll.
-            let print = if continued
-                && !e.binding.script
-                && matches!(e.calls.as_slice(),[(name,Some(key))] if name=="wait" && key.starts_with("cell:"))
-            {
-                self.owners[i].1.binding.print
-            } else {
-                e.binding.print
-            };
-            self.calls.insert(id, (i, continued, print));
+            let poll = continued.then_some(e);
+            self.calls.insert(id, (i, poll));
             for result in self.pending.remove(id).unwrap_or_default() {
                 if result.kind == Kind::Result {
                     self.open_calls.remove(id);
                 }
-                self.result(i, continued, result, print)
+                self.result(i, poll, result)
             }
         }
     }
@@ -624,6 +650,18 @@ pub fn analyze_mode(
                     turns[i].end = turns[i].end.or(e.at);
                 }
                 current = Some(id);
+            }
+            if e.kind == ProcessEnd {
+                if let Some(key) = e.handle.as_deref()
+                    && let Some(&i) = tools.sessions.get(&key)
+                    && tools.owners[i].0 == e.turn.as_deref()
+                {
+                    tools.sessions.ended(key, e.source.sequence);
+                    if let Some(active) = tools.running.get_mut(&tools.owners[i].0) {
+                        active.remove(&i);
+                    }
+                }
+                continue;
             }
             let key = e.turn.as_deref().or(current);
             if e.kind == Abort {

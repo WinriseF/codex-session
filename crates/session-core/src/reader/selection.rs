@@ -47,6 +47,9 @@ impl Scope {
                 keys!("type" | "status" | "exit_code" | "duration")
             }
             Self::ItemDuration => keys!("secs" | "nanos"),
+            Self::Item if selection == Selection::Timeline => {
+                keys!("type" | "status" | "id" | "exit_code" | "source" | "process_id")
+            }
             Self::Item => keys!("type"),
             Self::Blocks | Self::Changes => None,
             Self::Payload if selection == Selection::Trace => keys!(

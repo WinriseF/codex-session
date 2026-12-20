@@ -201,7 +201,9 @@ pub(super) fn observe(e: &mut Event, host: &mut Host, p: &FieldValue) {
         }
     }
     // Wait for the physical call before using JSON printed by a script.
-    e.binding.wrapper = crate::audit::results::script_wrapper(headers);
+    let wrapper = crate::audit::results::script_status(headers);
+    e.binding.wrapper = wrapper.is_some();
+    e.binding.terminal_cell = wrapper.is_some_and(|s| s != Status::Running);
     e.duration = seconds
         .map(|s| s * 1000.)
         .filter(|n| (0.0..=crate::MAX_SAFE as f64).contains(n));
@@ -252,6 +254,7 @@ pub(super) fn observe(e: &mut Event, host: &mut Host, p: &FieldValue) {
             .find_map(|item| item["status"].as_str().filter(|s| !s.is_empty())),
     );
     let eligible = matches!(status, None | Some(Status::Running));
+    e.binding.terminal_process = !eligible || (status.is_none() && exited(text));
     // A yielded script proves the cell can be waited on, not that its
     // command has a live stdin session.
     e.running = eligible
@@ -262,8 +265,7 @@ pub(super) fn observe(e: &mut Event, host: &mut Host, p: &FieldValue) {
     // projection. Explicit exits still override any such evidence.
     let may_link = host.source.is_some() || host.tail.is_some() || !e.sessions.is_empty();
     e.binding.printed_exit = printed_exit.is_some() && status.is_none();
-    host.can_run =
-        eligible && (e.running || may_link) && (status == Some(Status::Running) || !exited(text));
+    host.can_run = !e.binding.terminal_process && (e.running || may_link);
     e.running &= host.can_run;
 }
 

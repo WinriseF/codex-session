@@ -597,3 +597,284 @@ test('pricing covers model and tier boundaries across pages and honors explicit 
     cost: expected - 9 * 7
   })
 })
+
+const processHeader = (n) =>
+  'Chunk ID: a\nWall time: 0.0123 seconds\nProcess running with session ID ' + n + '\nOutput:\n'
+const exitHeader = (n) =>
+  'Chunk ID: b\nWall time: 0.0456 seconds\nProcess exited with code ' + n + '\nOutput:\n'
+const poll = (id, n = 73) => call(id, 'write_stdin', { session_id: n, chars: '' })
+test('a collected exit retires the session before a later poll and permits a new owner', async () => {
+  for (const finish of [exitHeader(0), { exit_code: 0 }, { status: 'completed' }]) {
+    const input = file(
+      context(),
+      run('x', 'first.txt'),
+      result('x', processHeader(73)),
+      poll('w'),
+      result('w', finish),
+      poll('stale'),
+      result('stale', exitHeader(2)),
+      run('y', 'second.txt'),
+      result('y', processHeader(73)),
+      poll('p'),
+      result('p', exitHeader(1))
+    )
+    const a = await analyze(input)
+    const { result: r, coverage } = await analyzeDetail(input, { shell: false })
+    assert.equal(a.unlinkedContinuations, 1)
+    assert.equal(coverage.unlinkedContinuations, 1)
+    assert.deepEqual(
+      a.executions.map((x) => x.sourceRefs.map((s) => s.line)),
+      [
+        [2, 3, 4, 5],
+        [8, 9, 10, 11]
+      ]
+    )
+    assert.deepEqual(
+      r.processes.map((p) => [p.status, p.exitCode, p.continuationCallIds, p.sourceRefs.map((s) => s.line)]),
+      [
+        ['completed', finish.status ? undefined : 0, ['w'], [2, 3, 4, 5]],
+        ['failed', 1, ['p'], [8, 9, 10, 11]]
+      ]
+    )
+    assert.equal(r.activity.tools.find((t) => t.callId === 'stale').continuationTargetId, undefined)
+    const { result: full } = await analyzeDetail(input)
+    assert.deepEqual(
+      full.fileAudit.reads.map((f) => f.occurrences[0].status),
+      ['completed', 'failed']
+    )
+  }
+})
+
+test('ambiguous live IDs and mismatched namespaces never select a process', async () => {
+  for (const [fields, follow] of [
+    [[{ session_id: 73 }, { session_id: 73 }], poll('p')],
+    [[{ cell_id: 'c' }, { cell_id: 'c' }], call('p', 'wait', { cell_id: 'c' })],
+    [[{ session_id: 73 }], call('p', 'wait', { session_id: 73 })],
+    [[{ session_id: 73 }], call('p', 'wait', {})],
+    [[{ cell_id: 'c' }], call('p', 'write_stdin', { cell_id: 'c' })],
+    [[{ session_id: 73, exit_code: 0 }], poll('p')]
+  ]) {
+    const data = file(
+      context(),
+      ...fields.flatMap((f, i) => [run('x' + i, 'file' + i), result('x' + i, f)]),
+      follow,
+      result('p', exitHeader(2))
+    )
+    const a = await analyze(data)
+    const { result: r, coverage } = await analyzeDetail(data, { shell: false })
+    assert.equal(a.unlinkedContinuations, 1)
+    assert.equal(coverage.unlinkedContinuations, 1)
+    assert.equal(r.activity.tools.at(-1).continuationTargetId, undefined)
+    assert.ok(r.processes.every((p) => p.continuationCallIds.length === 0))
+  }
+})
+test('a completed wait retires just its cell, leaving the printed session available until exit', async () => {
+  const exec = (call_id, input) =>
+    item('response_item', { type: 'custom_tool_call', name: 'exec', call_id, input })
+  const complete = (fields) =>
+    'Script completed\nWall time 0.1 seconds\nOutput:\n' +
+    JSON.stringify({ chunk_id: 'x', output: '', wall_time_seconds: 0.02, ...fields })
+  const data = file(
+    context(),
+    exec('x', "text(await tools.exec_command({cmd:'cat a.txt'}))"),
+    result('x', 'Script running with cell ID c\nWall time 0.2 seconds\nOutput:\n'),
+    call('w', 'wait', { cell_id: 'c' }),
+    result('w', complete({ session_id: 73 })),
+    call('stale-cell', 'wait', { cell_id: 'c' }),
+    result('stale-cell', 'Script failed'),
+    exec('p', "text(await tools.write_stdin({session_id:73,chars:''}))"),
+    result('p', complete({ exit_code: 0 })),
+    poll('stale')
+  )
+  const { result: r, coverage } = await analyzeDetail(data, { shell: false })
+  assert.equal((await analyze(data)).unlinkedContinuations, 2)
+  assert.equal(coverage.unlinkedContinuations, 2)
+  assert.deepEqual(r.processes[0].continuationCallIds, ['w', 'p:0'])
+  assert.equal(r.processes[0].exitCode, 0)
+  assert.equal(r.processes[0].status, 'completed')
+})
+
+test('a batch retires only the session that a single poll collected', async () => {
+  const many = item('response_item', {
+    type: 'custom_tool_call',
+    call_id: 'batch',
+    name: 'exec',
+    input: "text(await Promise.all([tools.exec_command({cmd:'first'}),tools.exec_command({cmd:'second'})]))"
+  })
+  const outputs = result(
+    'batch',
+    'Script completed\nWall time 0.1 seconds\nOutput:\n' +
+      JSON.stringify(
+        [73, 74].map((session_id) => ({ chunk_id: 'c', output: '', wall_time_seconds: 0, session_id }))
+      )
+  )
+  for (const early of [true, false]) {
+    const collected = [poll('old'), result('old', exitHeader(0))]
+    if (early) collected.reverse()
+    const data = file(
+      context(),
+      many,
+      outputs,
+      ...collected,
+      run('new', 'new.txt'),
+      result('new', processHeader(73)),
+      poll('current'),
+      result('current', exitHeader(3)),
+      poll('sibling', 74)
+    )
+    const a = await analyze(data)
+    const { result: r, coverage } = await analyzeDetail(data, { shell: false })
+    assert.equal(a.unlinkedContinuations, 0)
+    assert.equal(coverage.unlinkedContinuations, 0)
+    assert.deepEqual(
+      a.executions.map((e) => e.sourceRefs.map((s) => s.line)),
+      [
+        [2, 3, ...(early ? [5, 4] : [4, 5]), 10],
+        [6, 7, 8, 9]
+      ]
+    )
+    assert.deepEqual(
+      r.activity.tools.filter((t) => t.name === 'write_stdin').map((t) => t.continuationTargetId),
+      ['tool-batch', 'tool-new', 'tool-batch']
+    )
+    assert.equal(r.activity.tools.find((t) => t.callId === 'new').status, 'failed')
+    assert.deepEqual(
+      r.processes.map((p) => [p.status, p.continuationCallIds]),
+      [
+        ['unknown', []],
+        ['unknown', []],
+        ['failed', ['current']]
+      ]
+    )
+  }
+})
+test('an ambiguous target cannot resolve separately through the process list', async () => {
+  const data = file(
+    context(),
+    call('missing', 'exec_command', {}),
+    result('missing', processHeader(73)),
+    run('known', 'known.txt'),
+    result('known', processHeader(73)),
+    poll('poll'),
+    result('poll', exitHeader(1))
+  )
+  const { result: r } = await analyzeDetail(data, { shell: false })
+  assert.equal(r.activity.tools.at(-1).continuationTargetId, undefined)
+  assert.deepEqual(r.processes[0].continuationCallIds, [])
+  assert.equal(r.processes[0].exitCode, undefined)
+})
+
+test('late receipts from concurrent polls cannot reopen an exited process or conceal conflicting exits', async () => {
+  for (const [late, expected, code] of [
+    [processHeader(73), 'completed', 0],
+    [exitHeader(0), 'completed', 0],
+    [exitHeader(1), 'unknown', undefined]
+  ]) {
+    const data = file(
+      context(),
+      run('x', 'file.txt'),
+      result('x', processHeader(73)),
+      poll('first'),
+      poll('next'),
+      result('next', exitHeader(0)),
+      result('first', late),
+      poll('after')
+    )
+    const a = await analyze(data)
+    const { result: r } = await analyzeDetail(data, { shell: false })
+    assert.equal(a.unlinkedContinuations, 1)
+    assert.deepEqual(r.processes[0].continuationCallIds, ['first', 'next'])
+    assert.equal(r.processes[0].exitCode, code)
+    assert.equal(r.processes[0].status, expected)
+    assert.equal(r.activity.tools[0].status, expected)
+    assert.equal(
+      r.diagnostics.some((d) => d.code === 'TOOL_RESULT_CONFLICT'),
+      expected === 'unknown'
+    )
+    assert.deepEqual(
+      r.processes[0].sourceRefs.map((s) => s.line),
+      [2, 3, 4, 5, 6, 7]
+    )
+    const { result: files } = await analyzeDetail(data)
+    assert.equal(files.fileAudit.reads[0].occurrences[0].status, expected)
+  }
+})
+
+test('a same-turn recorded process end permits reuse after a batch but still allows final collection', async () => {
+  const start = item('response_item', {
+    type: 'custom_tool_call',
+    name: 'exec',
+    call_id: 'batch',
+    input: "text(await Promise.all([tools.exec_command({cmd:'a'}),tools.exec_command({cmd:'b'})]))"
+  })
+  const header = 'Script completed\nWall time 0.1 seconds\nOutput:\n'
+  const shared = result(
+    'batch',
+    header +
+      JSON.stringify(
+        [73, 74].map((session_id) => ({ chunk_id: 't', session_id, wall_time_seconds: 1, output: '' }))
+      )
+  )
+  const ended = (turn_id, fields) =>
+    event('item_completed', {
+      turn_id,
+      item: {
+        type: 'CommandExecution',
+        source: 'unified_exec_startup',
+        id: 'exec-independent',
+        process_id: '73',
+        status: 'completed',
+        exit_code: 0,
+        ...fields
+      }
+    })
+  for (const [end, ok] of [
+    [ended('a'), true],
+    [ended('b'), false],
+    [ended('a', { exit_code: 1 }), false],
+    [ended('a', { source: 'user_shell' }), false],
+    [ended('a', { status: 'in_progress' }), false],
+    [ended('a', { process_id: '073' }), false]
+  ]) {
+    const data = file(
+      context(),
+      start,
+      shared,
+      end,
+      run('new', 'new.txt'),
+      result('new', processHeader(73)),
+      poll('next'),
+      result('next', exitHeader(3)),
+      poll('sibling', 74)
+    )
+    const a = await analyze(data)
+    const { result: r, coverage } = await analyzeDetail(data, { shell: false })
+    assert.equal(a.unlinkedContinuations, ok ? 0 : 1)
+    assert.equal(coverage.unlinkedContinuations, a.unlinkedContinuations)
+    assert.equal(a.executions.length, 2)
+    assert.equal(
+      r.activity.tools.find((t) => t.callId === 'next').continuationTargetId,
+      ok ? 'tool-new' : undefined
+    )
+    assert.equal(r.activity.tools.at(-1).continuationTargetId, 'tool-batch')
+    assert.equal(r.processes.at(-1).exitCode, ok ? 3 : undefined)
+    assert.deepEqual(
+      r.processes[0].sourceRefs.map((s) => s.line),
+      [2, 3]
+    )
+  }
+  const data = file(
+    context(),
+    run('old', 'first.txt'),
+    result('old', processHeader(73)),
+    ended('a'),
+    poll('final'),
+    result('final', exitHeader(0))
+  )
+  const { result: r } = await analyzeDetail(data, { shell: false })
+  assert.deepEqual(r.processes[0].continuationCallIds, ['final'])
+  assert.deepEqual(
+    r.processes[0].sourceRefs.map((s) => s.line),
+    [2, 3, 5, 6]
+  )
+})

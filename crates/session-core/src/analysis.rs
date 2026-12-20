@@ -115,6 +115,10 @@ fn detail_fields(row: &Record) -> Option<serde_json::Value> {
             json!({"turn_id":p["turn_id"].as_str(),"cwd":p["cwd"].as_str(),"model":p["model"].as_str()})
         }
         ("token_usage_record", _) => json!({"turn_id":p["turn_id"].as_str()}),
+        ("event_msg", Some("item_completed")) => {
+            let session = crate::audit::handles::ended_session(p)?;
+            json!({"turn_id":p["turn_id"].as_str(),"ended_session":session})
+        }
         ("event_msg", Some("token_count")) => {
             json!({"type":"token_count","info":{"model_context_window":p["info"]["model_context_window"].json()}})
         }

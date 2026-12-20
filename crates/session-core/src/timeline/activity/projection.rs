@@ -122,9 +122,13 @@ impl Event {
         use Kind::*;
         let p = row.fields();
         let sub = row.activity_type().unwrap_or_default();
+        let ended = (sub == "item_completed")
+            .then(|| crate::audit::handles::ended_session(p))
+            .flatten();
         let kind = match row.kind.as_deref()? {
             "turn_context" => Context,
             "event_msg" => match sub {
+                "item_completed" if ended.is_some() => ProcessEnd,
                 "user_message" => UserMessage,
                 "agent_message" => Assistant,
                 "task_started" => Start,
@@ -173,7 +177,7 @@ impl Event {
             duration: None,
             call: None,
             names: vec![],
-            handle: None,
+            handle: ended.map(|id| format!("session:{id}")),
             cell: None,
             sessions: vec![],
             calls: vec![],

@@ -29,8 +29,18 @@
 5. [嵌套返回对象](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/core/src/tools/context.rs#L566-L594)的 `chunk_id` 可缺失。[拦截补丁的路径](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs#L252-L271)可以没有进程 ID 和退出码。SDK 对打印 JSON 保守要求完整打印来源及可识别的进程结构。缺证据时保持未知。单独打印的 ID 按独立规则检查。
 6. [命令完成项](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/core/src/tools/events.rs#L574-L604)使用 [CommandExecutionItem](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/protocol/src/items.rs#L329-L370) 和[状态枚举](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/protocol/src/items.rs#L284-L301)。`inspect` 与合并检查按物理记录统计状态、冲突、有效退出码和耗时覆盖，不保留命令正文。[嵌套调用](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/core/src/tools/code_mode/delegate.rs#L414-L429)另有运行时 UUID。仅同回合、同命令文本或相邻位置不足以把这条记录归到某个源码子调用。
 
+## 进程 ID 有效期
+
+统一执行器[分配和回收进程 ID](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/core/src/unified_exec/process_manager.rs#L442-L475)时检查当前占用。一份会话的不同进程可以先后得到同一数字。[输出收取逻辑](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/core/src/unified_exec/process_manager.rs#L1247-L1291)允许底层进程已经退出但还有输出待取。[后台结束事件](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/core/src/unified_exec/async_watcher.rs#L308-L354)携带原命令调用标识和进程 ID。[轮询返回](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/core/src/unified_exec/process_manager.rs#L1184-L1226)会区分仍可收取输出的会话与已经收取的退出码。
+
+SDK 用以下规则区分这些证据。
+
+- 同一回合、同一进程 ID 的 `CommandExecution` 只有在来源为 `unified_exec_startup`、事件有命令 ID、状态与退出码一致时，才作为两次使用之间的结束标记。它停止隐式续接。显式轮询仍能收取剩余输出。若后续启动的命令又明确返回此 ID，改由新命令持有。标记不能把退出码或文件结果指派给批次中的任一子命令。
+- 轮询明确返回退出码后，旧进程停止接受新轮询。对并行批次的单一轮询只结束指定句柄。同一 ID 有多个未区分的持有者时保持未知。Cell 与进程句柄分开处理。
+- 已经发出的多个轮询可以乱序返回。迟到的运行状态不能重新打开进程。终止证据互相矛盾时保留来源，清除退出码，给出 `TOOL_RESULT_CONFLICT`。工具、进程和文件读取使用同一归属判断。
+
 ## 回归与后续核验
 
 - `tests/codex-rollout.test.mjs` 用合成记录检查上述格式、独立时钟、脚本和命令状态、物理命令构成与未知字段。`tests/accuracy.test.mjs` 检查打印依据和项目筛选。`tests/reconcile.test.mjs` 故意改变预期来源、时间和覆盖数。
 - [本地对账](validation.md#本地对账)使用 `scripts/rollout-shapes.mjs` 和 `scripts/verify-rows.mjs` 从原始行独立计算，只输出固定分类与数值。对准同一输入前缀。不能用当前上游代码推断旧文件一定存在某个可选字段。
-- 后续优先验证能由独立 ID 唯一证明的命令结束和轮询归属，再核对回合累计、压缩恢复边界和外置图片封装。保持 SDK 与上游源码目录相互独立。
+- `scripts/verify-execution.mjs` 独立检查能确认的命令结束和轮询归属。复杂动态脚本及多子命令仍需扩大验证范围。后续核对回合累计、压缩恢复边界和外置图片封装。保持 SDK 与上游源码目录相互独立。

@@ -1,7 +1,7 @@
 //! Ordered joins for tool activity, process runs and file evidence.
 //! The caller interns IDs. References are one-based JSONL sequence numbers.
 //! Never copy command bodies, output or source byte ranges into this graph.
-use crate::Error;
+use crate::{Error, audit::handles::Owners};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -55,6 +55,7 @@ enum Kind {
     Call,
     Result,
     End,
+    ProcessEnd,
     Web,
     Abort,
     Request,
@@ -76,6 +77,10 @@ pub struct Fact {
     synthetic: bool,
     #[serde(skip)]
     script_only: bool,
+    #[serde(skip)]
+    terminal_process: bool,
+    #[serde(skip)]
+    exit_code: Option<f64>,
     #[serde(skip)]
     wrapper: Option<Status>,
     // Only request facts have usage (output, reasoning, timestamp present).
@@ -153,8 +158,40 @@ struct Tool {
     event: bool,
     #[serde(skip)]
     evidence: Status,
+    #[serde(skip)]
+    closed: bool,
+    #[serde(skip)]
+    exit_code: Option<f64>,
 }
 impl Tool {
+    // Concurrent polls may arrive out of order. Keep the terminal evidence
+    // and all source references, even if a late poll still reports running.
+    fn observe_status(&mut self, e: &Fact) -> bool {
+        if self.command && self.logical {
+            if self.closed {
+                if !e.terminal_process || self.status == Status::Unknown {
+                    return false;
+                }
+                if self.status != e.status
+                    || self.exit_code.zip(e.exit_code).is_some_and(|(a, b)| a != b)
+                {
+                    self.status = Status::Unknown;
+                    self.exit_code = None;
+                    return true;
+                }
+            }
+            self.closed |= e.terminal_process;
+            self.exit_code = e.exit_code.or(self.exit_code);
+        }
+        self.status = if self.children > 0 {
+            e.wrapper.unwrap_or(e.status)
+        } else if e.script_only && (self.command || self.process.is_some()) {
+            Status::Unknown
+        } else {
+            e.status
+        };
+        false
+    }
     fn timing(
         &mut self,
         end: Option<Row>,
@@ -211,8 +248,8 @@ impl Process {
 
 #[derive(Default)]
 struct Links {
-    sessions: HashMap<Id, usize>,
-    cells: HashMap<Id, usize>,
+    sessions: Owners<Id>,
+    cells: Owners<Id>,
     running: HashSet<usize>,
     by_turn: HashMap<Id, HashSet<usize>>,
 }
@@ -247,13 +284,20 @@ impl Links {
             None
         }
     }
-    fn remember(&mut self, i: usize, h: &Handle) {
-        if let Some(id) = h.session {
-            self.sessions.insert(id, i);
+    fn remember_cell(&mut self, i: usize, e: &Fact) {
+        if e.wrapper.is_some_and(|s| s != Status::Running) {
+            self.cells.close(i);
+        } else if let Some(id) = e.call.handle.cell {
+            self.cells.bind(id, i);
         }
-        if let Some(id) = h.cell {
-            self.cells.insert(id, i);
+    }
+    fn remember(&mut self, i: usize, e: &Fact, owner: &Tool) {
+        if owner.closed {
+            self.sessions.close(i);
+        } else if let Some(id) = e.call.handle.session {
+            self.sessions.claim(id, i, owner.seq.into());
         }
+        self.remember_cell(i, e);
     }
     fn update(&mut self, i: usize, turn: Option<Id>, status: Status) {
         if status == Status::Running {
@@ -328,7 +372,6 @@ struct State {
     direct: HashMap<Id, usize>,
     ambiguous: HashSet<Id>,
     links: Links,
-    runs: Links,
     steps: HashMap<Option<Id>, Vec<usize>>,
     web: HashMap<Option<Id>, Vec<usize>>,
 }
@@ -339,7 +382,8 @@ impl State {
         let lower = c.name.trim().to_lowercase();
         let leaf = leaf(&lower);
         let wait = continuation(leaf);
-        let target = if wait {
+        let eligible = wait && (leaf != "wait" || c.handle.cell.is_some());
+        let target = if eligible {
             self.links
                 .resolve(&c.handle, e.turn, |i| self.graph.tools[i].seq)
         } else {
@@ -404,11 +448,9 @@ impl State {
                 };
                 p.push(e.seq);
                 self.graph.processes.push(p);
-            } else if wait
-                && let Some(p) = self.runs.resolve(&c.handle, e.turn, |i| {
-                    self.graph.tools[self.graph.processes[i].tool].seq
-                })
-            {
+            } else if let Some(p) = target.and_then(|index| self.graph.tools[index].process) {
+                // A second, process-only lookup could choose an owner that
+                // was ambiguous in the full graph, e.g. a shared batch.
                 let run = &mut self.graph.processes[p];
                 run.continuations.push(i);
                 run.push(e.seq);
@@ -435,32 +477,24 @@ impl State {
             p.push(e.seq);
             if !shared {
                 p.results.push(e.seq);
-                p.status = tool.evidence;
-                self.runs.remember(index, &e.call.handle);
+                p.status = self.graph.tools[p.tool].status;
             } else {
                 p.status = p.status.settled();
             }
-            self.runs
-                .update(index, self.graph.tools[p.tool].turn, p.status);
         }
     }
     fn apply(&mut self, i: usize, e: &Fact) {
         let result = matches!(e.kind, Kind::Result);
         let tools = &mut self.graph.tools;
         let t = &mut tools[i];
-        // Completing the outer script does not establish the shell exit.
-        let outcome = |t: &Tool| {
-            if e.script_only && (t.command || t.process.is_some()) {
-                Status::Unknown
-            } else {
-                e.status
+        let mut observe = |t: &mut Tool, index| {
+            if t.observe_status(e) {
+                self.graph
+                    .diagnostics
+                    .push((e.seq, "TOOL_RESULT_CONFLICT", index));
             }
         };
-        t.status = if t.children > 0 {
-            e.wrapper.unwrap_or_else(|| outcome(t))
-        } else {
-            outcome(t)
-        };
+        observe(t, i);
         if t.refs.last() != Some(&e.seq) {
             t.refs.push(e.seq);
         }
@@ -481,7 +515,7 @@ impl State {
                 n.refs.push(e.seq)
             }
             if children == 1 {
-                n.status = outcome(n);
+                observe(n, j);
                 n.timing(end, stop, ms, recorded);
                 execution = j;
             } else if result {
@@ -500,22 +534,21 @@ impl State {
         if children > 1 && nested.iter().any(|t| t.command) {
             for id in &e.call.handle.sessions {
                 if !nested.iter().any(|t| t.input_session == Some(*id)) {
-                    self.links.sessions.entry(*id).or_insert(i);
+                    self.links.sessions.claim(*id, i, tools[i].seq.into());
                 }
             }
         }
         let exec = &tools[execution];
         if exec.logical && exec.command {
-            self.links.remember(execution, &e.call.handle)
-        } else if exec.target.is_none()
-            && let Some(cell) = e.call.handle.cell
-        {
+            self.links.remember(execution, e, exec)
+        } else if exec.target.is_none() {
             // For multiple children, execution is the wrapper, not an arbitrary child.
-            self.links.cells.insert(cell, execution);
+            self.links.remember_cell(execution, e);
         }
         if let Some(k) = exec.target {
+            let polled_session = exec.input_session;
             let parent = &mut tools[k];
-            parent.status = outcome(parent);
+            observe(parent, k);
             if parent.refs.last() != Some(&e.seq) {
                 parent.refs.push(e.seq)
             }
@@ -525,10 +558,15 @@ impl State {
             }
             parent.correlate();
             if parent.command {
-                self.links.remember(k, &e.call.handle);
+                self.links.remember(k, e, parent);
                 self.links.update(k, parent.turn, parent.status);
-            } else if let Some(cell) = e.call.handle.cell {
-                self.links.cells.insert(cell, k);
+            } else {
+                if e.terminal_process
+                    && let Some(id) = polled_session
+                {
+                    self.links.sessions.close_key(k, id);
+                }
+                self.links.remember_cell(k, e);
             }
         }
         if self.graph.tools[i].track {
@@ -677,16 +715,24 @@ pub fn analyze_pages(pages: &[Vec<Fact>], markers: Vec<Marker>) -> Result<Graph,
                     group.push(e)
                 }
             }
+            Kind::ProcessEnd => {
+                if let Some(key) = e.call.handle.session
+                    && let Some(&i) = state.links.sessions.get(&key)
+                    && state.graph.tools[i].turn == e.turn
+                {
+                    state.links.sessions.ended(key, e.seq.into());
+                    state.links.update(i, e.turn, Status::Unknown);
+                }
+            }
             Kind::End => state.end(e),
             Kind::Web => {
                 state.register(e, &e.call, None);
             }
             Kind::Abort => {
-                for (i, p) in state.graph.processes.iter_mut().enumerate() {
+                for p in &mut state.graph.processes {
                     let turn = state.graph.tools[p.tool].turn;
                     if p.status.active() && (e.turn.is_none() || turn == e.turn) {
                         p.status = Status::Interrupted;
-                        state.runs.update(i, turn, p.status);
                     }
                 }
                 for (i, t) in state.graph.tools.iter_mut().enumerate() {

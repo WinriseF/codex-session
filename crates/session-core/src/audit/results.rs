@@ -13,7 +13,7 @@ fn valid(id: &str) -> bool {
     !id.is_empty() && !matches!(id, "null" | "undefined") && units(id) <= 256
 }
 
-fn script_status(text: &str) -> Option<Status> {
+pub(crate) fn script_status(text: &str) -> Option<Status> {
     if starts_with_word(text, "Script completed") {
         Some(Status::Completed)
     } else if starts_with_word(text, "Script running") {
@@ -313,6 +313,9 @@ pub(crate) struct ResultData {
 }
 
 impl ResultData {
+    pub fn terminal_process(&self) -> bool {
+        self.exit_code.is_some() || (self.structured && self.status != Status::Running)
+    }
     pub fn wrapper_status(&self) -> Option<Status> {
         self.wrapper.filter(|_| !self.structured)
     }

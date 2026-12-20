@@ -1,5 +1,6 @@
 // Independent checks for the local rollout verifier. Retain counters and
 // locations, never whole transcripts. Only fixed labels and counts escape.
+import { ExecutionEvidence } from './verify-execution.mjs'
 import { observeRolloutShape } from './rollout-shapes.mjs'
 
 const names = {
@@ -53,7 +54,16 @@ async function* lines(stream) {
   if (parts.length) yield take(Buffer.concat(parts), false)
 }
 
-export async function verifyRows(stream, index, summary, { result, inferredModels }, pricing) {
+export async function verifyRows(
+  stream,
+  index,
+  summary,
+  { result, inferredModels },
+  pricing,
+  analysis,
+  runs
+) {
+  const execution = new ExecutionEvidence()
   const stats = {
     lines: 0,
     records: 0,
@@ -119,6 +129,7 @@ export async function verifyRows(stream, index, summary, { result, inferredModel
       continue
     }
     observeRolloutShape(row, stats)
+    execution.observe(row, at.line, currentTurn)
     const { type, payload: p } = row ?? {}
     check('record type', typeof type === 'string' && record?.type === type)
     if (
@@ -253,6 +264,9 @@ export async function verifyRows(stream, index, summary, { result, inferredModel
     if (t.first !== undefined) check('first token ms', actual?.firstResponseLatencyMs === t.first)
   }
   verifyTools(result, calls, reference, check)
+  for (const run of runs) for (const ref of run.sourceRefs) reference(ref)
+  for (const batch of analysis.executions) for (const ref of batch.sourceRefs) reference(ref, true)
+  execution.verify(result, analysis, runs, stats, check)
   verifyLedger(
     {
       responses,

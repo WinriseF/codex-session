@@ -275,7 +275,6 @@ fn runs(rows: &mut [Entry], graph: &Graph, tools: &[Activity]) -> Result<VecDequ
         let link = &graph.tools[p.tool];
         let id = tool.call_id.as_ref().ok_or(Error::Limit)?;
         let mut output = String::new();
-        let mut exit_code = None;
         let mut session_id = None;
         let mut cell_id = None;
         for &seq in &p.results {
@@ -292,7 +291,6 @@ fn runs(rows: &mut [Entry], graph: &Graph, tools: &[Activity]) -> Result<VecDequ
                     data.output = String::new();
                 }
             }
-            exit_code = data.exit_code.or(exit_code);
             if data.ids.session_id.is_some() {
                 session_id = data.ids.session_id.clone()
             }
@@ -331,7 +329,7 @@ fn runs(rows: &mut [Entry], graph: &Graph, tools: &[Activity]) -> Result<VecDequ
                 .collect(),
             source_refs: p.refs.clone(),
             output: linked.then_some((!output.is_empty()).then_some(output)),
-            exit_code: linked.then_some(exit_code),
+            exit_code: linked.then_some(link.exit_code),
             session_id: linked.then_some(session_id),
             cell_id: linked.then_some(cell_id),
         })
@@ -401,6 +399,7 @@ impl Journal {
                 "TOOL_CALL_MISSING" => format!("结果 {id} 没有可关联的调用"),
                 "DUPLICATE_TOOL_CALL" => format!("调用 ID {id} 被重复使用"),
                 "DUPLICATE_TOOL_RESULT" => format!("调用 {id} 出现多个结果"),
+                "TOOL_RESULT_CONFLICT" => format!("调用 {id} 的终止状态或退出码互相冲突"),
                 _ => format!("调用 {id} 没有可关联的结果"),
             };
             let process = tool

@@ -294,10 +294,13 @@ impl Collector {
     pub fn finish(mut self) -> Result<Audit, Error> {
         // Command IDs and tool call IDs occupy separate namespaces.
         let offset = self.tool_reads.len();
+        // Count a shell read once per command with at least one explicit
+        // path, including repeated paths and multi-operand commands.
+        let mut counted = vec![false; self.shell_reads.len()];
         let mut paths = indexmap::IndexMap::<String, ReadGroup>::new();
-        for (base, groups) in [
-            (0, reads(self.tool_reads)?),
-            (offset, reads(self.shell_reads)?),
+        for (base, groups, shell) in [
+            (0, reads(self.tool_reads)?, false),
+            (offset, reads(self.shell_reads)?, true),
         ] {
             for group in groups {
                 let row = paths
@@ -308,6 +311,10 @@ impl Collector {
                         occurrences: vec![],
                     });
                 for i in group.indices {
+                    if shell && !counted[i] {
+                        self.report.read_operations += 1;
+                        counted[i] = true;
+                    }
                     let (id, ctx) = &self.sources[base + i];
                     row.occurrences.push(Occurrence {
                         id: format!("read-{id}-{}", row.path.key),

@@ -177,6 +177,7 @@ pub fn reads(rows: Vec<Read>) -> Result<Vec<Group>, Error> {
     let mut budget = 64usize * 1024 * 1024;
     for (index, row) in rows.into_iter().enumerate() {
         let mut script = false;
+        let mut options = true;
         let mut args = match (&row.script, &row.command) {
             (Some((source, dialect, argv)), Some(name)) => {
                 script_args(source, dialect, *argv, name)
@@ -186,7 +187,51 @@ pub fn reads(rows: Vec<Read>) -> Result<Vec<Group>, Error> {
         .into_iter();
         while let Some((mut value, mut brace)) = args.next() {
             if let Some(cmd) = row.command.as_deref() {
-                if cmd == "sed" {
+                if cmd == "nl" {
+                    // A formatter without a file reads stdin. Neither a
+                    // numbering style nor the output target is an operand.
+                    if value.contains(['<', '>']) {
+                        break;
+                    }
+                    if value == "-" {
+                        continue;
+                    }
+                    if options && value.starts_with('-') {
+                        match value.as_str() {
+                            "--" => options = false,
+                            "-p" | "--no-renumber" => {}
+                            "-b"
+                            | "-d"
+                            | "-f"
+                            | "-h"
+                            | "-i"
+                            | "-l"
+                            | "-n"
+                            | "-s"
+                            | "-v"
+                            | "-w"
+                            | "--body-numbering"
+                            | "--section-delimiter"
+                            | "--footer-numbering"
+                            | "--header-numbering"
+                            | "--line-increment"
+                            | "--join-blank-lines"
+                            | "--number-format"
+                            | "--number-separator"
+                            | "--starting-line-number"
+                            | "--number-width" => {
+                                args.next();
+                            }
+                            v if v.starts_with("--") && v.contains('=') => {}
+                            v if v
+                                .as_bytes()
+                                .get(1)
+                                .is_some_and(|c| b"bdfhilnsvw".contains(c)) => {}
+                            _ => break,
+                        }
+                        continue;
+                    }
+                } else if cmd == "sed" {
                     match value.as_str() {
                         "-e" | "--expression" => {
                             script = true;

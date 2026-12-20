@@ -115,7 +115,6 @@ impl Collector {
             if flags.search {
                 self.report.search_operations += 1;
             } else if flags.read {
-                self.report.read_operations += 1;
                 self.shell_reads.push(Read {
                     id: item.id.clone(),
                     cwd: process.context.cwd.as_deref().map(str::to_owned),

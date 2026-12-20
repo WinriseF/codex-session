@@ -418,3 +418,17 @@ test('only unique same-turn command records corroborate a collected process exit
     })
   }
 })
+
+test('read verification distinguishes repeated files, pipelines and valid but swapped references', async () => {
+  const cmd = "nl -ba src/demo.rs | sed -n '2,8p'; sed -n '3,6p' src/other.rs\nhead -n 2 src/demo.rs"
+  const log = raw(context, tool('x', 'exec_command', { cmd }), receipt('x', end(0)))
+  const verified = await verify(log)
+  assert.deepEqual(verified.errors, {})
+  assert.equal(verified.stats.checkedReads, 3)
+  const altered = await verify(log, (_, __, { result: r }) => {
+    const [a, b] = r.fileAudit.reads
+    b.occurrences.push(a.occurrences.pop())
+  })
+  assert.equal(altered.errors['read source'], 1)
+  assert.equal(altered.errors['read count'], undefined)
+})

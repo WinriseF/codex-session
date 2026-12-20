@@ -86,6 +86,7 @@ pub fn summary(name: &str, subcommand: Option<&str>) -> String {
         "select-string" => "搜索文本内容",
         "get-content" => "读取文件内容",
         "cat" => "读取文件内容",
+        "nl" => "按行号读取文件",
         "get-childitem" => "查看目录内容",
         "ls" => "查看目录内容",
         "dir" => "查看目录内容",

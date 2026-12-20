@@ -12,7 +12,16 @@ const RUNTIME_COMMANDS: &[&str] = &[
     "node", "deno", "python", "python3", "py", "ruby", "php", "java",
 ];
 const SEARCH_COMMANDS: &[&str] = &["rg", "grep", "findstr", "select-string", "find"];
-const READ_COMMANDS: &[&str] = &["get-content", "gc", "cat", "head", "tail", "sed", "type"];
+const READ_COMMANDS: &[&str] = &[
+    "get-content",
+    "gc",
+    "cat",
+    "head",
+    "tail",
+    "nl",
+    "sed",
+    "type",
+];
 const FILE_MUTATION_COMMANDS: &[&str] = &[
     "set-content",
     "add-content",

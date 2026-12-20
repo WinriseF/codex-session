@@ -89,3 +89,26 @@ describe('file evidence', async () => {
     )
   })
 })
+
+it('按明确的文件操作数统计 nl，跳过行号格式、选项值、输出重定向和管道输入', async () => {
+  const audit = await auditFiles(
+    { type: 'turn_context', payload: { cwd: '/work' } },
+    shell("nl -ba src/demo.rs | sed -n '1,8p'"),
+    shell("nl -s 'not-a-file.txt' -w 8 -b a -i 2 -v 10 -- src/a.rs src/b.rs"),
+    shell("nl --number-separator option.txt --body-numbering=a 'src/demo.rs' > output.txt"),
+    shell('cat src/c.rs | nl -ba | head -n 4'),
+    shell('nl -ba -'),
+    shell('nl --unknown value.txt'),
+    shell('nl -ba "$DYNAMIC"')
+  )
+  assert.deepEqual(
+    audit.reads.map((r) => [r.path, r.count]),
+    [
+      ['/work/src/a.rs', 1],
+      ['/work/src/b.rs', 1],
+      ['/work/src/c.rs', 1],
+      ['/work/src/demo.rs', 2]
+    ]
+  )
+  assert.equal(audit.readOperations, 4)
+})

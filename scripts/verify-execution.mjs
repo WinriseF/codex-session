@@ -53,12 +53,38 @@ function script(source) {
   return { name: callee.property.name, fields }
 }
 
-function readPath(name, fields) {
-  if (name === 'read_file') return fields.path ?? fields.file_path
+// Check complete lists of simple lexical reads. Avoid interpreting
+// substitutions, conditional execution, redirections, or directory changes.
+function readPaths(name, fields) {
+  const path = (value) =>
+    typeof value === 'string' &&
+    value.length <= 1024 &&
+    /^[\w./-]+$/.test(value) &&
+    !value.includes('..') &&
+    !value.includes('//') &&
+    (value.includes('/') ||
+      /\.[\w-]{1,16}$/.test(value) ||
+      /^(?:README|Makefile|Dockerfile|LICENSE)$/i.test(value))
+      ? value.replace(/^\.\//, '')
+      : undefined
+  if (name === 'read_file') {
+    const file = path(fields.path ?? fields.file_path)
+    return file ? [file] : []
+  }
   const cmd = fields.cmd ?? fields.command
-  if (typeof cmd !== 'string' || cmd.length > 1024) return
-  // Single plain operand. No options that can change the meaning of a path.
-  return /^(?:cat|(?:head|tail)(?: -(?:n )?\d+)?|sed -n '\d+(?:,\d+)?p') +([./\w][\w./-]*)$/.exec(cmd)?.[1]
+  if (typeof cmd !== 'string' || cmd.length > 4096) return []
+  const paths = []
+  for (const segment of cmd.split(/[;\n]/)) {
+    if (!segment.trim()) continue
+    const match =
+      /^(?:cat|nl(?: -ba)?|(?:head|tail)(?: -(?:n )?\d+)?|sed -n '\d+(?:,\d+)?p') +(['"]?)([./\w][\w./-]*)\1(?: *\| *sed -n '\d+(?:,\d+)?p')?$/.exec(
+        segment.trim()
+      )
+    const file = path(match?.[2])
+    if (!file) return []
+    paths.push(file)
+  }
+  return paths
 }
 
 function decode(p) {
@@ -82,16 +108,7 @@ function decode(p) {
   const target = name === 'wait' ? fields.cell_id : fields.session_id
   if (poll && !(Number.isSafeInteger(target) || (typeof target === 'string' && target.length > 0))) return
   if (poll && (Object.hasOwn(fields, 'sessionId') || Object.hasOwn(fields, 'cellId'))) return
-  const path = readPath(name, fields)
-  const read =
-    typeof path === 'string' &&
-    path.length <= 1024 &&
-    /^[\w./-]+$/.test(path) &&
-    !path.includes('..') &&
-    !path.includes('//')
-      ? path.replace(/^\.\//, '')
-      : undefined
-  return { nested, name, poll, read, target: poll ? String(target) : undefined }
+  return { nested, name, poll, reads: readPaths(name, fields), target: poll ? String(target) : undefined }
 }
 
 const code = (n) => Number.isInteger(n) && n >= -(2 ** 31) && n < 2 ** 31
@@ -194,8 +211,13 @@ export class ExecutionEvidence {
     for (const r of runs) unique(processes, r.sourceRefs[0]?.line, r)
     for (const b of analysis.executions)
       unique(batches, b.sourceRefs[0]?.line, new Set(b.sourceRefs.map((s) => s.line)))
-    for (const f of result.fileAudit.reads)
-      for (const o of f.occurrences) unique(files, o.sourceRef?.line, { path: f.path, ...o })
+    for (const f of result.fileAudit.reads) {
+      for (const o of f.occurrences) {
+        const line = o.sourceRef?.line
+        if (!files.has(line)) files.set(line, [])
+        files.get(line).push({ path: f.path, callId: o.callId, status: o.status })
+      }
+    }
     const sessions = new Map(),
       cells = new Map()
     const observe = (t, c) => {
@@ -217,16 +239,19 @@ export class ExecutionEvidence {
           if (origin.session) this.terminals.push({ origin, out })
         }
       }
-      if (!origin.read) return
-      const f = files.get(origin.line)
-      stats.checkedReads++
-      check(
-        'read source',
-        f?.callId === t?.callId &&
-          !!f &&
-          (f.path === origin.read || (!origin.read.startsWith('/') && f.path.endsWith('/' + origin.read)))
-      )
-      check('read outcome', f?.status === out.status)
+      if (!origin.reads.length) return
+      const remaining = [...(files.get(origin.line) ?? [])]
+      check('read count', remaining.length === origin.reads.length)
+      for (const path of origin.reads) {
+        stats.checkedReads++
+        const index = remaining.findIndex(
+          (f) =>
+            f.callId === t?.callId &&
+            (f.path === path || (!path.startsWith('/') && f.path.endsWith('/' + path)))
+        )
+        check('read source', index >= 0)
+        if (index >= 0) check('read outcome', remaining.splice(index, 1)[0].status === out.status)
+      }
     }
     Object.assign(stats, {
       executionCalls: this.calls.length,

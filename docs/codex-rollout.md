@@ -39,6 +39,10 @@ SDK 用以下规则区分这些证据。
 - 轮询明确返回退出码后，旧进程停止接受新轮询。对并行批次的单一轮询只结束指定句柄。同一 ID 有多个未区分的持有者时保持未知。Cell 与进程句柄分开处理。
 - 已经发出的多个轮询可以乱序返回。迟到的运行状态不能重新打开进程。终止证据互相矛盾时保留来源，清除退出码，给出 `TOOL_RESULT_CONFLICT`。工具、进程和文件读取使用同一归属判断。
 
+## Shell 文件读取
+
+上游[命令解析器](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/shell-command/src/parse_command.rs#L2712-L2728)区分带文件操作数的 `nl` 和仅用于格式化的管道阶段。[官方管道测试](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/shell-command/src/parse_command.rs#L893-L906)覆盖 `nl -ba 文件 | sed -n '起始,末尾p'`。SDK 只提取可确认的路径，跳过行号格式、分隔符及选项参数。Shell 读取次数按有可识别路径的命令计，多个文件仍各自保留来源。读取状态描述关联进程的结果，不能凭一次成功退出断言每个操作数的内容均已读取。
+
 ## 回归与后续核验
 
 - `tests/codex-rollout.test.mjs` 用合成记录检查上述格式、独立时钟、脚本和命令状态、物理命令构成与未知字段。`tests/accuracy.test.mjs` 检查打印依据和项目筛选。`tests/reconcile.test.mjs` 故意改变预期来源、时间和覆盖数。

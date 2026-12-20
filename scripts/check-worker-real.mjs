@@ -10,7 +10,7 @@ import { serveSdk } from './serve-sdk.mjs'
 
 // The Worker and Node verifier use the same inputs and hash boundaries.
 // Only the trusted SDK build is imported. The local log remains a File.
-async function evaluate(api, audit, files, mode, concurrency, cancelFirst) {
+async function evaluate(api, audit, files, mode, concurrency, cancelFirst, afterAnalysis) {
   const [file] = files
   let firstProgressMs
   const start = performance.now()
@@ -80,6 +80,7 @@ async function evaluate(api, audit, files, mode, concurrency, cancelFirst) {
     }
   }
   const ms = Math.round(performance.now() - start)
+  if (afterAnalysis) await afterAnalysis()
   const encoder = new TextEncoder()
   const hashes = []
   // Split long arrays after measurement. Never build a single JSON
@@ -98,6 +99,13 @@ async function evaluate(api, audit, files, mode, concurrency, cancelFirst) {
     } else await fieldHash(key, part)
   }
   async function fieldHash(key, field) {
+    // Some result fields contain several long arrays. Hash each list in
+    // chunks too, preserving the order and names of its parent fields.
+    if (['result.activity', 'result.tokenUsage', 'result.performance', 'result.fileAudit'].includes(key)) {
+      await check(key, Object.keys(field))
+      for (const [name, item] of Object.entries(field)) await fieldHash(key + '.' + name, item)
+      return
+    }
     if (!Array.isArray(field)) return check(key, field)
     await check(key, field.length)
     for (let i = 0; i < field.length; i += 64) await check(key, field.slice(i, i + 64))
@@ -138,7 +146,7 @@ async function nodeResult(build, sources, mode) {
 }
 
 const worker = `${evaluate.toString()}
-self.onmessage = async ({data:{files,mode,measure}}) => {
+self.onmessage = async ({data:{files,mode,measure,sample}}) => {
   const Instance = WebAssembly.Instance
   const memories = []
   let readerBytes = 0
@@ -171,7 +179,13 @@ self.onmessage = async ({data:{files,mode,measure}}) => {
     const api = await import('/sdk/index.js')
     const audit = mode==='detail' ? await import('/sdk/audit/index.js') : undefined
     const cancelFirst = mode === 'folder' && !measure
-    const result = await evaluate(api,audit,files,mode,2,cancelFirst)
+    // Hold the result while the harness takes an end-of-analysis sample.
+    // Do not start hashing or post any log content across the boundary.
+    const afterAnalysis = sample && (() => new Promise(resolve => {
+      self.onmessage = resolve
+      postMessage('analyzed')
+    }))
+    const result = await evaluate(api,audit,files,mode,2,cancelFirst,afterAnalysis)
     if (mode === 'folder') {
       if (!remote || terminated !== (cancelFirst ? 2 : 1)) throw Error()
       result.remote = remote
@@ -195,19 +209,28 @@ async function sampleRenderers(browser) {
   await session.detach()
   const pids = processInfo.filter((p) => p.type === 'renderer').map((p) => p.id)
   if (!pids.length) throw Error('rss')
-  let peakKiB = 0
-  const timer = setInterval(() => {
+  let peakKiB = 0,
+    analysisMiB
+  function sample() {
     const { status, stdout } = spawnSync('/bin/ps', ['-p', pids.join(','), '-o', 'rss='], {
       encoding: 'utf8'
     })
     if (status !== 0) peakKiB = NaN
     else peakKiB = Math.max(peakKiB, ...stdout.trim().split(/\s+/).map(Number))
-  }, 100)
+  }
+  const timer = setInterval(sample, 100)
   return {
     stop: () => clearInterval(timer),
-    peakMiB() {
-      if (!peakKiB) throw Error('rss')
-      return Math.round(peakKiB / 1024)
+    analyzed() {
+      sample()
+      analysisMiB = Math.round(peakKiB / 1024)
+      peakKiB = 0
+    },
+    peaks() {
+      sample()
+      if (!analysisMiB || !peakKiB) throw Error('rss')
+      const verificationMiB = Math.round(peakKiB / 1024)
+      return { analysisMiB, verificationMiB, rendererMiB: Math.max(analysisMiB, verificationMiB) }
     }
   }
 }
@@ -227,9 +250,12 @@ async function check(build, sources, mode, measure) {
     const page = await context.newPage()
     await page.goto(origin)
     await page.locator('input').setInputFiles(sources.map((s) => s.path))
-    if (measure && process.env.CODEX_SESSION_RENDERER_RSS === '1') rss = await sampleRenderers(browser)
+    if (measure && process.env.CODEX_SESSION_RENDERER_RSS === '1') {
+      rss = await sampleRenderers(browser)
+      await page.exposeFunction('analyzed', rss.analyzed)
+    }
     const result = await page.evaluate(
-      ({ mode, measure, sizes }) =>
+      ({ mode, measure, sizes, sample }) =>
         new Promise((resolve) => {
           const worker = new Worker('/worker.js', { type: 'module' })
           const timer = setTimeout(() => finish(null), 180000)
@@ -238,7 +264,13 @@ async function check(build, sources, mode, measure) {
             worker.terminate()
             resolve(data)
           }
-          worker.onmessage = ({ data }) => finish(data)
+          worker.onmessage = ({ data }) => {
+            if (data !== 'analyzed') return finish(data)
+            window.analyzed().then(
+              () => worker.postMessage('continue'),
+              () => finish(null)
+            )
+          }
           worker.onerror = worker.onmessageerror = () => finish(null)
           const selected = Array.from(document.querySelector('input').files)
           if (selected.length !== sizes.length || selected.some((f, i) => f.size < sizes[i]))
@@ -246,12 +278,12 @@ async function check(build, sources, mode, measure) {
           const files = selected.map((file, i) =>
             file.size === sizes[i] ? file : new File([file.slice(0, sizes[i])], file.name)
           )
-          worker.postMessage({ files, mode, measure })
+          worker.postMessage({ files, mode, measure, sample })
         }),
-      { mode, measure, sizes: sources.map((s) => s.size) }
+      { mode, measure, sample: !!rss, sizes: sources.map((s) => s.size) }
     )
     if (!result) throw Error('worker')
-    if (rss) result.rendererMiB = rss.peakMiB()
+    if (rss) Object.assign(result, rss.peaks())
     return result
   } finally {
     rss?.stop()
@@ -304,7 +336,11 @@ async function run(root, builds) {
         console.log(mode, 'median', i, {
           ms: median('ms'),
           readerBytes: median('readerBytes'),
-          ...(runs[0].rendererMiB && { rendererMiB: median('rendererMiB') }),
+          ...(runs[0].rendererMiB && {
+            analysisMiB: median('analysisMiB'),
+            verificationMiB: median('verificationMiB'),
+            rendererMiB: median('rendererMiB')
+          }),
           ...(folder && { firstProgressMs: median('firstProgressMs') })
         })
       }

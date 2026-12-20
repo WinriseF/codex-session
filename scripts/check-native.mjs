@@ -12,6 +12,8 @@ const hash = (value) => createHash('sha256').update(JSON.stringify(value)).diges
 // links object references, loads optional Shell grammars and sorts paths.
 async function packagedDetail(files, start, shell) {
   const { detailCollector } = await import('../dist/audit/projection.js')
+  // Explicitly exercise the browser transport even though this verifier runs in Node.
+  const { readTextPage } = await import('../dist/audit/parser.js')
   const { openTimeline } = await import('../dist/timeline.js')
   const grammar = shell ? await import('../dist/audit/shell-analysis.js') : undefined
   const stats = { digests: [], steps: 0, decoded: 0, records: 0, ms: performance.now() - start }
@@ -26,7 +28,7 @@ async function packagedDetail(files, start, shell) {
     const run = job.completed.audit
     const overview = run({ detail: { finish: shell } })
     const pages = []
-    for (let page = run({ detail: 'page' }); page; page = run({ detail: 'page' })) pages.push(page)
+    for (let page = readTextPage(job.completed); page; page = readTextPage(job.completed)) pages.push(page)
     const processes = []
     if (grammar) {
       for (const page of pages) {

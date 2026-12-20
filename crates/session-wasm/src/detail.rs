@@ -8,7 +8,7 @@ use codex_session_core::{
         command::shell::{Step, Syntax},
         files::evidence::{Collector, ShellAudit},
         search::directory::Paths,
-        tools::detail::{Journal, Report, Stream},
+        tools::detail::{Journal, Page, Report, Stream},
     },
 };
 use serde::Deserialize;
@@ -113,10 +113,8 @@ pub(super) fn command(
             }
         }
         Command::Page => {
-            if let Some(page) = t.report.as_mut().ok_or(Error::Limit)?.page() {
+            if let Some(page) = t.next_page()? {
                 write_json(out, &page)
-            } else {
-                t.report = None;
             }
         }
         Command::Commands | Command::Paths | Command::Finish(_) => return Err(Error::Limit),
@@ -134,7 +132,39 @@ pub(super) fn command(
     }
     Ok(())
 }
+
+// Output starts with the offset of the JSON metadata. Before it are
+// length-prefixed UTF-8 bodies, so the host never needs a JSON string
+// containing the escaped commands, process output or event previews.
+#[unsafe(no_mangle)]
+pub extern "C" fn detail_page_v1() -> i32 {
+    super::respond(|bridge| {
+        let task = bridge.detail.as_mut().ok_or(Error::Limit)?;
+        let Some(mut page) = task.next_page()? else {
+            return Ok(());
+        };
+        let out = &mut bridge.output;
+        out.extend_from_slice(&[0; 4]);
+        page.drain_text(|text| {
+            out.extend_from_slice(&(text.len() as u32).to_le_bytes());
+            out.extend_from_slice(text.as_bytes());
+        });
+        let start = (out.len() as u32).to_le_bytes();
+        out[..4].copy_from_slice(&start);
+        write_json(out, &page);
+        Ok(())
+    })
+}
+
 impl Task {
+    fn next_page(&mut self) -> Result<Option<Page>, Error> {
+        let page = self.report.as_mut().ok_or(Error::Limit)?.page();
+        if page.is_none() {
+            self.report = None;
+        }
+        Ok(page)
+    }
+
     pub fn shell_step(&mut self, syntax: Option<Syntax>) -> Result<Step, Error> {
         self.shell
             .as_mut()

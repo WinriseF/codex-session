@@ -98,6 +98,7 @@ Chrome 159.0.8154.110 模块 Worker 在 100 MiB 档的耗时从 71.25 ms 降至 
 - `executionCalls` 统计核对范围内有可用 ID 的调用，按已核对、证据冲突、缺少配对或目标、截断、当前参考解析器不支持分列。五项之和必须一致。缺少目标可能是前一次调用超出了参考解析器能力，不直接判定为 SDK 错误。
 - `checkedTargets`、`checkedExits` 和 `checkedReads` 独立统计可核实的续接目标、退出码和读取状态。同一文件内可复用的数字进程 ID 单列。只有进程 ID 在两套证据中均唯一且回合一致时，才比较后台完成记录与收取到的退出码。原始证据彼此矛盾单列为 `commandExitConflicts`。与独立预期不符才计入 `mismatches`。
 - 对直接文件读取和静态文件操作数，按同一来源行逐项核对路径、出现次数及所属进程的状态。覆盖 `cat`、`head`、`tail`、`sed` 和 `nl` 的简单序列，包含 `cat -n` 和末尾单个静态输出重定向。用重定向目标替换输入路径，保持总数不变，验证能发现来源错误。另测同一文件被多条命令重复读取。涉及替换、条件执行和目录切换时不据此推断独立结果。
+- `tests/bridge.test.mjs` 逐页对照详情文本页和原始 JSON 页，覆盖非 ASCII 字符、开头的 BOM、转义、空输出、未关联结果、长度越界和无效 UTF-8。原生对照中的详情和 Shell 模式使用还原后的完整页，与原生 Rust 输出逐页比对。
 - Rust 的输出保留测试和 `tests/accuracy.test.mjs` 覆盖带命名空间的读取、命令和轮询、复用 ID、结果先到及并行批次。对比进程输出原文、来源行、文件状态、搜索位置和命令导出顺序。
 - `tests/reconcile.test.mjs` 互换两个合法的结果位置、读取位置、目标及退出码，要求能定位具体错误。另测结果先到、缺失、重复、截断、跨回合和 ID 复用。`tests/accuracy.test.mjs` 验证多进程批次、Cell 结束、最后一次输出收取、迟到结果和互相矛盾的终止证据。
 
@@ -532,6 +533,12 @@ CODEX_SESSION_BENCH_MODES=import,query,files npm run bench:real -- "$ROLLOUTS" "
 
 用 `npm run test:worker:real -- "$ROLLOUTS" --bench-folder "$BASE_DIST" dist` 交替运行五轮。每次从空库开始，计时包含时间线初始化、辅助 Worker 启动、全部读取与提交、首次总查询和释放。记录最大文件的首次进度时间 `firstProgressMs` 和辅助端完成数 `remote`。常驻端依次记录各文件读取器和数据库的线性内存容量，取单个实例的最大值 `readerBytes`，不累加，不含辅助端或 JS 堆。目录测试保留回调返回的文件快照以便计时后逐项核对。
 
-在提供 `/bin/ps` 且 RSS 单位为 KiB 的系统，可另跑 `CODEX_SESSION_RENDERER_RSS=1 npm run test:worker:real -- "$ROLLOUTS" --bench-folder "$BASE_DIST" dist`。`--bench-detail` 也支持此开关。测试页面选择文件后，记录该 Chrome 进程已有的渲染进程 ID。在 Worker 启动至结果摘要返回期间，每 100 ms 采样一次，`rendererMiB` 取单个渲染进程的最大采样值。采样可能漏掉短时峰值和随后创建的进程，不代表整个浏览器的总占用。采样会引入额外开销，正常计时请关闭此开关。
+在提供 `/bin/ps` 且 RSS 单位为 KiB 的系统，可另跑 `CODEX_SESSION_RENDERER_RSS=1 npm run test:worker:real -- "$ROLLOUTS" --bench-folder "$BASE_DIST" dist`。`--bench-detail` 也支持此开关。测试页面选择文件后，记录该 Chrome 进程已有的渲染进程 ID。每 100 ms 采样一次，解析结束后暂停 Worker，额外采样一次再开始分块核验。记录三个值，单位都是 MiB。
+
+- `analysisMiB` 取 Worker 启动到 SDK 返回结果的单个渲染进程峰值，包括模块加载和保留的 WASM 内存。
+- `verificationMiB` 取结果校验期间的峰值，此时仍持有原结果。校验大数组时每次最多序列化 64 项，包括详情中的用量样本、活动请求和工具列表。
+- `rendererMiB` 取两阶段的较大值。比较版本时使用同一份脚本，分开报告解析与校验。各指标分别取中位数。
+
+采样可能漏掉短时峰值和随后创建的进程，不代表整个浏览器的总占用。采样会引入额外开销，正常计时请关闭此开关。
 
 Node 先用第一个构建处理相同输入。每个 Chrome Worker 都分段计算结果摘要，与 Node 结果比较。目录模式核对按输入顺序排列的快照、报告和总查询。即使只提供当前构建，也会核验这两种环境。只输出汇总计数、耗时、重试状态和可选的核心内存容量。文件被替换或缩短、压缩文件变动、结果不同、单轮超时均视为失败。单文件模式要求最大文件保持不变。Chrome 通道由 CHROME_CHANNEL 指定，默认 chrome。

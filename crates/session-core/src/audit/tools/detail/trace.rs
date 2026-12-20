@@ -31,7 +31,7 @@ pub struct Trace {
     turn: u32,
     turn_id: Option<Text>,
     timestamp: Option<Text>,
-    preview: String,
+    pub(super) preview: String,
     refs: Vec<Row>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool: Option<u32>,

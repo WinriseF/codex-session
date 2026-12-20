@@ -24,6 +24,7 @@ interface Binding {
   media_v1?(len: number, first: number, last: number, images: number): number
   directory_page_v1?(token: number, len: number): number
   audit_v1?: PageWriter
+  detail_page_v1?(): number
   exec_v1?(len: number, first: number, last: number, seq: number): number
   record_v2?(len: number, first: number, last: number, mode: number): number
   rows_page_v1?(len: number, last: number): number
@@ -480,6 +481,12 @@ export function bind(
     timeline,
     orderedIds: (message: unknown) => send<string[]>(wasm.ordered_ids_v1, JSON.stringify(message)),
     audit,
+    detailPage() {
+      if (!wasm.detail_page_v1) throw new SessionError('WASM_INIT')
+      const length = wasm.detail_page_v1()
+      if (length < 0) readResult(length)
+      if (length > 0) return new DataView(wasm.memory.buffer, wasm.output(), length)
+    },
     directoryPage,
     legacyPage<T>(data: Uint8Array, flags: number) {
       const entry = wasm.legacy_page_v1

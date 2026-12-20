@@ -121,6 +121,29 @@ pub enum Page {
     Trace(Vec<Trace>),
 }
 
+impl Page {
+    /// Extract text in row order without flattening it into the metadata.
+    /// Empty placeholders retain the distinction between absent and null.
+    pub fn drain_text(&mut self, mut emit: impl FnMut(&str)) {
+        match self {
+            Page::Processes(rows) => {
+                for row in rows {
+                    emit(&std::mem::take(&mut row.command));
+                    if let Some(Some(output)) = &mut row.output {
+                        emit(&std::mem::take(output));
+                    }
+                }
+            }
+            Page::Trace(rows) => {
+                for row in rows {
+                    emit(&std::mem::take(&mut row.preview));
+                }
+            }
+            Page::Tools(_) | Page::Requests(_) => {}
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Report {
     tools: std::vec::IntoIter<Activity>,

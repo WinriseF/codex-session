@@ -205,3 +205,61 @@ test('header pages distinguish absent, empty and UTF-8 strings after opaque fiel
     ]
   )
 })
+
+test('detail text pages match the JSON bridge across boundaries and preserve linked empty outputs', async () => {
+  const { readProjection } = await import('../dist/audit/projection.js')
+  const { readTextPage } = await import('../dist/audit/parser.js')
+  const text = '\uFEFF字\0"\\\r\n🌲'
+  const rows = [{ type: 'turn_context', payload: { turn_id: 't', model: 'm' } }]
+  for (let i = 0; i < 520; i++) {
+    const call_id = 'call' + i
+    const cmd = text + i
+    rows.push({
+      type: 'response_item',
+      payload: { type: 'function_call', name: 'exec_command', call_id, arguments: JSON.stringify({ cmd }) }
+    })
+    if (i % 3 !== 2)
+      rows.push({
+        type: 'response_item',
+        payload: { type: 'function_call_output', call_id, output: i % 3 ? '' : text + i }
+      })
+  }
+  const input = encode(rows.map((r) => JSON.stringify(r)).join('\r\n'))
+  async function pages(binary) {
+    const { task } = await readProjection(input, {})
+    task.audit({ detail: { finish: false } })
+    const read = binary ? () => readTextPage(task) : () => task.audit({ detail: 'page' })
+    const result = []
+    for (let page = read(); page; page = read()) result.push(page)
+    return result
+  }
+  const actual = await pages(true)
+  assert.deepEqual(actual, await pages(false))
+  assert.ok(actual.filter((p) => p.trace).length > 1)
+  assert.ok(actual.filter((p) => p.processes).length > 1)
+  const runs = actual.flatMap((p) => p.processes ?? [])
+  assert.equal(runs.length, 520)
+  for (const [i, run] of runs.entries()) {
+    assert.equal(run.command, text + i)
+    if (i % 3 === 2) assert.equal(Object.hasOwn(run, 'output'), false)
+    else assert.equal(run.output, i % 3 ? null : text + i)
+  }
+})
+
+test('detail text pages reject invalid lengths, trailing data and invalid UTF-8', async () => {
+  const { readTextPage } = await import('../dist/audit/parser.js')
+  const json = encode('{"trace":[{"preview":""}]}')
+  for (const data of [
+    [1, 2, 3],
+    [3, 0, 0, 0, ...json],
+    [255, 255, 255, 255, ...json],
+    [4, 0, 0, 0, ...json],
+    [8, 0, 0, 0, 255, 255, 255, 255, ...json],
+    [9, 0, 0, 0, 0, 0, 0, 0, 1, ...json],
+    [9, 0, 0, 0, 1, 0, 0, 0, 255, ...json],
+    [4, 0, 0, 0, 123]
+  ]) {
+    const page = new DataView(Uint8Array.from(data).buffer)
+    assert.throws(() => readTextPage({ detailPage: () => page }), { code: 'WASM_RUNTIME' })
+  }
+})

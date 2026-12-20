@@ -2,6 +2,7 @@
 
 ## 0.3.0-rc.1 · Unreleased
 
+- In browsers, transfer detail commands, process output and trace previews as length-prefixed UTF-8 alongside page metadata. Node keeps the JSON page reader. Keep the JS and WASM assets from the same build.
 - Start local timeline imports while the helper Worker initializes. Stop an unused helper as soon as the batch finishes and release local input locks on cancellation or callback failure.
 - Reuse a single input page for large Zstd Files and Blobs decoded by WebAssembly when BYOB is available.
 - Reduce detail memory by retaining process output only for possible process owners. File search and command export skip output bodies and tool previews after extracting the evidence they need.

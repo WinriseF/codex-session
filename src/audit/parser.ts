@@ -3,6 +3,7 @@
 import type { DetailPage as Page, DetailSummary as Summary } from '../contracts.js'
 import type { TimelineAnalysis } from '../timeline.js'
 import type { bind } from '../wasm.js'
+import { SessionError } from '../types.js'
 import type {
   FileAudit,
   ParseDiagnostic,
@@ -24,6 +25,48 @@ export function optional<T extends object>(value: T) {
   return value as WithoutNull<T>
 }
 
+const decoder = new TextDecoder('utf-8', { ignoreBOM: true, fatal: true })
+
+/** @internal Decode the borrowed page before the next call can grow WASM memory. */
+export function readTextPage(engine: Engine): Page | undefined {
+  const view = engine.detailPage()
+  if (!view) return
+  try {
+    return decodePage(view)
+  } catch {
+    throw new SessionError('WASM_RUNTIME')
+  }
+}
+
+// Only actual strings have a body. Missing and null fields stay distinct.
+function decodePage(view: DataView) {
+  if (view.byteLength < 4) throw new SessionError('WASM_RUNTIME')
+  const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength)
+  const end = view.getUint32(0, true)
+  if (end < 4 || end >= bytes.length) throw new SessionError('WASM_RUNTIME')
+  const page = JSON.parse(decoder.decode(bytes.subarray(end))) as Page
+  let pos = 4
+  function text() {
+    if (pos + 4 > end) throw new SessionError('WASM_RUNTIME')
+    const length = view.getUint32(pos, true)
+    pos += 4
+    if (pos + length > end) throw new SessionError('WASM_RUNTIME')
+    const start = pos
+    pos += length
+    return decoder.decode(bytes.subarray(start, pos))
+  }
+  if ('processes' in page) {
+    for (const row of page.processes) {
+      row.command = text()
+      if (row.output != null) row.output = text()
+    }
+  } else if ('trace' in page) {
+    for (const row of page.trace) row.preview = text()
+  }
+  if (pos !== end) throw new SessionError('WASM_RUNTIME')
+  return page
+}
+
 export function parseCodexSession(
   refs: SourceRef[],
   analysis: TimelineAnalysis,
@@ -41,7 +84,13 @@ export function parseCodexSession(
     processes: ProcessRun[] = [],
     trajectory: TraceEvent[] = []
   const ref = (n: number) => refs[n - 1]
-  for (let page = run<Page>({ detail: 'page' }); page; page = run<Page>({ detail: 'page' })) {
+  // Separate UTF-8 bodies reduce renderer RSS. In Node the original JSON
+  // pages have the lower process peak on the same large detail input.
+  const readPage =
+    typeof process !== 'undefined' && process.versions?.node
+      ? () => run<Page>({ detail: 'page' })
+      : () => readTextPage(engine)
+  for (let page = readPage(); page; page = readPage()) {
     if ('tools' in page) {
       for (const t of page.tools) {
         tools.push(Object.assign(optional(t), { sourceRefs: t.sourceRefs.map(ref) }) as ToolActivity)

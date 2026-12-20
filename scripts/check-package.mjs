@@ -171,15 +171,18 @@ try {
           const detail=await audit.parseDetail(file)
           if(analytics.tokenMetrics(detail.result.tokenUsage).total.total!==150||!analytics.deepRules.includes('inline-media'))throw Error('analytics')
           if(detail.result.tokenUsage.total.total!==150 || !(await audit.verifyCompaction(file)).equal)throw Error('audit')
+          const processText = String.fromCharCode(0xfeff) + '雪🦀'
           const auditRows=[
             {type:'turn_context',payload:{turn_id:'t',model:'demo',cwd:'/repo'}},
             {type:'response_item',payload:{type:'function_call',name:'exec_command',call_id:'one',arguments:{cmd:'cat src/{a,b}.ts; git status',shell:'bash'}}},
-            {type:'response_item',payload:{type:'function_call_output',call_id:'one',output:{exit_code:0}}},
+            {type:'response_item',payload:{type:'function_call_output',call_id:'one',output:{exit_code:0,output:processText}}},
             {type:'token_usage_record',payload:{turn_id:'t',model:'demo',usage:{input_tokens:2,output_tokens:1,total_tokens:3}}}
           ]
           const rich=new File([auditRows.map(r=>JSON.stringify(r)).join('\\n')],'rich.jsonl')
           const {result:r}=await audit.analyzeDetail(rich)
           if(r.fileAudit.reads.length!==2||r.processes[0].analysis.commands[0].category!=='git'||r.trajectory.findIndex(e=>e.step)!==1)throw Error('audit graph')
+          const command=auditRows[1].payload.arguments.cmd
+          if(r.processes[0].command!==command||r.processes[0].output!==processText||!r.trajectory.some(e=>e.preview===command))throw Error('detail text')
           const long=new File([JSON.stringify({type:'event_msg',payload:{type:'user_message',message:'x'.repeat(160000)}})],'long.jsonl')
           if((await audit.parseDetail(long)).result.trajectory[0].kind!=='user')throw Error('cross-page message')
           const index=await audit.createTraceIndex(long)

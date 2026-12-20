@@ -1,6 +1,6 @@
 //! Lexical evidence only. No filesystem operations or shell expansion.
 pub mod evidence;
-use super::command::{shell, surrounded, tokenize};
+use super::command::{file_tokens, shell, surrounded};
 use crate::Error;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -112,7 +112,7 @@ pub struct Read {
 // parser. Token vectors never have to cross the host boundary twice.
 fn script_args(source: &str, dialect: &str, argv: bool, name: &str) -> Vec<(String, bool)> {
     let expand = !argv && matches!(dialect, "bash" | "generic");
-    let tokens = tokenize(source, dialect);
+    let tokens = file_tokens(source, dialect, argv);
     let start = tokens
         .iter()
         .position(|t| shell::normalize(&t.value) == name)
@@ -186,19 +186,25 @@ pub fn reads(rows: Vec<Read>) -> Result<Vec<Group>, Error> {
         }
         .into_iter();
         while let Some((mut value, mut brace)) = args.next() {
-            if let Some(cmd) = row.command.as_deref() {
+            if let Some(cmd) = row.command.as_deref()
+                && options
+            {
+                if value == "--" {
+                    options = false;
+                    // Without -e or -f the first positional argument is the script.
+                    if cmd == "sed" && !script {
+                        args.next();
+                    }
+                    continue;
+                }
                 if cmd == "nl" {
                     // A formatter without a file reads stdin. Neither a
                     // numbering style nor the output target is an operand.
-                    if value.contains(['<', '>']) {
-                        break;
-                    }
                     if value == "-" {
                         continue;
                     }
-                    if options && value.starts_with('-') {
+                    if value.starts_with('-') {
                         match value.as_str() {
-                            "--" => options = false,
                             "-p" | "--no-renumber" => {}
                             "-b"
                             | "-d"
@@ -256,13 +262,13 @@ pub fn reads(rows: Vec<Read>) -> Result<Vec<Group>, Error> {
                             let Some(next) = args.next() else { break };
                             (value, brace) = next;
                         }
+                        "-n" if cmd == "cat" => continue,
                         "-encoding" | "-delimiter" | "-filter" | "-include" | "-exclude"
                         | "-totalcount" | "-tail" | "-readcount" | "-stream" | "-n" | "--lines"
                         | "-c" | "--bytes" => {
                             args.next();
                             continue;
                         }
-                        ">" | ">>" => continue,
                         v if v.starts_with('-') => continue,
                         _ => {}
                     }

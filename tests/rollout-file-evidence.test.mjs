@@ -112,3 +112,58 @@ it('按明确的文件操作数统计 nl，跳过行号格式、选项值、输�
   )
   assert.equal(audit.readOperations, 4)
 })
+
+const generic = (cmd) => call(cmd, 'exec_command', { cmd })
+it('区分 cat 编号选项、head 与 tail 的取值选项和重定向目标', async () => {
+  const audit = await auditFiles(
+    { type: 'turn_context', payload: { cwd: '/repo' } },
+    generic('cat -n src/a.txt > build/out.txt'),
+    generic("cat src/a.txt 2> 'build/error log.txt'"),
+    generic('head -n 8 src/b.txt >> build/append.txt'),
+    generic('tail -c 12 src/b.txt 2>&1'),
+    generic("sed -n '1,2p' src/c.txt>build/compact.txt"),
+    generic('nl -ba src/c.txt &>build/all.txt'),
+    generic('cat >build/out.txt'),
+    generic("sed 2>log.txt -- 's/a/b/' src/d.txt"),
+    generic('cat -- -leading.txt')
+  )
+  assert.deepEqual(audit.reads.map((f) => [f.path, f.count]).sort(), [
+    ['/repo/-leading.txt', 1],
+    ['/repo/src/a.txt', 2],
+    ['/repo/src/b.txt', 2],
+    ['/repo/src/c.txt', 2],
+    ['/repo/src/d.txt', 1]
+  ])
+  assert.equal(audit.readOperations, 8)
+})
+it('保留引号、转义和直接 argv 内的重定向字符，仅解析真正的 Shell 语法', async () => {
+  const audit = await auditFiles(
+    generic("cat 'src/a>b.txt' > 'out one.txt'"),
+    generic('cat src/c\\>d.txt 2>err.txt'),
+    generic("nl -ba 'src/e>f.txt'"),
+    generic('cat <src/g.txt >> result.txt'),
+    {
+      type: 'response_item',
+      payload: {
+        type: 'local_shell_call',
+        call_id: 'argv',
+        action: { type: 'exec', command: ['cat', 'src/h>i.txt'] }
+      }
+    },
+    {
+      type: 'response_item',
+      payload: {
+        type: 'local_shell_call',
+        call_id: 'nested',
+        action: { type: 'exec', command: ['bash', '-lc', 'cat src/j.txt > out.txt'] }
+      }
+    }
+  )
+  assert.deepEqual(audit.reads.map((f) => f.path).sort(), [
+    'src/a>b.txt',
+    'src/c>d.txt',
+    'src/e>f.txt',
+    'src/h>i.txt',
+    'src/j.txt'
+  ])
+})

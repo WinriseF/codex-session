@@ -332,12 +332,26 @@ fn dynamic(raw: &str, dialect: &str) -> bool {
 }
 
 pub fn tokenize<'a>(s: &'a str, dialect: &str) -> Vec<Token<'a>> {
+    tokenize_inner(s, dialect, false)
+}
+
+pub(super) fn file_tokens<'a>(s: &'a str, dialect: &str, argv: bool) -> Vec<Token<'a>> {
+    tokenize_inner(s, dialect, !argv && s.contains(['<', '>']))
+}
+
+// Only the file operand view omits redirect targets. Public token offsets,
+// literal argv and quoted or escaped operators retain their original meaning.
+fn tokenize_inner<'a>(s: &'a str, dialect: &str, redirects: bool) -> Vec<Token<'a>> {
     let escape = match dialect {
         "powershell" => '\x60',
         "cmd" => '^',
         _ => '\\',
     };
     let mut iter = s.char_indices().peekable();
+    let redirect = |i: usize, c: char| {
+        redirects && (matches!(c, '<' | '>') || c == '&' && s[i..].starts_with("&>"))
+    };
+    let mut skip_target = false;
     let mut out = vec![];
     while let Some(&(start, c)) = iter.peek() {
         let space = |c: char| c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace());
@@ -345,9 +359,28 @@ pub fn tokenize<'a>(s: &'a str, dialect: &str) -> Vec<Token<'a>> {
             iter.next();
             continue;
         }
+        if redirect(start, c) {
+            let rest = &s[start..];
+            // A here-document or process substitution isn't a filename.
+            if rest.starts_with("<<") || rest.starts_with("<(") || rest.starts_with(">(") {
+                break;
+            }
+            if c == '&' {
+                iter.next();
+            }
+            iter.next();
+            iter.next_if(|(_, op)| matches!(op, '>' | '&' | '|'));
+            skip_target = true;
+            continue;
+        }
         let (mut quote, mut quoted, mut value) = (None, false, String::new());
         let mut end = s.len();
-        while let Some((i, ch)) = iter.next() {
+        while let Some(&(i, ch)) = iter.peek() {
+            if quote.is_none() && redirect(i, ch) {
+                end = i;
+                break;
+            }
+            iter.next();
             if quote == Some(ch) {
                 if dialect == "powershell"
                     && ch == '\''
@@ -372,7 +405,16 @@ pub fn tokenize<'a>(s: &'a str, dialect: &str) -> Vec<Token<'a>> {
                 value.push(ch)
             }
         }
+        if skip_target {
+            skip_target = false;
+            continue;
+        }
         let raw = &s[start..end];
+        // A descriptor adjacent to a redirect is not a positional argument.
+        if redirects && s[end..].starts_with(['<', '>']) && raw.bytes().all(|b| b.is_ascii_digit())
+        {
+            continue;
+        }
         out.push(Token {
             raw,
             value,
@@ -385,6 +427,29 @@ pub fn tokenize<'a>(s: &'a str, dialect: &str) -> Vec<Token<'a>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn redirect_targets_are_excluded_only_from_script_file_operands() {
+        let text = r#"cat 2>"error log.txt" src/a.txt>>out.txt 'b>c.txt' d\>e.txt"#;
+        let values =
+            |tokens: Vec<Token<'_>>| tokens.into_iter().map(|t| t.value).collect::<Vec<_>>();
+        assert_eq!(
+            values(file_tokens(text, "generic", false)),
+            ["cat", "src/a.txt", "b>c.txt", "d>e.txt"]
+        );
+        assert_eq!(
+            values(file_tokens(text, "generic", true)),
+            values(tokenize(text, "generic"))
+        );
+        assert_eq!(
+            values(file_tokens(
+                "cat a.txt <<END\nignored.txt\nEND",
+                "bash",
+                false
+            )),
+            ["cat", "a.txt"]
+        );
+    }
+
     #[test]
     fn semantics() {
         assert_eq!(classify("get-content").visibility, "hide");

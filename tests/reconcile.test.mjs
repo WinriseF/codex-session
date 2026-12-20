@@ -432,3 +432,16 @@ test('read verification distinguishes repeated files, pipelines and valid but sw
   assert.equal(altered.errors['read source'], 1)
   assert.equal(altered.errors['read count'], undefined)
 })
+
+test('independent read checks reject output paths in place of input operands', async () => {
+  const cmd = 'cat -n src/a.rs > out.txt; head -n 1 src/b.rs 2>err.txt'
+  const log = raw(context, tool('x', 'exec_command', { cmd }), receipt('x', end(0)))
+  const verified = await verify(log)
+  assert.deepEqual(verified.errors, {})
+  assert.equal(verified.stats.checkedReads, 2)
+  const changed = await verify(log, (_, __, { result: r }) => {
+    r.fileAudit.reads[0].path = 'out.txt'
+  })
+  assert.equal(changed.errors['read source'], 1)
+  assert.equal(changed.errors['read count'], undefined)
+})

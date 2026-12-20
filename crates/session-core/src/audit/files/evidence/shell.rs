@@ -123,7 +123,7 @@ impl Collector {
                     script: Some((
                         item.raw.clone(),
                         analysis.dialect.name().to_owned(),
-                        process.direct,
+                        process.direct && item.parent_id.is_none(),
                     )),
                 });
                 self.sources

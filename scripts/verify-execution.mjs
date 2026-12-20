@@ -53,8 +53,8 @@ function script(source) {
   return { name: callee.property.name, fields }
 }
 
-// Check complete lists of simple lexical reads. Avoid interpreting
-// substitutions, conditional execution, redirections, or directory changes.
+// Only accept simple reads with at most one literal output redirect at
+// the end. Skip substitutions, conditional execution and directory changes.
 function readPaths(name, fields) {
   const path = (value) =>
     typeof value === 'string' &&
@@ -76,9 +76,10 @@ function readPaths(name, fields) {
   const paths = []
   for (const segment of cmd.split(/[;\n]/)) {
     if (!segment.trim()) continue
+    const input = segment.trim().replace(/(?: +[12]|&)?>>? *[./\w][\w./-]*$/, '')
     const match =
-      /^(?:cat|nl(?: -ba)?|(?:head|tail)(?: -(?:n )?\d+)?|sed -n '\d+(?:,\d+)?p') +(['"]?)([./\w][\w./-]*)\1(?: *\| *sed -n '\d+(?:,\d+)?p')?$/.exec(
-        segment.trim()
+      /^(?:cat(?: -n)?|nl(?: -ba)?|(?:head|tail)(?: -(?:n )?\d+)?|sed -n '\d+(?:,\d+)?p') +(['"]?)([./\w][\w./-]*)\1(?: *\| *sed -n '\d+(?:,\d+)?p')?$/.exec(
+        input.trimEnd()
       )
     const file = path(match?.[2])
     if (!file) return []

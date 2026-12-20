@@ -2,6 +2,7 @@
 
 ## 0.3.0-rc.1 · Unreleased
 
+- Preserve file operands after `cat -n` and keep shell redirection targets out of the file audit. Preserve quoted and escaped characters and literal argv.
 - Recognize file operands of nl and count shell reads only when the command has an identifiable file path. Preserve separate evidence for repeated reads.
 - Retire collected process handles, distinguish later reuse from ambiguous ownership and keep conflicting exits unknown. Verify continuation targets, exit codes and read evidence against independent raw records.
 - Read protocol turn timestamps and aliases, distinguish Code Mode outcomes from shell results and report recorded command outcomes in the optional inventory.

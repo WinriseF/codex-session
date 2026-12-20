@@ -43,6 +43,8 @@ SDK 用以下规则区分这些证据。
 
 上游[命令解析器](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/shell-command/src/parse_command.rs#L2712-L2728)区分带文件操作数的 `nl` 和仅用于格式化的管道阶段。[官方管道测试](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/shell-command/src/parse_command.rs#L893-L906)覆盖 `nl -ba 文件 | sed -n '起始,末尾p'`。SDK 只提取可确认的路径，跳过行号格式、分隔符及选项参数。Shell 读取次数按有可识别路径的命令计，多个文件仍各自保留来源。读取状态描述关联进程的结果，不能凭一次成功退出断言每个操作数的内容均已读取。
 
+官方对 [`cat`](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/shell-command/src/parse_command.rs#L2488-L2518) 和 [`head`](https://github.com/openai/codex/blob/07dbaa63b2fbff7a0e8540b8ac07541613435d9f/codex-rs/shell-command/src/parse_command.rs#L2594-L2641) 分开解析。`cat -n` 的下一个参数可以是文件，`head -n` 后面要先取行数。SDK 在提取文件参数时另行跳过 Shell 重定向目标，保留公共分词结果及其原始偏移。直接参数数组中的 `>` 只表示字面字符。`bash -lc` 等包装命令中的脚本仍按 Shell 语法处理。
+
 ## 回归与后续核验
 
 - `tests/codex-rollout.test.mjs` 用合成记录检查上述格式、独立时钟、脚本和命令状态、物理命令构成与未知字段。`tests/accuracy.test.mjs` 检查打印依据和项目筛选。`tests/reconcile.test.mjs` 故意改变预期来源、时间和覆盖数。

@@ -122,6 +122,82 @@ test('filtered daily/project buckets and percentiles use raw turn samples, physi
   assert.equal(db.query().performance.firstResponseP50Ms, null)
   db.dispose()
 })
+test('project and daily totals preserve alternating models and nonadjacent steps', async () => {
+  const db = await createTimeline({ day: utc })
+  try {
+    const file = timelineFile('one', await db.analyze(bytes(context(), step(1))))
+    const point = (cwd, model, ms, n) => ({
+      ...file.samples[0],
+      cwd,
+      model,
+      timestamp: ms == null ? undefined : stamp(ms),
+      input: n,
+      freshInput: n,
+      output: 0,
+      total: n
+    })
+    const samples = [
+      point('/a', 'm', 4, 1),
+      point('/a', 'n', 6, 2),
+      point('/a', 'm', 1, 4),
+      point('/b', 'm', 3, 8),
+      point('/a', 'm', 86400000, 16),
+      point('/a', 'm', 2, 32),
+      point('/a', 'm', null, 64)
+    ]
+    db.put({ ...file, samples, total: 127 })
+    const totals = (rows) => rows.map((r) => [r.key, r.total, r.sessionCount])
+    const all = db.query()
+    assert.deepEqual(totals(all.projects), [
+      ['/a', 119, 1],
+      ['/b', 8, 1]
+    ])
+    assert.deepEqual(totals(all.daily), [
+      ['2026-01-01', 47, 1],
+      ['2026-01-02', 16, 1]
+    ])
+    assert.equal(all.daily[0].lastUsedAt, stamp(6))
+    const filtered = db.query({ project: '/a', model: 'm', dateTo: '2026-01-01' })
+    assert.deepEqual(totals(filtered.daily), [['2026-01-01', 37, 1]])
+    assert.equal(filtered.projects[0].lastUsedAt, stamp(4))
+    assert.equal(filtered.activity.requestCount, 3)
+    assert.equal(db.query({ model: 'n' }).total.total, 2)
+  } finally {
+    db.dispose()
+  }
+})
+
+test('repeated queries retain timestamp tie breaks and replace derived file data together', async () => {
+  const db = await createTimeline({ day: () => '2026-01-01' })
+  try {
+    const file = timelineFile('one', await db.analyze(bytes(context(), step(1))))
+    const point = (timestamp) => ({ ...file.samples[0], timestamp })
+    const laterText = '2026-01-01T08:00:00+08:00'
+    const samples = [point(laterText), point('2026-01-01T00:00:00Z'), point('unknown')]
+    const end = '2026-01-01T00:01:00Z'
+    db.put({ ...file, samples, total: 310, endedAt: end })
+    const all = db.query()
+    assert.equal(all.unallocatedTokens, 10)
+    assert.equal(all.projects[0].lastUsedAt, end)
+    assert.equal(all.daily[0].lastUsedAt, end)
+    const filtered = db.query({ model: 'm' })
+    assert.equal(filtered.unallocatedTokens, 0)
+    assert.equal(filtered.daily[0].lastUsedAt, laterText)
+    assert.equal(filtered.projects[0].lastUsedAt, laterText)
+    assert.deepEqual(db.query(), all)
+    assert.throws(() => db.put({ ...file, size: -1 }), { code: 'RESOURCE_LIMIT' })
+    assert.deepEqual(db.query(), all)
+    db.put({ ...file, samples: [point('no-zone-b'), point('no-zone-a')], total: 1 })
+    const updated = db.query()
+    assert.equal(updated.unallocatedTokens, 0)
+    assert.equal(updated.total.total, 200)
+    assert.equal(updated.projects[0].lastUsedAt, 'no-zone-b')
+    assert.equal(updated.daily[0].lastUsedAt, 'no-zone-b')
+  } finally {
+    db.dispose()
+  }
+})
+
 test('live suffix snapshots replace the resident file atomically and never finalize partial lines twice', async () => {
   const db = await createTimeline({ day: utc })
   const tail = db.follow('active')

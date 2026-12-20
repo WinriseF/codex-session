@@ -17,6 +17,8 @@ struct Point {
     project: Arc<str>,
     model: Option<Arc<str>>,
     timestamp: Option<String>,
+    #[serde(skip)]
+    instant_ms: Option<i64>,
     usage: Counts,
     activity: Activity,
 }
@@ -55,6 +57,8 @@ pub struct File {
     last: Option<String>,
     project: String,
     total: Option<u64>,
+    #[serde(skip)]
+    unallocated: u64,
     samples: Vec<Point>,
     turns: Vec<Turn>,
 }
@@ -97,7 +101,10 @@ impl File {
         models.extend(self.models.iter().map(String::as_str));
         let mut best = self.project.as_str();
         let mut highest = 0;
-        for point in &self.samples {
+        // Derive these only on insertion, including normalized snapshots
+        // received from older bindings. Keep the original string for output.
+        for point in &mut self.samples {
+            point.instant_ms = point.timestamp.as_deref().and_then(calendar::instant);
             observed = checked_sum(observed, point.usage.total)?;
             if let Some(model) = point.model.as_deref().filter(|s| !s.is_empty()) {
                 models.insert(model);
@@ -123,6 +130,7 @@ impl File {
         // The transient input keeps the recorded counter for diagnostics and
         // pricing. Only the index uses the reconciled value for ranking.
         self.total = self.total.max((observed > 0).then_some(observed));
+        self.unallocated = self.total.unwrap_or_default().saturating_sub(observed);
         Ok(())
     }
 
@@ -177,6 +185,9 @@ impl Filter {
     }
 }
 
+// Sort by instant first, then by the original string for ties and unknowns.
+type LastUse<'a> = (Option<i64>, Option<&'a str>);
+
 #[cfg_attr(feature = "bindings", derive(ts_rs::TS), ts(rename = "TimelineBucket"))]
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -199,7 +210,7 @@ impl<'a> Bucket<'a> {
         key: &'a str,
         usage: Counts,
         missing: u64,
-        time: Option<&'a str>,
+        time: LastUse<'a>,
     ) -> Result<(), Error> {
         self.key = key;
         if self.last_file != index {
@@ -208,10 +219,8 @@ impl<'a> Bucket<'a> {
         }
         self.counts.add(usage)?;
         self.unallocated = checked_sum(self.unallocated, missing)?;
-        let instant = time.and_then(calendar::instant);
-        if instant > self.latest || (instant == self.latest && time > self.last_used_at) {
-            self.last_used_at = time;
-            self.latest = instant;
+        if time > (self.latest, self.last_used_at) {
+            (self.latest, self.last_used_at) = time;
         }
         Ok(())
     }
@@ -507,7 +516,7 @@ impl Timeline {
             let index = out.source_ids.len();
             let mut add = |project: &'a str,
                            day: Option<&'a str>,
-                           time: Option<&'a str>,
+                           time: LastUse<'a>,
                            usage: Counts,
                            missing: u64|
              -> Result<(), Error> {
@@ -524,31 +533,41 @@ impl Timeline {
                 }
                 Ok(())
             };
-            let mut missing = f.total.unwrap_or_default();
-            for p in &f.samples {
-                missing = missing.saturating_sub(p.usage.total);
-                if filter.matches(&p.project, p.model.as_deref(), p.day.as_deref()) {
-                    out.activity.add(p)?;
-                    add(
-                        &p.project,
-                        p.day.as_deref(),
-                        p.timestamp.as_deref(),
-                        p.usage,
-                        0,
-                    )?;
+            // Adjacent steps often share both buckets. Only combine their
+            // integer counts and most recent timestamp. Activity retains
+            // the original order, including floating-point duration sums.
+            for group in f.samples.chunk_by(|a, b| {
+                a.project == b.project
+                    && a.day == b.day
+                    && (filter.model.is_none() || a.model == b.model)
+            }) {
+                let first = &group[0];
+                let day = first.day.as_deref();
+                if !filter.matches(&first.project, first.model.as_deref(), day) {
+                    continue;
                 }
+                let mut usage = Counts::default();
+                let mut latest = (None, None);
+                for p in group {
+                    out.activity.add(p)?;
+                    usage.add(p.usage)?;
+                    latest = latest.max((p.instant_ms, p.timestamp.as_deref()));
+                }
+                add(&first.project, day, latest, usage, 0)?;
             }
             if filter.project.is_none()
                 && filter.model.is_none()
                 && filter.date_from.is_none()
                 && filter.date_to.is_none()
-                && missing > 0
+                && f.unallocated > 0
             {
+                let missing = f.unallocated;
+                let last = f.last.as_deref();
                 out.unallocated_tokens = checked_sum(out.unallocated_tokens, missing)?;
                 add(
                     &f.project,
                     f.end.as_deref().or(f.start.as_deref()),
-                    f.last.as_deref(),
+                    (last.and_then(calendar::instant), last),
                     Counts {
                         total: missing,
                         ..Default::default()

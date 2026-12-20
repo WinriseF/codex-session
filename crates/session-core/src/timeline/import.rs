@@ -155,6 +155,7 @@ impl Import {
                     day,
                     model,
                     timestamp: s.timestamp,
+                    instant_ms: None,
                     usage: Counts {
                         input: s.input,
                         cached_input: s.cached_input,
@@ -208,6 +209,7 @@ impl Import {
             last: f.ended_at.or(f.started_at),
             project,
             total: f.total,
+            unallocated: 0,
             samples,
             turns,
         })

@@ -18,13 +18,30 @@ function load(path, n) {
     compression: /\.zst$/i.test(path) ? 'zstd' : /\.gz$/i.test(path) ? 'gzip' : 'none'
   }
 }
+// Keep the import and first global query comparable with import mode.
+// Time a fixed number of resident queries, including result decoding.
+function residentQueries(db, metrics) {
+  const filters = [
+    {},
+    { minBytes: GiB },
+    { project: metrics.projects[0]?.key },
+    { dateFrom: metrics.daily[Math.floor(metrics.daily.length / 2)]?.key }
+  ]
+  const batch = () => filters.map((filter) => db.query(filter))
+  batch()
+  const start = performance.now()
+  let results
+  for (let i = 0; i < 10; i++) results = batch()
+  return { queryMs: performance.now() - start, results }
+}
+
 async function child() {
   const [dir, mode] = process.argv.slice(3)
   const paths = files()
   const { sizes, key } = JSON.parse(process.env.ROLLOUT_BENCH)
   if (hash(paths) !== key || sizes.some((n, i) => statSync(paths[i]).size < n)) throw Error('changed')
   const api = await import(pathToFileURL(resolve(dir, 'index.js')))
-  const audit = !['timeline', 'import'].includes(mode)
+  const audit = !['timeline', 'import', 'query'].includes(mode)
     ? await import(pathToFileURL(resolve(dir, 'audit/index.js')))
     : null
   const n = Math.max(...sizes)
@@ -42,7 +59,7 @@ async function child() {
   }
   const timer = setInterval(sample, 40).unref()
   const start = performance.now()
-  let value
+  let value, queryMs, importMs
   if (mode === 'messages') {
     value = await audit.searchFile(
       { file, query: 'codex', mode: 'messages' },
@@ -65,13 +82,19 @@ async function child() {
   } else {
     const db = await api.createTimeline()
     try {
-      if (mode === 'import') {
+      if (mode === 'import' || mode === 'query') {
         const reports = await db.import(
           sizes.flatMap((size, i) =>
             size ? [{ sourceId: String(i), input: () => load(paths[i], size) }] : []
           )
         )
         value = { reports, metrics: db.query() }
+        if (mode === 'query') {
+          importMs = Math.round(performance.now() - start)
+          const measured = residentQueries(db, value.metrics)
+          queryMs = Math.round(measured.queryMs)
+          value.queries = measured.results
+        }
       } else {
         for (const [i, size] of sizes.entries()) {
           if (size) db.put(api.timelineFile(String(i), await db.analyze(load(paths[i], size))))
@@ -82,7 +105,7 @@ async function child() {
       db.dispose()
     }
   }
-  const ms = Math.round(performance.now() - start)
+  const ms = queryMs ?? Math.round(performance.now() - start)
   clearInterval(timer)
   sample()
   const rss = process.resourceUsage().maxRSS / 1024
@@ -102,6 +125,7 @@ async function child() {
   console.log(
     JSON.stringify({
       ms,
+      importMs,
       rss,
       ...Object.fromEntries(Object.entries(high).map(([k, n]) => [k, n / 1024 ** 2])),
       digest: checksum.digest('hex')
@@ -122,7 +146,9 @@ function parent() {
   const defaults = ['timeline', 'detail', 'messages', 'search']
   const modes = process.env.CODEX_SESSION_BENCH_MODES?.split(',') ?? defaults
   for (const mode of modes) {
-    if (![...defaults, 'import', 'files'].includes(mode)) throw Error('mode')
+    if (![...defaults, 'import', 'files', 'query'].includes(mode)) throw Error('mode')
+    const fields = ['ms', 'rss', 'heapUsed', 'external', 'arrayBuffers']
+    if (mode === 'query') fields.push('importMs')
     let digest
     const results = builds.map(() => [])
     for (let i = 0; i < 5; i++) {
@@ -137,7 +163,15 @@ function parent() {
         digest ??= result.digest
         if (result.digest !== digest) throw Error('mismatch')
         results[j].push(result)
-        console.log(mode, i + 1, 'build', j, result.ms, Math.round(result.rss))
+        console.log(
+          mode,
+          i + 1,
+          'build',
+          j,
+          result.ms,
+          Math.round(result.rss),
+          ...(mode === 'query' ? [result.importMs] : [])
+        )
       }
     }
     for (const [j, r] of results.entries())
@@ -145,12 +179,7 @@ function parent() {
         mode,
         'median',
         j,
-        Object.fromEntries(
-          ['ms', 'rss', 'heapUsed', 'external', 'arrayBuffers'].map((k) => [
-            k,
-            Math.round(r.map((x) => x[k]).sort((a, b) => a - b)[2])
-          ])
-        )
+        Object.fromEntries(fields.map((k) => [k, Math.round(r.map((x) => x[k]).sort((a, b) => a - b)[2])]))
       )
   }
 }

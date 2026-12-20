@@ -82,6 +82,7 @@ Chrome 159.0.8154.110 模块 Worker 在 100 MiB 档的耗时从 71.25 ms 降至 
 
 ## 批量文件导入
 
+- `timeline.test.mjs` 检查跨时区同一时刻、无时区、交错模型、日期和项目、重复查询及同名替换。检查整数用量、最后使用时间、分组内文件数与未分配量。跨段再次出现的文件在同一分组只计一次。
 - `timeline.test.mjs` 对照混合压缩输入的串行和双线程导入，检查顺序、缓存回放、失败隔离、重复标识、资源限制、取消和销毁。另用磁盘 Blob 切片验证 Node 从原线程读取文件。
 - `scripts/check-package.mjs` 在 Chrome 模块 Worker 中启动已安装包的辅助 Worker，检查实际返回的文件条目和常驻数据库的总用量。
 - 测速时使用相同输入、上限和缓存状态，计入 Worker 启动、文件读取、解压、解析、提交与查询。核对文件数、失败数、各项覆盖计数和查询结果。单独报告进程 RSS，避免将其等同于 WASM 线性内存。
@@ -502,16 +503,17 @@ tests/analytics.test.mjs 与 tests/rollout-*.test.mjs 使用合成输入验证�
 
 `npm run bench:real -- /path/to/rollouts /path/to/baseline/dist dist` 只读显式提供的目录。至少一份日志的磁盘大小须达到 1 GiB。只传目录则测当前 dist。仅传入可信的 SDK 构建目录，脚本会加载其中的 JS。准备好的构建须包含同版本 JS、WASM 和语法资源。
 
-默认测试 `timeline,detail,messages,search`。可通过环境变量选择模式。下面单独对比全目录顺序导入和最大文件的路径搜索。
+默认测试 `timeline,detail,messages,search`。可通过环境变量选择模式。下面分别对比全目录顺序导入、导入后的重复查询和最大文件的路径搜索。
 
 ```sh
-CODEX_SESSION_BENCH_MODES=import,files npm run bench:real -- "$ROLLOUTS" "$BASE_DIST" dist
+CODEX_SESSION_BENCH_MODES=import,query,files npm run bench:real -- "$ROLLOUTS" "$BASE_DIST" dist
 ```
 
 - `import` 使用 `timeline.import` 和一次全局查询，比较逐文件报告与聚合结果。`timeline` 使用 `analyze`、`timelineFile` 和 `put`。`files` 使用固定关键词 `src/` 搜索路径，不传入可复用的搜索索引。
+- `query` 的 `importMs` 单列从创建时间线到全目录导入及首次全局查询的耗时。随后轮换全量、文件大小至少 1 GiB、用量最高的项目、从活跃日期列表中点开始的日期范围四种查询。缺少对应的项目或日期时使用全量。预热一组，`ms` 统计后续十组共 40 次同步查询的合计耗时，包含结果解码。比对逐文件报告、首次全局结果和最后一组的四份结果。RSS 仍为进程峰值，包含导入，不能当作查询独占内存。
 - 每次比较固定目录清单及文件字节前缀，适用于末尾追加。最大文件用于 File 搜索，运行期间应保持不变。不要在测试中覆写或替换文件。
 - 目录按顺序运行时间线分析、入库与总查询。最大文件分开测单遍详情、带 8 MiB 临时索引预算的可见消息首查和轨迹首查。两个搜索使用同一个固定词 `codex`。各用例的每轮使用独立的 Node 进程，交替运行构建，取 5 轮中位数。保留操作系统磁盘缓存。
-- 计时覆盖读取、解压和分析，排除入口模块导入与输出比对。RSS 为每个进程截至分析结束的峰值，包含启动开销。堆和外部内存按 40 ms 采样，可能遗漏短时峰值。内存单位为 MiB。
+- 除上述单独计时的重复查询外，计时覆盖读取、解压和分析，排除入口模块导入与输出比对。RSS 为每个进程截至分析结束的峰值，包含启动开销。堆和外部内存按 40 ms 采样，可能遗漏短时峰值。内存单位为 MiB。
 - 在采样结束后比对目录查询、详情、搜索结果的序列化摘要。摘要不一致、目录变化、读取或解析失败均中止。另用 `test:real` 做独立对账。不要提交本地日志、目录名或测试报告。
 
 ### Chrome Worker 真实文件核验

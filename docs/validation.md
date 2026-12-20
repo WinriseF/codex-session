@@ -478,7 +478,10 @@ node scripts/compare-blob.mjs "$work/baseline.mjs"
 
 ## 本地对账
 
-`npm run test:real -- /path/to/rollouts` 仅在开发者显式提供目录时运行，要求至少一份磁盘大小达到 1 GiB 的日志。脚本以首次枚举时的长度为边界，用 Node 解压与 JSON.parse 独立核对物理行、类型和解压后的原始字节范围。再按回合和用量重新配对旧格式与响应记录，核验步骤计数、累计来源、未分配用量、直接工具调用、来源引用及压缩模型提示。只输出计数和固定的错误类别。没有独立响应的旧格式步骤单列为 legacyOnlySteps，并核对原始单步用量。`tests/reconcile.test.mjs` 会故意更改来源、配对和计数，确认核对脚本能发现差异。无效行、不匹配或未配对响应使检查失败。对会覆写前缀的写入器请使用静止的原件。该脚本不参加自动化测试，不提交原始数据和实测报告。
+`npm run test:real -- /path/to/rollouts` 仅在开发者显式提供目录时运行，要求至少一份磁盘大小达到 1 GiB 的日志。脚本以首次枚举时的长度为边界，用 Node 解压与 JSON.parse 独立核对物理行、类型和解压后的原始字节范围。再按回合和用量重新配对旧格式与响应记录，核验步骤计数、累计来源、未分配用量、直接工具调用、来源引用及压缩模型提示。只输出计数和固定的错误类别。没有独立响应的旧格式步骤单列为 legacyOnlySteps，并核对原始单步用量。`tests/reconcile.test.mjs` 会故意更改来源、配对、计数、可计价步数与估价，确认核对脚本能发现差异。无效行、不匹配或未配对响应使检查失败。对会覆写前缀的写入器请使用静止的原件。该脚本不参加自动化测试，不提交原始数据和实测报告。
+
+- `verify-rows.mjs` 用原始记录独立配对。每份文件分别计算采用的累计量 `cumulativeTokens`、含步骤重建的摘要总量 `summaryTokens`、步骤和 `stepTokens` 和正差额 `unallocatedTokens`。汇总的 `tokens` 等于步骤和加正差额。累计不足的 `shortfallTokens` 不与其他文件的正差额抵消。证据冲突单列为 `pricingConflicts` 和 `responseConflicts`，只有结果与独立预期不符才计入 `mismatches`。
+- `measure-pricing.mjs` 给明确模型配置整数测试权重，分别核对分组覆盖 `pricedSteps` 和完整估价覆盖 `fullyPricedFiles`。每步普通输入、缓存读取、缓存写入、输出的权重依次为 2、1、3、4，输入达到 1024 时翻倍。权重只用来检查计算。缺模型、缺样本、继承、冲突、无效分类及正差额分别核对，完整估价与分组估价只在覆盖相同时要求一致。另用 1025 步合成输入检查分页边界、模型价格缺失和临界分档。
 
 tests/analytics.test.mjs 与 tests/rollout-*.test.mjs 使用合成输入验证公开 API、计价隔离、物理行、关联、取消与归档语义。
 

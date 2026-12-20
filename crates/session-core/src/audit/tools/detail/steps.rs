@@ -192,6 +192,8 @@ struct Usage {
     #[cfg_attr(feature = "bindings", ts(type = "'session' | 'possibly-inherited'"))]
     scope: &'static str,
     complete: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pricing_conflict: Option<bool>,
     context_window: Option<u64>,
     total: Option<Counters>,
     #[cfg_attr(feature = "bindings", ts(optional, type = "'cumulative' | 'samples'"))]
@@ -292,6 +294,7 @@ impl Journal {
                 status: usage.status,
                 scope: usage.scope,
                 complete: usage.complete,
+                pricing_conflict: usage.pricing_conflict,
                 context_window: usage.context_window,
                 total: usage.total.map(Counters::from),
                 total_source: usage.total_source,

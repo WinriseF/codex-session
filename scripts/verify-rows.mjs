@@ -51,7 +51,7 @@ async function* lines(stream) {
   if (parts.length) yield take(Buffer.concat(parts), false)
 }
 
-export async function verifyRows(stream, index, summary, { result, inferredModels }) {
+export async function verifyRows(stream, index, summary, { result, inferredModels }, pricing) {
   const stats = {
     lines: 0,
     records: 0,
@@ -60,6 +60,7 @@ export async function verifyRows(stream, index, summary, { result, inferredModel
     references: 0,
     uniqueResponses: 0,
     duplicateResponses: 0,
+    responseConflicts: 0,
     unpairedResponses: 0,
     legacyOnlySteps: 0,
     inferred: 0,
@@ -75,7 +76,7 @@ export async function verifyRows(stream, index, summary, { result, inferredModel
     }
   }
 
-  const ids = new Set(),
+  const ids = new Map(),
     responses = [],
     mirrors = [],
     contexts = new Map(),
@@ -86,7 +87,11 @@ export async function verifyRows(stream, index, summary, { result, inferredModel
   let currentTurn,
     cumulative,
     thread,
-    decreased = false
+    decreased = false,
+    sessionModel,
+    activeModel,
+    inherited = false,
+    complete = true
   function observeModel(turn, model, context) {
     if (!turn || !model) return
     const prior = contexts.get(turn)
@@ -113,9 +118,24 @@ export async function verifyRows(stream, index, summary, { result, inferredModel
     const { type, payload: p } = row ?? {}
     check('record type', typeof type === 'string' && record?.type === type)
     if (type === 'compacted') compact.add(at.line)
+    if (type === 'session_meta') {
+      if (typeof p?.model === 'string') activeModel = sessionModel = p.model
+      const thread = p?.thread_source
+      inherited ||=
+        [p?.forked_from_id, p?.parent_session_id, thread?.parent_thread_id, thread?.parent_session_id].some(
+          (v) => typeof v === 'string'
+        ) ||
+        [p?.source, thread, p?.originator].some((value) => /sub_?agent|fork/i.test(JSON.stringify(value)))
+    }
     if (type === 'turn_context' || (type === 'event_msg' && p?.type === 'task_started')) {
-      if (typeof p?.turn_id === 'string') currentTurn = p.turn_id
-      if (type === 'turn_context') observeModel(p?.turn_id, p?.model, true)
+      if (typeof p?.turn_id === 'string' && p.turn_id !== currentTurn) {
+        currentTurn = p.turn_id
+        activeModel = sessionModel
+      }
+      if (type === 'turn_context') {
+        if (typeof p?.model === 'string') activeModel = p.model
+        observeModel(p?.turn_id, p?.model, true)
+      }
     }
     if (
       type === 'response_item' &&
@@ -140,11 +160,16 @@ export async function verifyRows(stream, index, summary, { result, inferredModel
     }
     if (type === 'event_msg' && p?.type === 'token_count') {
       const next = counts(p.info?.total_token_usage)
-      if (!next) continue
+      if (!next) {
+        if (p.info && typeof p.info === 'object' && !Array.isArray(p.info)) complete = false
+        continue
+      }
       if (cumulative && cumulative.value.total > next.total) decreased = true
       const sample = counts(p.info?.last_token_usage)
-      if (sample && cumulative?.value.total !== next.total)
-        mirrors.push({ at, turn: currentTurn, sample, timestamp: row.timestamp })
+      if (cumulative?.value.total !== next.total) {
+        if (!sample) complete = false
+        else mirrors.push({ at, turn: currentTurn, sample, model: activeModel, timestamp: row.timestamp })
+      }
       cumulative = { value: next, line: at.line }
     }
     if (type !== 'token_usage_record') continue
@@ -154,11 +179,17 @@ export async function verifyRows(stream, index, summary, { result, inferredModel
       continue
     }
     if (typeof p.response_id === 'string' && p.response_id) {
-      if (ids.has(p.response_id)) {
+      const prior = ids.get(p.response_id)
+      if (prior) {
         stats.duplicateResponses++
+        const differs = (old, value) => typeof old === 'string' && typeof value === 'string' && old !== value
+        if (!same(sample, prior.sample) || differs(prior.model, p.model) || differs(prior.turn, p.turn_id)) {
+          stats.responseConflicts++
+          complete = false
+        }
         continue
       }
-      ids.add(p.response_id)
+      ids.set(p.response_id, { sample, model: p.model, turn: p.turn_id ?? currentTurn })
     }
     stats.uniqueResponses++
     responses.push({
@@ -167,7 +198,7 @@ export async function verifyRows(stream, index, summary, { result, inferredModel
       explicit: p.turn_id,
       currentTurn,
       sample,
-      model: p.model,
+      model: typeof p.model === 'string' ? p.model : undefined,
       timestamp: row.timestamp
     })
     observeModel(p.turn_id ?? currentTurn, p.model, false)
@@ -191,7 +222,18 @@ export async function verifyRows(stream, index, summary, { result, inferredModel
   }
   verifyTools(result, calls, reference, check)
   verifyLedger(
-    { responses, mirrors, contexts, compact, thread, cumulative, decreased },
+    {
+      responses,
+      mirrors,
+      contexts,
+      compact,
+      thread,
+      cumulative,
+      decreased,
+      complete: complete && !stats.invalid,
+      inherited,
+      pricing
+    },
     summary.tokenUsage,
     result,
     inferredModels,
@@ -274,7 +316,7 @@ function verifyLedger(evidence, usage, result, inferredModels, stats, reference,
     check('step time', (step.timestamp ?? undefined) === (row.timestamp ?? undefined))
     check(
       'model',
-      (step.model ?? undefined) === sample.model && (!response?.model || step.model === response.model)
+      (step.model ?? undefined) === sample.model && sample.model === (response?.model ?? row.model)
     )
     const hint = inferredModels.get(step.sourceRef.sequence)
     const evidence = contexts.get(row.explicit)
@@ -309,6 +351,31 @@ function verifyLedger(evidence, usage, result, inferredModels, stats, reference,
   if (responses.length && recorded && recorded.value.total < sum.total) recorded = undefined
   const total = recorded?.value ?? (expected.length ? sum : undefined)
   const source = recorded ? 'cumulative' : total ? 'samples' : null
+  // Reconcile within a file first. A surplus in another file cannot
+  // cancel an observed shortfall or make those steps billable.
+  const difference = (total?.total ?? 0) - sum.total
+  const conflict =
+    difference < 0 ||
+    (difference === 0 && !!total && !same(total, sum, ['input', 'cachedInput', 'cacheWriteInput', 'output']))
+  const unallocated = Math.max(0, difference)
+  Object.assign(stats, {
+    steps: expected.length,
+    stepTokens: sum.total,
+    cumulativeTokens: recorded?.value.total ?? 0,
+    summaryTokens: total?.total ?? 0,
+    missingTotals: Number(!total),
+    shortfallTokens: Math.max(0, -difference),
+    unallocatedTokens: unallocated,
+    pricingConflicts: Number(conflict),
+    tokens: sum.total + unallocated
+  })
+  for (const u of [usage, result.tokenUsage]) {
+    check('pricing conflict', u.pricingConflict === (conflict || undefined))
+    check('usage completeness', u.complete === evidence.complete)
+    check('usage scope', u.scope === (evidence.inherited ? 'possibly-inherited' : 'session'))
+    check('usage status', u.status === (total ? 'available' : decreased ? 'invalid' : 'missing'))
+  }
+  verifyPricing(expected, total, conflict, evidence, stats, check)
   check(
     'cumulative reference',
     usage.totalRef?.line === recorded?.line &&
@@ -321,8 +388,47 @@ function verifyLedger(evidence, usage, result, inferredModels, stats, reference,
       ? same(usage.total, total) && same(result.tokenUsage.total, total, Object.values(names))
       : usage.total == null && result.tokenUsage.total == null
   )
+  check('unallocated', total ? usage.unallocatedTokens === unallocated : usage.unallocatedTokens == null)
+}
+
+// Independently weight raw counters. One invalid split invalidates that
+// model's groups. A complete estimate also needs every step and no remainder.
+function verifyPricing(rows, total, conflict, { complete, inherited, pricing }, stats, check) {
   check(
-    'unallocated',
-    total ? usage.unallocatedTokens === Math.max(0, total.total - sum.total) : usage.unallocatedTokens == null
+    'card totals',
+    pricing.recorded === total?.total && pricing.tokens === (total ? stats.tokens : undefined)
   )
+  check('bucket totals', pricing.steps === rows.length && pricing.stepTokens === stats.stepTokens)
+  let priced = 0,
+    cost = 0
+  if (total && complete && !conflict && !inherited) {
+    const groups = new Map()
+    for (const { row, response } of rows) {
+      const model = response?.model ?? row.model
+      if (!model) continue
+      const { input, cachedInput, cacheWriteInput, output, total } = row.sample
+      const fresh = input - cachedInput - cacheWriteInput
+      if (fresh < 0 || input + output !== total) {
+        groups.set(model, null)
+        continue
+      }
+      if (groups.get(model) === null) continue
+      const group = groups.get(model) ?? { steps: 0, cost: 0 }
+      group.steps++
+      group.cost += (2 * fresh + cachedInput + 3 * cacheWriteInput + 4 * output) * (input >= 1024 ? 2 : 1)
+      groups.set(model, group)
+    }
+    for (const group of groups.values())
+      if (group) {
+        priced += group.steps
+        cost += group.cost
+      }
+  }
+  const full = priced > 0 && priced === rows.length && stats.unallocatedTokens === 0
+  stats.pricedSteps = priced
+  stats.fullyPricedFiles = Number(full)
+  check('priced coverage', pricing.coverage.priced === priced)
+  check('bucket cost', pricing.coverage.cost === cost)
+  check('estimate coverage', pricing.priced === (full ? priced : undefined))
+  check('estimate cost', pricing.total === (full ? cost : undefined))
 }

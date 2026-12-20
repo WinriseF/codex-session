@@ -171,7 +171,8 @@ try {
 - `summarize` 返回输入统计、`meta`、`diagnostics` 和 `tokenUsage`。没有任何已识别记录时抛出 `NO_CODEX_RECORDS`。两种调用各自消费一次输入，不能重复使用已读完的流。
 - `tokenUsage.total` 是采用的累计或重建结果，`stepTotals` 是配对后所有已知步骤的和。累计记录只报告总数时，缺少的分类计数按基线规则填零。需要已知输入和输出明细时用 `stepTotals`。步骤携带 `sourceRef` 和可选的 `responseRef`。大于零的差额单列为 `unallocatedTokens`。
 - 同一 response ID 的有效记录只计一次。用量或明确的模型、回合互相冲突时保留首次有效记录，报告 `TOKEN_RESPONSE_CONFLICT` 并将 `complete` 设为 false。切换到新回合时清除上一回合的专属目录与模型，保留会话元数据明确提供的默认值。
-- 记录总量与步骤总量相等但输入、缓存、缓存写入或输出分类不一致时，`tokenUsage.pricingConflict` 与 `TimelineFile.pricingConflict` 为 true。正常情况下省略该字段。旧快照请从原始日志重新生成。
+- 当采用的累计总量小于步骤和，或两者总量相等但输入、缓存、缓存写入或输出分类不一致时，摘要和详情的 `tokenUsage.pricingConflict` 及 `TimelineFile.pricingConflict` 为 true。完整估价和分组计价都排除这份文件。正常情况下省略该字段。`complete` 只说明用量记录是否完整，不能单独证明可以计价。旧快照请从原始日志重新生成。
+- 没有独立响应的旧日志若累计为 15，已知两步各 10，摘要和卡片 `recordedTokens` 保留 15，时间线和卡片 `tokens` 采用 20。若累计为 25，未分配量为 5，允许对 20 个已知 Token 分组计价，完整估价仍为空。目录统计逐文件对账后相加。累计回退时放弃已重置的计数，优先使用能覆盖已知步骤的有效线程总量，否则按步骤重建。没有用量证据时保留未知，明确记录的零用量仍是有效样本。
 - 摘要最多接收 100,000 个配对前的有效样本，可调低。样本文本与去重 ID 合计上限 16 MiB，模型名最多 1,024 种。超限返回 `RESOURCE_LIMIT`。诊断默认保留前 32 条，最多可配置 1,024 条，诊断总数独立计算。
 - 输入按 64 KiB 的块送入 WASM。嵌套深度上限 128，选中字符串最多 16 KiB 原始内容，数字等字面量最多 256 字节。超过这些限制时该行记录 `JSON_DEPTH_LIMIT` 或 `JSON_FIELD_LIMIT`，后续行仍可读取。未选中的图片和正文不受这个字符串上限约束。
 - 解压后内容须为 UTF-8 JSONL。不会从输入中展开附件、执行脚本或读取外部引用。私有信息仍可能出现在元数据和工作目录字段中。

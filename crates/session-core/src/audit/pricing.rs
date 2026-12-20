@@ -155,6 +155,8 @@ pub struct Quote {
     status: String,
     scope: String,
     complete: Option<bool>,
+    #[serde(default)]
+    pricing_conflict: bool,
     total: Option<Numbers>,
     fallback_model: Option<String>,
     catalog: Catalog,
@@ -198,6 +200,7 @@ impl Pricing {
         if request.status != "available"
             || request.scope != "session"
             || request.complete == Some(false)
+            || request.pricing_conflict
         {
             return None;
         }

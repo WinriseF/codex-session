@@ -90,7 +90,7 @@ pub struct TokenUsage {
     pub complete: bool,
     pub total: Option<Counts>,
     pub step_totals: Counts,
-    /// A recorded total covers exactly these steps but disagrees on billable classes.
+    /// The recorded total trails observed steps, or equal totals disagree on billable classes.
     #[cfg_attr(feature = "bindings", ts(optional))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pricing_conflict: Option<bool>,
@@ -405,14 +405,15 @@ impl Ledger {
             step_totals: sum,
             pricing_conflict: total
                 .is_some_and(|t| {
-                    t.total == sum.total
-                        && (t.input, t.cached_input, t.cache_write_input, t.output)
-                            != (
-                                sum.input,
-                                sum.cached_input,
-                                sum.cache_write_input,
-                                sum.output,
-                            )
+                    t.total < sum.total
+                        || t.total == sum.total
+                            && (t.input, t.cached_input, t.cache_write_input, t.output)
+                                != (
+                                    sum.input,
+                                    sum.cached_input,
+                                    sum.cache_write_input,
+                                    sum.output,
+                                )
                 })
                 .then_some(true),
             total_source,

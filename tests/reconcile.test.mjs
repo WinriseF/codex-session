@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createEngine, createTimeline } from '../dist/index.js'
+import { measurePricing } from '../scripts/measure-pricing.mjs'
+import { createEngine, createTimeline, timelineSnapshot } from '../dist/index.js'
 import { analyzeDetail } from '../dist/audit/index.js'
 import { verifyRows } from '../scripts/verify-rows.mjs'
 
@@ -49,14 +50,16 @@ async function verify(input, mutate = () => {}) {
   const engine = await createEngine()
   const db = await createTimeline()
   try {
-    const { summary } = await db.analyze(input)
+    const analysis = await db.analyze(input)
+    const { summary } = analysis
     const index = []
     for await (const batch of engine.scan(input)) index.push(...batch.records)
     const detail = await analyzeDetail(input, { shell: false })
-    mutate(index, summary, detail)
+    const pricing = measurePricing(timelineSnapshot('check', analysis), detail)
+    mutate(index, summary, detail, pricing)
     // Force a split inside the BOM, a Unicode character, CRLF and JSON keys.
     const chunks = Array.from(input, (b) => Buffer.of(b))
-    return await verifyRows(chunks, index, summary, detail)
+    return await verifyRows(chunks, index, summary, detail, pricing)
   } finally {
     engine.dispose()
     db.dispose()
@@ -106,6 +109,106 @@ test('independent verification detects wrong evidence even when total tokens sti
     'direct tool',
     'source range',
     'unmatched hints'
+  ])
+    assert.ok(errors[label], label)
+})
+
+const raw = (...rows) => Buffer.from(rows.map((r) => JSON.stringify(r)).join('\n'))
+const context = { type: 'turn_context', payload: { turn_id: 'a', model: 'M' } }
+const tokens = (n) => ({ input_tokens: n, total_tokens: n })
+const legacy = (n, total, extra = {}) => ({
+  type: 'event_msg',
+  payload: {
+    type: 'token_count',
+    info: { last_token_usage: tokens(n), total_token_usage: { ...tokens(total), ...extra } }
+  }
+})
+const counted = (id, n) => ({ ...response(id), payload: { ...response(id, tokens(n)).payload, model: 'M' } })
+
+test('reference ledger separates cumulative deficits, excess, reset, cache conflict and missing usage', async () => {
+  for (const [rows, expected] of [
+    [[], { missingTotals: 1, tokens: 0, steps: 0, pricedSteps: 0 }],
+    [[legacy(0, 0)], { missingTotals: 0, tokens: 0, steps: 1, pricedSteps: 1, fullyPricedFiles: 1 }],
+    [
+      [legacy(10, 10), legacy(10, 15)],
+      {
+        cumulativeTokens: 15,
+        summaryTokens: 15,
+        stepTokens: 20,
+        tokens: 20,
+        unallocatedTokens: 0,
+        shortfallTokens: 5,
+        pricingConflicts: 1,
+        pricedSteps: 0
+      }
+    ],
+    [
+      [legacy(10, 10), legacy(10, 25)],
+      {
+        cumulativeTokens: 25,
+        stepTokens: 20,
+        tokens: 25,
+        unallocatedTokens: 5,
+        shortfallTokens: 0,
+        pricingConflicts: 0,
+        pricedSteps: 2,
+        fullyPricedFiles: 0
+      }
+    ],
+    [
+      [legacy(10, 10), legacy(4, 4)],
+      { cumulativeTokens: 0, summaryTokens: 14, tokens: 14, pricedSteps: 2, fullyPricedFiles: 1 }
+    ],
+    [[legacy(10, 10, { cached_input_tokens: 1 })], { tokens: 10, pricingConflicts: 1, pricedSteps: 0 }],
+    [
+      [counted('one', 10), counted('one', 12)],
+      { steps: 1, tokens: 10, duplicateResponses: 1, responseConflicts: 1, pricedSteps: 0 }
+    ],
+    [
+      [{ type: 'session_meta', payload: { forked_from_id: 'other' } }, legacy(10, 10)],
+      { tokens: 10, pricedSteps: 0 }
+    ],
+    [
+      [counted('one', 1023), counted('two', 1024), response('missing')],
+      { steps: 3, pricedSteps: 2, fullyPricedFiles: 0 }
+    ],
+    [[counted('one', 1023), counted('two', 1024)], { steps: 2, pricedSteps: 2, fullyPricedFiles: 1 }]
+  ]) {
+    const { stats, errors } = await verify(raw(context, ...rows))
+    assert.deepEqual(errors, {}, JSON.stringify(expected))
+    assert.partialDeepStrictEqual(stats, expected)
+  }
+})
+
+test('independent reference rejects altered totals, eligibility, coverage and prices', async () => {
+  const { stats, errors } = await verify(
+    raw(context, legacy(10, 10), legacy(10, 15)),
+    (_, summary, detail, pricing) => {
+      summary.tokenUsage.total.total = 20
+      summary.tokenUsage.totalRef = summary.tokenUsage.steps[0].sourceRef
+      summary.tokenUsage.pricingConflict = undefined
+      detail.result.tokenUsage.complete = false
+      pricing.tokens = 15
+      pricing.stepTokens = 15
+      pricing.coverage.priced = 2
+      pricing.coverage.cost = 40
+      pricing.total = 40
+      pricing.priced = 2
+    }
+  )
+  assert.equal(stats.tokens, 20)
+  assert.equal(stats.pricingConflicts, 1)
+  for (const label of [
+    'usage source',
+    'cumulative reference',
+    'pricing conflict',
+    'usage completeness',
+    'card totals',
+    'bucket totals',
+    'priced coverage',
+    'bucket cost',
+    'estimate coverage',
+    'estimate cost'
   ])
     assert.ok(errors[label], label)
 })

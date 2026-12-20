@@ -2,6 +2,7 @@
 
 ## 0.3.0-rc.1 · Unreleased
 
+- Expose pricingConflict in detail usage and flag cumulative totals below observed steps. Reconcile directory counters per file and verify pricing coverage independently.
 - Keep unknown step projects selectable in mixed files while counting storage once under the primary project.
 - Match printed JSON to the script that produced it. Command stdout alone cannot supply a process handle or exit code.
 - Keep separate process identities when calls reuse an ID. Reject ambiguous results, ignore command bodies after output delimiters and keep late terminal events scoped to their original turn.

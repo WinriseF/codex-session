@@ -3,7 +3,8 @@ import { readdirSync, statSync, createReadStream } from 'node:fs'
 import { resolve } from 'node:path'
 import { createZstdDecompress, createGunzip } from 'node:zlib'
 import { verifyRows } from './verify-rows.mjs'
-import { createEngine, createTimeline, timelineFile } from '../dist/index.js'
+import { measurePricing } from './measure-pricing.mjs'
+import { createEngine, createTimeline, timelineSnapshot } from '../dist/index.js'
 import { analyzeDetail } from '../dist/audit/index.js'
 
 const GiB = 1024 ** 3
@@ -56,10 +57,9 @@ async function run(root) {
   try {
     for (const [i, file] of files.entries()) {
       const analysis = await db.analyze(source(file))
-      db.put(timelineFile(String(i), analysis))
+      const snapshot = timelineSnapshot(String(i), analysis)
+      db.put(snapshot.entry)
       const { summary } = analysis
-      totals.tokens += summary.tokenUsage.total?.total ?? 0
-      totals.steps += summary.tokenUsage.steps.length
       check('valid summary', summary.invalidRecords === 0)
       check('input size', analysis.sizeBytes === file.size)
       const index = []
@@ -69,16 +69,22 @@ async function run(root) {
         maxRecordBytes: 512 * 1024 ** 2
       })
       check('detail size', detail.result.source.size === file.size)
-      const { stats, errors } = await verifyRows(decoded(file), index, summary, detail)
+      const { stats, errors } = await verifyRows(
+        decoded(file),
+        index,
+        summary,
+        detail,
+        measurePricing(snapshot, detail)
+      )
       for (const [key, n] of Object.entries(stats)) totals[key] = (totals[key] ?? 0) + n
       for (const [key, n] of Object.entries(errors)) issues[key] = (issues[key] ?? 0) + n
       totals.files++
     }
     const metrics = db.query()
-    check(
-      'directory total',
-      metrics.total.total === totals.tokens && metrics.activity.requestCount === totals.steps
-    )
+    check('directory total', metrics.total.total === totals.tokens)
+    check('directory steps', metrics.activity.requestCount === totals.steps)
+    check('directory unallocated', metrics.unallocatedTokens === totals.unallocatedTokens)
+    check('directory step tokens', metrics.total.total - metrics.unallocatedTokens === totals.stepTokens)
     console.log(totals)
     if (Object.keys(issues).length) console.error(issues)
     if (totals.invalid || totals.mismatches || totals.unpairedResponses) process.exitCode = 1

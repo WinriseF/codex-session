@@ -4,6 +4,7 @@ import { createTimeline, timelineSnapshot } from '../dist/index.js'
 import {
   analyzeDetail,
   defaults,
+  estimateApiCost,
   prepare,
   scanSessionCompression,
   usageBuckets,
@@ -11,6 +12,7 @@ import {
   verifyPrepared
 } from '../dist/audit/index.js'
 import {
+  priceCoverage,
   queryCollection,
   sessionCard,
   summarizePerformance,
@@ -514,4 +516,84 @@ test('missing step directories fall back to the root but explicit blanks retain 
   } finally {
     db.dispose()
   }
+})
+
+test('legacy totals, observed steps and priced coverage reconcile per file before aggregation', async () => {
+  const db = await createTimeline()
+  try {
+    for (const [key, recorded, conflict, total, unallocated, priced] of [
+      ['short', 15, true, 20, 0, 0],
+      ['surplus', 25, undefined, 25, 5, 2],
+      ['exact', 20, undefined, 20, 0, 2]
+    ]) {
+      const input = file(context(), sample(counts(10)), sample(counts(10), counts(recorded)))
+      const analysis = await db.analyze(input)
+      const usage = analysis.summary.tokenUsage
+      const detail = await analyzeDetail(input, { catalog })
+      assert.equal(usage.stepTotals.total, 20)
+      assert.equal(usage.unallocatedTokens, unallocated)
+      for (const u of [usage, detail.result.tokenUsage]) {
+        assert.equal(u.total.total, recorded)
+        assert.equal(u.totalSource, 'cumulative')
+        assert.equal(u.complete, true)
+        assert.equal(u.pricingConflict, conflict)
+      }
+      assert.equal(detail.cost?.total, recorded === 20 ? 20 : undefined)
+      const check = ({ entry, report }) => {
+        assert.equal(entry.pricingConflict, conflict)
+        const card = sessionCard({ file: input, key }, entry, report)
+        assert.equal(card.recordedTokens, recorded)
+        assert.equal(card.tokens, total)
+        const coverage = priceCoverage(usageBuckets(entry, card, catalog))
+        assert.deepEqual(coverage, { priced, cost: 10 * priced })
+      }
+      check(timelineSnapshot(key, analysis))
+      let captured
+      await db.importFiles([{ sourceId: key, input }], {
+        onFile(_, entry, report) {
+          captured = { entry, report }
+        }
+      })
+      check(captured)
+    }
+    assert.equal(db.query().total.total, 65)
+    assert.equal(db.query().unallocatedTokens, 5)
+    assert.equal(db.query({ model: 'M' }).total.total, 60)
+    assert.equal(db.storageRanking({ order: 'tokens' })[0].sourceId, 'surplus')
+  } finally {
+    db.dispose()
+  }
+})
+
+test('pricing covers model and tier boundaries across pages and honors explicit conflicts', async () => {
+  const rates = (n) => ({ input: n, cachedInput: 1, cacheWriteInput: 3, output: 4 })
+  const prices = {
+    unitTokens: 1,
+    models: {
+      A: { rates: rates(2), longContext: { minInputTokens: 10, rates: rates(5) } },
+      B: { rates: rates(7) }
+    }
+  }
+  const rows = Array.from({ length: 1025 }, (_, i) =>
+    item('token_usage_record', {
+      model: i === 1024 ? 'B' : 'A',
+      usage:
+        i === 1023 ? { ...counts(10, 1), cached_input_tokens: 2, cache_write_input_tokens: 1 } : counts(9)
+    })
+  )
+  const input = file(context(), ...rows)
+  const detail = await analyzeDetail(input, { catalog: prices, shell: false })
+  const expected = 1023 * 18 + (7 * 5 + 2 + 3 + 4) + 9 * 7
+  assert.equal(detail.cost.total, expected)
+  assert.equal(detail.cost.steps[1023].cumulative, expected - 9 * 7)
+  assert.equal(estimateApiCost({ ...detail.result.tokenUsage, pricingConflict: true }, prices), undefined)
+  const { entry, report } = timelineSnapshot('s', await analyze(input))
+  const card = sessionCard({ file: input, key: 's' }, entry, report)
+  assert.deepEqual(priceCoverage(usageBuckets(entry, card, prices)), { priced: 1025, cost: expected })
+  const partial = { ...prices, models: { A: prices.models.A } }
+  assert.equal(estimateApiCost(detail.result.tokenUsage, partial), undefined)
+  assert.deepEqual(priceCoverage(usageBuckets(entry, card, partial)), {
+    priced: 1024,
+    cost: expected - 9 * 7
+  })
 })
